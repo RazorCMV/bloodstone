@@ -164,7 +164,7 @@ priv fn control_x(room: f32, look: theme.Theme) -> f32 { std.num.min(look.space.
 priv fn script_ink(name: str, look: theme.Theme) -> draw.Ink {
     let c = look.color
     draw.ink(match name {
-        "blue" => c.blue
+        "blue" => c.series[0]
         "muted" => c.muted
         "ground" => c.ground
         "panel" => c.panel

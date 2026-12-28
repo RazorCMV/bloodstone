@@ -65,7 +65,7 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
     let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
     let y = if top + m.at.h + h > s.note_view() && top > h { top - h } else { top + m.at.h }
     let x = std.num.min(m.at.x, s.note_width() - w)
-    v.stack("names", around(ui.Rect { x: x + s.pane_box(s.right).0 + s.note_side(), y: y + look.space.tabs, w, h })) { mut v =>
+    v.stack("names", around(ui.Rect { x: x + s.pane_box(s.right).0 + s.note_side(s.right), y: y + look.space.tabs, w, h })) { mut v =>
         let style = v.style(ui.Style { pad: ui.Insets.all(look.space.quick_pad), radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.strong_rule)) })
         v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
             for i in 0..n.list.hits.len() {

@@ -12,7 +12,7 @@ test "a look from an editor is worn at once, and a damaged one changes nothing" 
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(LOOKS) } {
         let s = moving_desk()
         tend(mut s)
-        assert s.look == theme.Theme.dark() && !std.sys.Fs.exists(LOOKS)?
+        assert s.look == theme.Theme.plain() && !std.sys.Fs.exists(LOOKS)?
         put("$LOOKS/look.json", "{\"color.heading\": \"#ffb38a\", \"size.body\": 24}")
         tend(mut s)
         assert s.look.color.heading == 0xffb38a && s.kind.kit.look == s.look && s.looks.log.steps[0].who == "The file"
@@ -41,7 +41,7 @@ test "an agent changes the look, one key undoes it, and the list outlives the ap
         assert s.answer_agent("change_look", "{\"who\":\"Claude\",\"changes\":{\"color.heading\":\"#ffb38a\",\"layout.sidebar_width\":230}}") is .Ok(_)
         assert s.look.color.heading == 0xffb38a && s.side_width() == 230.0 && s.notice.contains("Claude")
         assert s.answer_agent("change_look", "{\"changes\":{\"color.heading\":null,\"layout.sidebar_side\":\"right\"}}") is .Ok(_)
-        assert s.look.color.heading == 0xe8e8ea && s.pane_box(false).0 == 0.0
+        assert s.look.color.heading == theme.Theme.plain().color.heading && s.pane_box(false).0 == 0.0
         tend(mut s)
         assert theme.read_changes(std.sys.Fs.read_text("$LOOKS/look.json")?) is .Ok(l) && l.len() == 2
         assert s.answer_agent("get_look", "{}") is .Ok(told) && told.contains("\"layout.sidebar_width\",\"now\":\"230\",\"default\":\"292\"") && told.contains("Claude")
@@ -58,7 +58,7 @@ test "an agent changes the look, one key undoes it, and the list outlives the ap
         let _ = update(mut later, move undo, ui.Cmds.new<Msg>())
         assert later.look.color.heading == 0xffb38a && !later.look.layout.sidebar_right
         let _ = update(mut later, .Look { act: .Undo }, ui.Cmds.new<Msg>())
-        assert later.look == theme.Theme.dark()
+        assert later.look == theme.Theme.plain()
         let _ = update(mut later, .Look { act: .Undo }, ui.Cmds.new<Msg>())
         assert later.notice.contains("no change")
         // Any look in the list can be chosen again.
@@ -69,7 +69,7 @@ test "an agent changes the look, one key undoes it, and the list outlives the ap
         let _ = update(mut later, .Look { act: .Plain }, ui.Cmds.new<Msg>())
         tend(mut later)
         tend(mut s)
-        assert s.look == theme.Theme.dark() && s.looks.log.steps.len() == 3 && s.looks.log == later.looks.log
+        assert s.look == theme.Theme.plain() && s.looks.log.steps.len() == 3 && s.looks.log == later.looks.log
     }
 }
 
@@ -87,12 +87,12 @@ test "the keys that bring back a look work while anything else is open" {
             w.invalidate()
             let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
             w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ctrl_alt }, draw, update)
-            assert s.look == theme.Theme.dark()
+            assert s.look == theme.Theme.plain()
             assert s.change_look("An agent", all) is .Ok(_)
             w.invalidate()
             let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
             w.input_with(mut s, .Key { key: .Char { ch: '0' }, mods: ctrl_alt }, draw, update)
-            assert s.look == theme.Theme.dark()
+            assert s.look == theme.Theme.plain()
             s.quick.on = false
             s.find.on = false
             s.git.on = false

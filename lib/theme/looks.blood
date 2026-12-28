@@ -1,0 +1,41 @@
+/// The looks to choose from. Blood is the default; the others are changes of it, and obey the same rules for contrast.
+namespace theme
+
+@derive(Copy, Eq, Show)
+pub enum Ready { Blood, Dark, Light }
+
+const DARK: [(str, str); 23] = [
+    ("color.ground", "#0f0f11"), ("color.panel", "#1a1a1e"), ("color.code_ground", "#17171a"), ("color.rule", "#2a2a2f")
+    ("color.strong_rule", "#55555d"), ("color.text", "#e8e8ea"), ("color.heading", "#e8e8ea"), ("color.muted", "#9a9aa3")
+    ("color.blue", "#6b93ff"), ("color.on_blue", "#0b0b0d"), ("color.link", "#86a8ff"), ("color.chosen", "#1f2740")
+    ("color.selection", "#2c4078"), ("color.code_type", "#c3c3cb"), ("color.code_keyword", "#7ea2ff"), ("color.code_quoted", "#d9cf9b")
+    ("color.code_comment", "#8a8a93"), ("color.added", "#7fc88f"), ("color.added_ground", "#16271b"), ("color.removed", "#f0716f")
+    ("color.removed_ground", "#30191b"), ("color.added_word", "#23502f"), ("color.removed_word", "#632a2d")
+]
+
+const LIGHT: [(str, str); 23] = [
+    ("color.ground", "#fcfcfb"), ("color.panel", "#f1f1ef"), ("color.code_ground", "#f4f4f2"), ("color.rule", "#e2e2df")
+    ("color.strong_rule", "#b9b9b4"), ("color.text", "#242428"), ("color.heading", "#17171a"), ("color.muted", "#5f5f68")
+    ("color.blue", "#3560d8"), ("color.on_blue", "#ffffff"), ("color.link", "#2b54c6"), ("color.chosen", "#dfe7fb")
+    ("color.selection", "#c3d3fa"), ("color.code_type", "#4a4a55"), ("color.code_keyword", "#2f55c0"), ("color.code_quoted", "#7a5a00")
+    ("color.code_comment", "#666670"), ("color.added", "#1c7337"), ("color.added_ground", "#e3f4e7"), ("color.removed", "#b3292b")
+    ("color.removed_ground", "#fbe7e7"), ("color.added_word", "#b9e4c4"), ("color.removed_word", "#f5c2c2")
+]
+
+/// The changes that put on the colours of a look. For Blood they take all others away.
+pub fn ready_changes(look: Ready) -> Vec<Change> {
+    match look {
+        .Blood => [Change { name: name.clone(), value: "" } for (name, _) in LIGHT]
+        .Dark => [Change { name: name.clone(), value: value.clone() } for (name, value) in DARK]
+        .Light => [Change { name: name.clone(), value: value.clone() } for (name, value) in LIGHT]
+    }
+}
+
+test "every look can be read, and Blood takes the others away" {
+    assert Theme.plain().trouble() is .None
+    for (look, ground) in [(Ready.Dark, 0x0f0f11u32), (Ready.Light, 0xfcfcfbu32)] {
+        let on = ready_changes(look)
+        assert with_changes(on) is .Ok(t) && t.color.ground == ground
+        assert merge(on, ready_changes(.Blood)).is_empty()
+    }
+}

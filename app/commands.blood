@@ -1,0 +1,72 @@
+/// The command palette: everything the app can do, by name, with its key.
+namespace bloodsidian
+
+pub struct Command { name: str, key: str, msg: Msg }
+
+priv fn command(name: str, key: str, move msg: Msg) -> Command { Command { name: name.clone(), key: keys(key), msg: move msg } }
+
+/// What can be done now. Keys that differ on a Mac are written as they are there.
+pub fn State.commands(s: State) -> Vec<Command> {
+    let mac = on_mac()
+    let out: Vec<Command> = [
+        command("Open a note", "Ctrl+O", .QuickOpen)
+        command("Open a note in a new tab", "Ctrl+T", .NewTab)
+        command("Search in all notes", "Ctrl+Shift+F", .FindOpen)
+        command("Find in this note", "Ctrl+F", .Here { act: .Open { replace: false } })
+        command("Graph of all notes", "Ctrl+G", .Graph { act: .Open })
+        command("Show or hide the sidebar", "Ctrl+\\", .Sidebar)
+        command("Show or hide the sections", "Ctrl+Shift+O", .Sections)
+        command("Show or hide properties", "Ctrl+Shift+P", .Props)
+        command("Split the window, or close this side", "Ctrl+Shift+\\", .Split)
+        command("Go back", if mac { "Ctrl+Alt+←" } else { "Alt+←" }, .Travel { back: true })
+        command("Go forward", if mac { "Ctrl+Alt+→" } else { "Alt+→" }, .Travel { back: false })
+        command("Close this tab", "Ctrl+W", .CloseTab)
+        command("Open the closed tab again", "Ctrl+Shift+T", .Reopen)
+        command("Use the Blood look", "", .Wear { look: .Blood })
+        command("Use the dark look", "", .Wear { look: .Dark })
+        command("Use the light look", "", .Wear { look: .Light })
+        command("Changes of the look", "Ctrl+,", .Look { act: .Open })
+        command("Turn movement off or on", "Ctrl+Shift+M", .Motion)
+        command("Show this note step by step", "F5", .Reveal { act: .Toggle })
+    ]
+    if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
+    if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
+    if !s.may_edit { return out }
+    out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
+    out.push(command("Today's note", "", .Diary { week: false }))
+    out.push(command("This week's note", "Ctrl+Shift+D", .Diary { week: true }))
+    let here = s.path()
+    if here.is_empty() || s.pane.reader.page.path != here { return out }
+    out.push(command("Find and replace in this note", if mac { "Ctrl+Alt+F" } else { "Ctrl+H" }, .Here { act: .Open { replace: true } }))
+    out.push(command("Add a property", "Ctrl+;", .Ask { question: .NewProperty }))
+    out.push(command("Rename or move this note", "F2", .Ask { question: .Rename { path: here.clone() } }))
+    out.push(command("Delete this note", "", .Ask { question: .Delete { path: here } }))
+    if s.pane.editing { out.push(command("Check or uncheck this line", "Ctrl+L", .Edit { op: .Check })) }
+    out
+}
+
+/// Finds commands by their name.
+fn State.search_commands(mut s: State, text: str) {
+    let names = [c.name.clone() for c in s.commands()]
+    s.quick.on = true
+    s.quick.commands = true
+    s.quick.text = text.clone()
+    s.quick.chosen = 0
+    s.quick.hits = []
+    if text.trim_view().is_empty() {
+        for n in names { if s.quick.hits.len() < COMMANDS { s.quick.hits.push(n.clone()) } }
+        return
+    }
+    let m = fuzzy.Matcher.new(.Smart)
+    for hit in m.rank_lines(text, names, COMMANDS, .Fuzzy) { s.quick.hits.push(names[hit.index].clone()) }
+}
+
+/// How many commands are shown at once.
+const COMMANDS: u64 = 12
+
+/// What the chosen row of the palette does.
+fn State.command_for(s: State, hit: u64) -> Option<Msg> {
+    let name = s.quick.hits.get_cloned(hit) ?? return .None
+    for c in s.commands() { if c.name == name { return .Some(c.msg.clone()) } }
+    .None
+}

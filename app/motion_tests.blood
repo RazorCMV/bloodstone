@@ -7,7 +7,7 @@ priv const FRAME: u64 = 16_000_000
 priv fn moving_desk() -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
     put("/m/moving.md", MOVING)
     put("/m/folder/inner.md", "# Inner\n")
-    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.dark() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
     let s = State.new("/m", vault.list_all("/m"), move kind, 1400.0, 3000.0)
     s.may_edit = true
     s.now = 1_000_000_000

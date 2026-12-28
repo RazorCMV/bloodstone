@@ -56,6 +56,16 @@ pub enum Msg {
     Tab { at: u64 }
     NextTab { back: bool }
     CloseTab
+    /// Opens the tab again that was closed last.
+    Reopen
+    /// The last tab, whichever number it has.
+    LastTab
+    /// Quick open, for a new tab.
+    NewTab
+    /// The command palette.
+    Commands
+    /// The colours of one of the looks.
+    Wear { look: theme.Ready }
     Sidebar
     Sections
     Section { block: u64 }
@@ -128,6 +138,8 @@ pub struct State {
     /// Where reading stopped in each note, and the notes in the order they were last open.
     readings: std.Map<str, state.Spot> = std.Map.new()
     recent: Vec<str> = []
+    /// The notes whose tabs were closed, the last one at the end.
+    closed: Vec<str> = []
     pics: Pictures = Pictures {}
     errands: Errands = Errands {}
     /// The system draws its window buttons over the top left corner.
@@ -186,7 +198,7 @@ pub struct State {
     rose: u64 = 0
     width: f32
     height: f32
-    look: theme.Theme = theme.Theme.dark()
+    look: theme.Theme = theme.Theme.plain()
     kind: Type
 }
 
@@ -230,7 +242,13 @@ pub fn State.may_show_sections(s: State) -> bool { s.width >= s.look.space.narro
 
 fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.reader.message.is_empty() }
 
-fn State.note_side(s: State) -> f32 { if s.is_slim() { s.look.space.side_slim } else if s.width < s.look.space.narrow || s.other is .Some(_) { s.look.space.side_narrow } else { s.look.space.side } }
+fn State.note_side(s: State, right: bool) -> f32 {
+    let sp = s.look.space
+    if s.is_slim() { return sp.side_slim }
+    let least = if s.width < sp.narrow || s.other is .Some(_) { sp.side_narrow } else { sp.side }
+    let list = if s.shows_sections() { sp.sections } else { 0.0 }
+    std.num.max(least, ((s.pane_box(right).1 - list - sp.note_wide) / 2.0).floor())
+}
 
 /// Where a side of the window starts, and how wide it is.
 pub fn State.pane_box(s: State, right: bool) -> (f32, f32) {
@@ -244,7 +262,7 @@ pub fn State.pane_box(s: State, right: bool) -> (f32, f32) {
 /// The width a note's text may fill.
 pub fn State.note_width(s: State) -> f32 {
     let list = if s.shows_sections() { s.look.space.sections } else { 0.0 }
-    std.num.max(s.pane_box(s.right).1 - list - 2.0 * s.note_side(), 120.0)
+    std.num.max(s.pane_box(s.right).1 - list - 2.0 * s.note_side(s.right), 120.0)
 }
 
 /// The height a note may fill.
@@ -334,6 +352,7 @@ fn State.close_tab(mut s: State) {
     if s.pane.tabs.is_empty() { return }
     let _ = s.keep_reading()
     s.stop_writing()
+    s.closed.push(s.path())
     try { let _ = s.pane.tabs.remove(s.pane.active)? } catch { std.NotFound { .. } => return }
     s.touched = true
     if s.pane.tabs.is_empty() && s.other is .Some(_) {
@@ -348,6 +367,16 @@ fn State.close_tab(mut s: State) {
     }
     if s.pane.active == s.pane.tabs.len() { s.pane.active -= 1 }
     s.want_active()
+}
+
+priv fn State.reopen(mut s: State) {
+    while !s.closed.is_empty() {
+        let path = try { s.closed.pop()? } catch { std.NotFound { .. } => return }
+        if s.notes().contains(path) {
+            s.open(path, "", true)
+            return
+        }
+    }
 }
 
 priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: bool) {
@@ -564,7 +593,7 @@ priv fn State.show_props(mut s: State) {
 
 priv fn State.pick(mut s: State, hit: u64) {
     s.quick.on = false
-    if s.quick.hits.get_cloned(hit) is .Some(p) { s.open(p, "", false) }
+    if s.quick.hits.get_cloned(hit) is .Some(p) { s.open(p, "", s.quick.tab) }
 }
 
 pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -580,6 +609,8 @@ pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<M
 priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let view = s.note_view()
     match move msg {
+        // A question waits for its answer, and lies over everything else.
+        .QuickOpen | .NewTab | .Commands | .Look { act: .Open } if s.ask.on is .Some(_) => {}
         .Row { row, tab } => {
             if row >= s.tree.rows.len() { return cmds }
             s.tree.cursor = row
@@ -705,6 +736,22 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if n > 1 { s.switch_to((s.pane.active + if back { n - 1 } else { 1 }) % n) }
         }
         .CloseTab => s.close_tab()
+        .Reopen => s.reopen()
+        .LastTab => { if !s.pane.tabs.is_empty() { s.switch_to(s.pane.tabs.len() - 1) } }
+        .NewTab => {
+            let out = take(mut s, .QuickOpen, move cmds)
+            s.quick.tab = true
+            return out
+        }
+        .Commands => {
+            let out = take(mut s, .QuickOpen, move cmds)
+            s.search_commands("")
+            return out
+        }
+        .Wear { look } => match s.change_look("You", theme.merge(s.looks.changes, theme.ready_changes(look))) {
+            .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
+            .Err(why) => { s.notice = why }
+        }
         .Sidebar => {
             if s.is_slim() {
                 s.drawer = !s.drawer
@@ -724,19 +771,26 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .OtherVault => { s.errands.vault = s.may_switch }
         .QuickOpen => {
+            s.git.on = false
+            s.large = .None
             s.find.on = false
             s.graph.on = false
             s.looks.on = false
+            s.quick.commands = false
+            s.quick.tab = false
             s.search("")
             cmds.focus(quick_field())
         }
-        .QuickType { text } => s.search(text)
+        .QuickType { text } => { if s.quick.commands { s.search_commands(text) } else { s.search(text) } }
         .QuickStep { down } => s.quick.step(down)
-        .QuickPick { hit } => s.pick(hit)
-        .QuickEnter => {
-            let hit = s.quick.chosen
-            s.pick(hit)
+        .QuickPick { hit } => {
+            if !s.quick.commands { s.pick(hit) } else if s.command_for(hit) is .Some(what) {
+                s.quick.on = false
+                if s.pane.editing { cmds.focus(s.note_field()) }
+                return take(mut s, what.clone(), move cmds)
+            }
         }
+        .QuickEnter => return take(mut s, .QuickPick { hit: s.quick.chosen }, move cmds)
         .QuickClose => {
             s.quick.on = false
             if s.pane.editing { cmds.focus(s.note_field()) }
@@ -856,6 +910,9 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'z' }, ctrl_alt, .Look { act: .Undo })
     v.key(.Char { ch: '0' }, ctrl_alt, .Look { act: .Plain })
     v.key(.Char { ch: 'o' }, ctrl, .QuickOpen)
+    v.key(.Char { ch: 'p' }, ctrl, .Commands)
+    v.key(.Char { ch: 't' }, ctrl, .NewTab)
+    v.key(.Char { ch: ',' }, ctrl, .Look { act: .Open })
     v.key(.Char { ch: '\\' }, ctrl, .Sidebar)
     v.key(.Char { ch: 'o' }, ctrl_shift, .Sections)
     v.key(.Char { ch: 'O' }, ctrl_shift, .Sections)
@@ -927,13 +984,15 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })
         let here = s.path()
         if !here.is_empty() && s.pane.reader.page.path == here {
+            v.key(.Char { ch: ';' }, ctrl, .Ask { question: .NewProperty })
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
             if !s.pane.editing && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
             if !s.pane.editing && !s.here.on { v.key(.Delete, plain, .Ask { question: .Delete { path: here } }) }
         }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
-        v.key(.Char { ch: 'h' }, ctrl, .Here { act: .Open { replace: true } })
+        // A Mac hides the app with Command and H.
+        if on_mac() { v.key(.Char { ch: 'f' }, ctrl_alt, .Here { act: .Open { replace: true } }) } else { v.key(.Char { ch: 'h' }, ctrl, .Here { act: .Open { replace: true } }) }
         if s.open_clash() is .Some(c) {
             v.key(.Char { ch: '1' }, ctrl, .Settle { choice: .Mine })
             v.key(.Char { ch: '2' }, ctrl, .Settle { choice: .Theirs })
@@ -973,9 +1032,22 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     let mac = on_mac()
     v.key(.Tab, ui.Mods { cmd: !mac, ctrl: mac }, .NextTab { back: false })
     v.key(.Tab, ui.Mods { cmd: !mac, ctrl: mac, shift: true }, .NextTab { back: true })
+    if mac {
+        v.key(.Char { ch: '[' }, ctrl_shift, .NextTab { back: true })
+        v.key(.Char { ch: '{' }, ctrl_shift, .NextTab { back: true })
+        v.key(.Char { ch: ']' }, ctrl_shift, .NextTab { back: false })
+        v.key(.Char { ch: '}' }, ctrl_shift, .NextTab { back: false })
+    }
     v.key(.Char { ch: 'w' }, ctrl, .CloseTab)
-    v.key(.Left, alt, .Travel { back: true })
-    v.key(.Right, alt, .Travel { back: false })
+    v.key(.Char { ch: 't' }, ctrl_shift, .Reopen)
+    v.key(.Char { ch: 'T' }, ctrl_shift, .Reopen)
+    // While two versions wait for a choice, the first numbers choose one.
+    if s.open_clash() is .None {
+        for i in 0u32..8 { v.key(.Char { ch: '1' + i }, ctrl, .Tab { at: i.to_u64() }) }
+        v.key(.Char { ch: '9' }, ctrl, .LastTab)
+    }
+    v.key(.Left, if mac { ctrl_alt } else { alt }, .Travel { back: true })
+    v.key(.Right, if mac { ctrl_alt } else { alt }, .Travel { back: false })
     if s.here.on {
         // The bar has the keyboard, and what is typed there must not move the note.
         if !s.pane.editing { v.key(.Escape, plain, .Here { act: .Close }) }

@@ -318,6 +318,69 @@ pub fn Draft.enter(mut d: Draft) {
     d.put(at, at, "$end${sign.next}")
 }
 
+/// Checks or unchecks the task on the cursor's line. Another line becomes a task.
+pub fn Draft.check(mut d: Draft) {
+    if d.in_code() { return }
+    let caret = d.sel.caret
+    let (from, to) = note.line_around(d.doc.text(), caret)
+    // Nothing follows the properties yet, so this is their last line.
+    if from < d.note.front { return }
+    // What is drawn as a task is one, however it is written.
+    for i in 0..d.note.blocks.len() {
+        if d.note.blocks[i].task_mark(d.doc.text()) is .Some(at) && at >= from && at < to {
+            d.tick(i)
+            return
+        }
+    }
+    let line = d.doc.text()[from..to].clone()
+    let sign = sign_of(line)
+    let end = sign.end
+    // The sign of a numbered item stops before its box, and so does one with a tab behind the box.
+    let boxed = end >= 6 && line.byte(end - 4) == '[' && line.byte(end - 2) == ']'
+    if !boxed && end > sign.quote && end + 4 <= line.len() && line.byte(end) == '[' && line.byte(end + 2) == ']' && (line.byte(end + 3) == ' ' || line.byte(end + 3) == '\t') { end += 4 }
+    if end >= 6 && line.byte(end - 4) == '[' && line.byte(end - 2) == ']' {
+        let mark = line.byte(end - 3)
+        // Another sign may be a state of its own, or the name of a link, as in `- [1] chapter`.
+        if mark == ' ' || mark == 'x' || mark == 'X' { d.swap(from + end - 3, from + end - 2, if mark == ' ' { "x" } else { " " }) }
+        return
+    }
+    let tabbed = end == sign.quote && end + 1 < line.len() && (line.byte(end) == '-' || line.byte(end) == '*' || line.byte(end) == '+') && line.byte(end + 1) == '\t'
+    let (at, new) = if tabbed { (from + end + 2, "[ ] ") } else if end > sign.quote { (from + end, "[ ] ") } else { (from + sign.quote, "- [ ] ") }
+    d.begin(.Nothing)
+    d.put(at, at, new)
+    let place = if caret >= at { caret + new.len() } else { at + new.len() }
+    d.sel = ui.doc.Selection { anchor: place, caret: place }
+    d.trail[d.trail.len() - 1].after = d.sel
+}
+
+/// Deletes every line that the cursor or the chosen text touches, with one line break.
+pub fn Draft.drop_lines(mut d: Draft) {
+    let src = d.doc.to_str()
+    let from = std.num.max(note.line_around(src, d.low()).0, d.note.front)
+    // A choice that ends where a line starts holds nothing of that line.
+    let last = if d.has_selection() && src.byte(d.high() - 1) == '\n' { d.high() - 1 } else { d.high() }
+    let to = note.line_around(src, last).1
+    while to < src.len() && src.byte(to) != '\n' { to += 1 }
+    if to < src.len() { to += 1 } else if from > d.note.front && src.byte(from - 1) == '\n' {
+        from -= 1
+        if from > d.note.front && src.byte(from - 1) == '\r' { from -= 1 }
+    }
+    if to <= from { return }
+    d.begin(.Nothing)
+    d.put(from, to, "")
+}
+
+/// Makes a link of the chosen words, with the cursor where its address goes. Without words, it goes where they are written.
+pub fn Draft.link(mut d: Draft) {
+    let (from, words) = (d.low(), d.selected())
+    if note.line_around(d.doc.text(), from).0 < d.note.front { return }
+    d.begin(.Nothing)
+    d.put(from, d.high(), "[$words]()")
+    let at = if words.is_empty() { from + 1 } else { from + words.len() + 3 }
+    d.sel = ui.doc.Selection { anchor: at, caret: at }
+    d.trail[d.trail.len() - 1].after = d.sel
+}
+
 /// Tab and Shift+Tab: moves the chosen list items in or out. Elsewhere Tab is spaces.
 pub fn Draft.indent(mut d: Draft, back: bool) {
     let (low, high, was) = (d.low(), d.high(), d.sel)

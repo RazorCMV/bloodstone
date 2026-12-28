@@ -2,36 +2,38 @@
 /// The values come from the note "Bloodsidian look" in the vault.
 namespace theme
 
-/// Colours as 0xRRGGBB.
+/// Colours as 0xRRGGBB. These are the Blood look, which the app starts with; `looks.blood` has the others.
 @derive(Eq, Show)
 pub struct Colors {
-    ground: u32 = 0x0f0f11
-    panel: u32 = 0x1a1a1e
-    code_ground: u32 = 0x17171a
-    rule: u32 = 0x2a2a2f
-    strong_rule: u32 = 0x55555d
-    text: u32 = 0xe8e8ea
-    heading: u32 = 0xe8e8ea
-    muted: u32 = 0x9a9aa3
-    blue: u32 = 0x6b93ff
-    on_blue: u32 = 0x0b0b0d
-    link: u32 = 0x86a8ff
+    ground: u32 = 0x120b0d
+    panel: u32 = 0x1f1417
+    code_ground: u32 = 0x1a1013
+    rule: u32 = 0x35232a
+    strong_rule: u32 = 0x6e525a
+    text: u32 = 0xf0e7e8
+    heading: u32 = 0xf8eeef
+    muted: u32 = 0xac9b9f
+    /// The accent. It keeps its old name, because look files use it.
+    blue: u32 = 0xe0455c
+    on_blue: u32 = 0x12070a
+    link: u32 = 0xff8d9c
     /// The chosen row in quick open.
-    chosen: u32 = 0x1f2740
+    chosen: u32 = 0x3b1720
     /// The ground of chosen text in a note.
-    selection: u32 = 0x2c4078
-    code_type: u32 = 0xc3c3cb
-    code_keyword: u32 = 0x7ea2ff
+    selection: u32 = 0x66202f
+    code_type: u32 = 0xd0c2c5
+    code_keyword: u32 = 0xf78c9d
     code_quoted: u32 = 0xd9cf9b
-    code_comment: u32 = 0x8a8a93
+    code_comment: u32 = 0x9b898e
     added: u32 = 0x7fc88f
-    added_ground: u32 = 0x16271b
-    removed: u32 = 0xf0716f
-    removed_ground: u32 = 0x30191b
+    added_ground: u32 = 0x15271a
+    /// Not red, so that it stands out from the accent.
+    removed: u32 = 0xf59560
+    removed_ground: u32 = 0x34200f
     /// The words that changed in a line.
     added_word: u32 = 0x23502f
-    removed_word: u32 = 0x632a2d
-    /// Charts with more than one row of numbers use these, always in this order. Checked for colour-blind readers.
+    removed_word: u32 = 0x6b3f17
+    /// Charts with more than one row of numbers use these, always in this order, and one row alone uses the accent. Checked for colour-blind readers.
     series: [u32; 6] = [0x6b93ff, 0xd95926, 0x199e70, 0xc98500, 0xd55181, 0x008300]
 }
 
@@ -79,6 +81,8 @@ pub struct Spaces {
     /// Below this one the window is as small as a phone's: the sidebar lies over the note, and rows are high enough for a finger.
     slim: f32 = 640.0
     side_slim: f32 = 18.0
+    /// The widest a note gets. In a wider window it stands in the middle.
+    note_wide: f32 = 860.0
     /// What stays visible of the note beside the sidebar there, and how high a row is.
     slim_rest: f32 = 56.0
     slim_row: f32 = 44.0
@@ -130,7 +134,7 @@ pub struct Spaces {
     caret: f32 = 2.0
     quick: f32 = 620.0
     quick_pad: f32 = 8.0
-    quick_corner: f32 = 12.0
+    quick_corner: f32 = 14.0
     /// The box that searches in all notes.
     find: f32 = 900.0
     /// The names of properties.
@@ -153,8 +157,8 @@ pub struct Spaces {
     knob: f32 = 16.0
     /// How far quick open moves while it appears.
     quick_drop: f32 = 6.0
-    corner: f32 = 4.0
-    row_corner: f32 = 3.0
+    corner: f32 = 8.0
+    row_corner: f32 = 6.0
 }
 
 /// Where things are, and which buttons are not shown. The keys always work.
@@ -168,7 +172,8 @@ pub struct Motion { gentle: f32 = 0.22 }
 @derive(Eq, Show)
 pub struct Theme { color: Colors = Colors {}, text: Texts = Texts {}, space: Spaces = Spaces {}, motion: Motion = Motion {}, layout: Layout = Layout {} }
 
-pub fn Theme.dark() -> Theme { Theme {} }
+/// The look without any changes.
+pub fn Theme.plain() -> Theme { Theme {} }
 
 pub fn Theme.heading(t: Theme, level: u64) -> TextSize {
     if level <= 1 { t.text.title } else if level == 2 { t.text.heading2 } else { t.text.heading3 }

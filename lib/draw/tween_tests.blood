@@ -16,7 +16,7 @@ test "shapes with the same name move, others fade" {
 }
 
 test "a flowchart is built along its arrows, also a ring" {
-    let k = Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.dark() }
+    let k = Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }
     let .Ok(d) = flowchart("flowchart LR\nA[One] --> B[Two]\nB --> C[Three]\nB --> D[Four]\nC --> A", 900.0, k) else { assert false; return }
     let at = stages(d)
     assert at.len() == d.shapes.len()

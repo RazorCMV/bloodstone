@@ -234,7 +234,20 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         while ready(mut s, sh) {}
         if args.show == "found" { s.pick_found(s.find.chosen) }
     }
-    show_box(mut s, args.show)
+    // `light` or `dark`, also with `-` and a box behind it, draws it with that look.
+    let show = args.show.clone()
+    for (name, look) in [("light", theme.Ready.Light), ("dark", theme.Ready.Dark)] {
+        if show != name && !show.starts_with("$name-") { continue }
+        let _ = update(mut s, .Wear { look }, ui.Cmds.new<Msg>())
+        s.notice = ""
+        show = if show == name { "" } else { show[name.len() + 1..].clone() }
+        for _ in 0..3 {
+            let _ = ready(mut s, sh)
+            load_pictures_now(mut s, mut sh)
+        }
+        break
+    }
+    if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
     let _ = ready(mut s, sh)
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)

@@ -1,0 +1,165 @@
+/// The keys that Obsidian has as well, and the command palette.
+namespace bloodsidian
+
+test "on a Mac, Option goes by words and Command by lines" {
+    let (cmd, opt) = (ui.Mods { cmd: true }, ui.Mods { opt: true })
+    assert op_for(.Left, opt, true) == .Some(.Go { way: .Left, extend: false, word: true })
+    assert op_for(.Left, cmd, true) == .Some(.Go { way: .Start, extend: false, word: false })
+    assert op_for(.Right, ui.Mods { cmd: true, shift: true }, true) == .Some(.Go { way: .End, extend: true, word: false })
+    assert op_for(.Up, cmd, true) == .Some(.Go { way: .Top, extend: false, word: false })
+    assert op_for(.Backspace, opt, true) == .Some(.Erase { back: true, word: true })
+    assert op_for(.Backspace, cmd, true) == .Some(.EraseLine { back: true })
+    // Back and forward belong to the window.
+    assert op_for(.Left, ui.Mods { cmd: true, opt: true }, true) is .None && op_for(.Left, opt, false) is .None
+    assert op_for(.Left, cmd, false) == .Some(.Go { way: .Left, extend: false, word: true })
+}
+
+priv fn vault_of_three() -> State needs { std.sys.Fs, vault.Files } {
+    for n in ["a", "b", "c"] { put("/k/$n.md", "# $n") }
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/k", vault.list_all("/k"), move kind, 1200.0, 800.0)
+    s.may_edit = true
+    for n in ["a", "b", "c"] { s.open("$n.md", "", true) }
+    s
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut shell: ui.FakeShell, mut s: State, ch: u32, mods: ui.Mods) needs { vault.Files, Ruler } {
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Char { ch }, mods }, draw, update)
+    let _ = s.load()
+    s.prepare()
+}
+
+test "numbers go to tabs, and a closed tab comes back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = vault_of_three()
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let shell = ui.FakeShell {}
+        let ctrl = ui.Mods { cmd: true }
+        press(mut w, mut shell, mut s, '1', ctrl)
+        assert s.path() == "a.md"
+        press(mut w, mut shell, mut s, '9', ctrl)
+        assert s.path() == "c.md"
+        press(mut w, mut shell, mut s, '7', ctrl)
+        assert s.path() == "c.md"
+        press(mut w, mut shell, mut s, 'w', ctrl)
+        assert s.pane.tabs.len() == 2
+        press(mut w, mut shell, mut s, 'T', ui.Mods { cmd: true, shift: true })
+        assert s.pane.tabs.len() == 3 && s.path() == "c.md"
+        press(mut w, mut shell, mut s, 't', ctrl)
+        assert s.quick.on && s.quick.tab && !s.quick.commands
+        send(mut s, .QuickType { text: "a" })
+        send(mut s, .QuickEnter)
+        assert s.pane.tabs.len() == 4 && s.path() == "a.md"
+    }
+}
+
+test "the palette finds a command and does it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = vault_of_three()
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let shell = ui.FakeShell {}
+        press(mut w, mut shell, mut s, 'p', ui.Mods { cmd: true })
+        assert s.quick.on && s.quick.commands && !s.quick.hits.is_empty()
+        send(mut s, .QuickType { text: "light look" })
+        send(mut s, .QuickEnter)
+        assert !s.quick.on && s.look.color.ground == 0xfcfcfb
+        send(mut s, .Wear { look: .Dark })
+        assert s.look.color.ground == 0x0f0f11
+        send(mut s, .Wear { look: .Blood })
+        assert s.look == theme.Theme.plain()
+        send(mut s, .Wear { look: .Light })
+        send(mut s, .Look { act: .Undo })
+        send(mut s, .Look { act: .Undo })
+        send(mut s, .Look { act: .Undo })
+        send(mut s, .Look { act: .Undo })
+        assert s.look == theme.Theme.plain()
+        send(mut s, .Commands)
+        send(mut s, .QuickType { text: "new note" })
+        send(mut s, .QuickEnter)
+        assert s.ask.on is .Some(.New)
+        // Quick open shows notes again, once the question is gone.
+        s.ask.on = .None
+        send(mut s, .QuickOpen)
+        assert !s.quick.commands && s.quick.hits.contains("a.md")
+    }
+}
+
+test "names of commands differ, and a reader is not offered to write" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = vault_of_three()
+        send(mut s, .Top)
+        let names = [c.name.clone() for c in s.commands()]
+        for i in 0..names.len() { assert !names[i + 1..].to_vec().contains(names[i]) }
+        assert names.contains("New note")
+        s.may_edit = false
+        assert !s.commands().any({ c => c.name == "New note" || c.name == "Delete this note" })
+    }
+}
+
+test "a wide window keeps the note in the middle" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = vault_of_three()
+        s.width = 2000.0
+        assert s.note_width() <= s.look.space.note_wide + 1.0
+        assert s.note_side(false) * 2.0 + s.note_width() == s.pane_box(false).1
+    }
+}
+
+test "while writing, the note gets its keys before the window does" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("one\n\ntwo\n")
+        turn(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let shell = ui.FakeShell {}
+        let ctrl = ui.Mods { cmd: true }
+        press(mut w, mut shell, mut s, 'e', ctrl)
+        turn(mut s)
+        assert s.pane.editing
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        press(mut w, mut shell, mut s, 'l', ctrl)
+        turn(mut s)
+        assert draft_text(s) == "- [ ] one\n\ntwo\n"
+        press(mut w, mut shell, mut s, 'd', ctrl)
+        turn(mut s)
+        assert draft_text(s) == "\ntwo\n" && s.path() == "n.md"
+        press(mut w, mut shell, mut s, 'e', ctrl)
+        turn(mut s)
+        assert !s.pane.editing
+    }
+}
+
+test "erasing to the start of a line is one step, and undo brings back the cursor" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("abcd\n\ntwo\n")
+        turn(mut s)
+        let _ = update(mut s, .Begin, ui.Cmds.new<Msg>())
+        turn(mut s)
+        s.drafts[0].go(2, false)
+        act(mut s, .EraseLine { back: true })
+        assert draft_text(s) == "cd\n\ntwo\n"
+        act(mut s, .Undo)
+        assert draft_text(s) == "abcd\n\ntwo\n" && caret(s) == 2 && !s.drafts[0].has_selection()
+        act(mut s, .EraseLine { back: false })
+        assert draft_text(s) == "ab\n\ntwo\n" && caret(s) == 2
+    }
+}
+
+test "the palette is never hidden under another panel" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = vault_of_three()
+        s.git.on = true
+        send(mut s, .Commands)
+        assert s.quick.on && !s.git.on
+        send(mut s, .QuickClose)
+        s.large = .Some(draw.Drawing {})
+        send(mut s, .Look { act: .Open })
+        assert s.looks.on && s.large is .None
+        send(mut s, .Look { act: .Close })
+        send(mut s, .Ask { question: .New })
+        send(mut s, .Commands)
+        send(mut s, .NewTab)
+        send(mut s, .Look { act: .Open })
+        assert !s.quick.on && !s.looks.on && s.ask.on is .Some(.New)
+    }
+}

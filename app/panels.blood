@@ -62,7 +62,7 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     let tool: f32 = 76.0
     let under = if right { 0.0 } else { s.under_buttons() }
     let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if s.may_show_sections() && s.shows("sections") { tool } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 })
-    // Of two sides, only the one with the keyboard shows the blue line.
+    // Of two sides, only the one with the keyboard shows the accent line.
     let has_keys = s.other is .None || s.right == right
     v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
         if !right { draw_side_button(s, mut v) }
@@ -137,7 +137,7 @@ pub fn draw_notice(s: State, text: str, mut v: ui.View<Msg>) {
     let look = s.look
     let size = look.text.hit
     let w = s.note_width()
-    let at = ui.Rect { x: s.pane_box(s.right).0 + s.note_side(), y: s.height - size.line - look.space.sidebar_pad, w, h: size.line }
+    let at = ui.Rect { x: s.pane_box(s.right).0 + s.note_side(s.right), y: s.height - size.line - look.space.sidebar_pad, w, h: size.line }
     v.stack("notice", around(at)) { mut v =>
         let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), fade_enter: true, transition: .Curve(gentle(look)), animate: true })
         v.stack("box", within(at, style)) { mut v =>

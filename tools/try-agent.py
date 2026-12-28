@@ -85,7 +85,7 @@ try:
             break
         time.sleep(0.05)
     seen = {t["name"]: t["now"] for t in json.loads(tool("get_look")[0])["settings"]}
-    assert seen["size.body"] == "22" and seen["color.heading"] == "#e8e8ea", seen
+    assert seen["size.body"] == "22" and seen["color.heading"] == "#f8eeef", seen
     history = json.loads((tmp / "state/bloodstone/look-history.json").read_text())
     assert history["steps"][0]["who"] == "trial", history
     # The app saves by itself, and nothing else changed.

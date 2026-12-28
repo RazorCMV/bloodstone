@@ -1,7 +1,7 @@
 namespace theme
 
 test "deep headings share the smallest heading size" {
-    let t = Theme.dark()
+    let t = Theme.plain()
     assert t.heading(1) == t.text.title
     assert t.heading(2) == t.text.heading2
     assert t.heading(6) == t.text.heading3

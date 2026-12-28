@@ -169,3 +169,68 @@ test "a failed save is tried again" {
     d.saved(again, .Done, RETRY_NS)
     assert !d.needs_care() && !d.is_dirty()
 }
+
+priv fn after_check(text: str) -> str {
+    let d = at_bar(text)
+    d.check()
+    assert d.note == note.read(d.doc.to_str())
+    let out = bars(d)
+    d.undo()
+    assert d.text() == text.replace("|", "")
+    out
+}
+
+test "a line becomes a task, and a task is checked and unchecked" {
+    assert after_check("wo|rd") == "- [ ] wo|rd"
+    assert after_check("|") == "- [ ] |"
+    assert after_check("- a|") == "- [ ] a|"
+    assert after_check("  - [ ] a|") == "  - [x] a|"
+    assert after_check("- [x] a|\nb") == "- [ ] a|\nb"
+    assert after_check("1. a|") == "1. [ ] a|"
+    assert after_check("1. [ ] a|") == "1. [x] a|"
+    assert after_check("- [ ] [x] a|") == "- [x] [x] a|"
+    assert after_check("---\nx: 1\n---|") == "---\nx: 1\n---|"
+    assert after_check("- [1] a|") == "- [1] a|"
+    assert after_check("-\t[x] a|") == "-\t[ ] a|"
+    assert after_check("-\ta|") == "-\t[ ] a|"
+    assert after_check("- [X]\ta|") == "- [ ]\ta|"
+    assert after_check("1. [ ]\ta|") == "1. [x]\ta|"
+    assert after_check("- [X] a|") == "- [ ] a|"
+    assert after_check("> é|") == "> - [ ] é|"
+}
+
+priv fn after_drop(text: str) -> str {
+    let d = at_bar(text)
+    d.drop_lines()
+    assert d.note == note.read(d.doc.to_str())
+    let out = bars(d)
+    d.undo()
+    assert d.text() == text.replace("|", "")
+    out
+}
+
+test "whole lines are deleted, and never the frontmatter" {
+    assert after_drop("a\nb|b\nc") == "a\n|c"
+    assert after_drop("a\nb|") == "a|"
+    assert after_drop("a\r\nb|") == "a|"
+    assert after_drop("a|\r\nb") == "|b"
+    assert after_drop("a|a\nb|b\nc") == "|c"
+    assert after_drop("|one\n|two\nthree") == "|two\nthree"
+    assert after_drop("|one\r\n|two") == "|two"
+    assert after_drop("only|") == "|"
+    assert after_drop("---\nx: 1\n---\nte|xt") == "---\nx: 1\n---\n|"
+}
+
+test "chosen words become a link" {
+    let d = at_bar("see |this| now")
+    d.link()
+    assert bars(d) == "see [this](|) now"
+    d.undo()
+    assert d.text() == "see this now"
+    let e = at_bar("see |")
+    e.link()
+    assert bars(e) == "see [|]()"
+    let f = at_bar("---\nx: 1\n---|")
+    f.link()
+    assert f.text() == "---\nx: 1\n---"
+}

@@ -79,7 +79,7 @@ pub fn draw_conflict(s: State, p: Pane, c: Clash, mut v: ui.View<Msg>) {
         }
         v.row("sides", ui.Box { h: .Fill, gap: look.space.sidebar_pad }) { mut v =>
             draw_side("a", "Yours", mine, half, look.color.added, look.color.added_ground, look, mut v)
-            if !gone { draw_side("b", "The other", theirs, half, look.color.link, look.color.chosen, look, mut v) }
+            if !gone { draw_side("b", "The other", theirs, half, look.color.muted, look.color.panel, look, mut v) }
         }
     }
 }

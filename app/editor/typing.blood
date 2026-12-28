@@ -16,6 +16,14 @@ pub enum Op {
     Erase { back: bool, word: bool }
     Indent { back: bool }
     Wrap { sign: str }
+    /// Erases to the start or the end of the line on screen.
+    EraseLine { back: bool }
+    /// Checks or unchecks a task, or makes the line one.
+    Check
+    /// Deletes the lines with the cursor or the chosen text.
+    DropLines
+    /// Makes a link of the chosen words.
+    Link
     All
     Copy
     Cut
@@ -53,7 +61,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Enter | .Erase { .. } | .Indent { .. } | .Wrap { .. } | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } => true
+        .Type { .. } | .Enter | .Erase { .. } | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } => true
         _ => false
     }
 }
@@ -95,7 +103,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
 }
 
 fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    if name_op(s, key, m) is .Some(op) { .Some(op.clone()) } else { op_for(key, m) }
+    if name_op(s, key, m) is .Some(op) { .Some(op.clone()) } else { op_for(key, m, on_mac()) }
 }
 
 /// The keys that names on offer take for themselves.
@@ -110,21 +118,24 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
     }
 }
 
-/// The keys that work in a note. Ctrl arrives as `cmd`.
-fn op_for(key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    // Alt belongs to the window: back and forward.
-    if m.opt { return .None }
+/// The keys that work in a note. Ctrl arrives as `cmd`. On a Mac, Option goes by words and Command by lines.
+fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
+    // Elsewhere Alt belongs to the window: back and forward.
+    if m.opt && (!mac || m.cmd) { return .None }
+    let word = if mac { m.opt } else { m.cmd }
+    let line = mac && m.cmd
+    if m.opt && !(key is .Left | .Right | .Up | .Down | .Backspace | .Delete) { return .None }
     match key {
-        .Left => .Some(.Go { way: .Left, extend: m.shift, word: m.cmd })
-        .Right => .Some(.Go { way: .Right, extend: m.shift, word: m.cmd })
-        .Up => .Some(.Go { way: .Up, extend: m.shift, word: false })
-        .Down => .Some(.Go { way: .Down, extend: m.shift, word: false })
+        .Left => .Some(.Go { way: if line { .Start } else { .Left }, extend: m.shift, word })
+        .Right => .Some(.Go { way: if line { .End } else { .Right }, extend: m.shift, word })
+        .Up => .Some(.Go { way: if line { .Top } else { .Up }, extend: m.shift, word: false })
+        .Down => .Some(.Go { way: if line { .Bottom } else { .Down }, extend: m.shift, word: false })
         .Home => .Some(.Go { way: if m.cmd { .Top } else { .Start }, extend: m.shift, word: false })
         .End => .Some(.Go { way: if m.cmd { .Bottom } else { .End }, extend: m.shift, word: false })
         .PageUp => .Some(.Go { way: .PageUp, extend: m.shift, word: false })
         .PageDown => .Some(.Go { way: .PageDown, extend: m.shift, word: false })
-        .Backspace => .Some(.Erase { back: true, word: m.cmd })
-        .Delete => .Some(.Erase { back: false, word: m.cmd })
+        .Backspace => .Some(if line { .EraseLine { back: true } } else { .Erase { back: true, word } })
+        .Delete => .Some(if line { .EraseLine { back: false } } else { .Erase { back: false, word } })
         .Enter => if m.cmd { .None } else { .Some(.Enter) }
         .Tab => if m.cmd { .None } else { .Some(.Indent { back: m.shift }) }
         .Space => if m.cmd { .None } else { .Some(.Type { text: " " }) }
@@ -140,6 +151,11 @@ fn op_for(key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
                 "b" => .Some(.Wrap { sign: "**" })
                 "i" => .Some(.Wrap { sign: "*" })
                 "s" => .Some(.Save)
+                "e" => if m.shift { .None } else { .Some(.Leave) }
+                "l" => if m.shift { .None } else { .Some(.Check) }
+                "d" => if m.shift { .None } else { .Some(.DropLines) }
+                "k" => if m.shift { .None } else { .Some(.Link) }
+                "/" => .Some(.Wrap { sign: "%%" })
                 _ => .None
             }
         } else { .None }
@@ -402,6 +418,17 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
         .Indent { back } => s.drafts[i].indent(back)
         .Wrap { sign } => s.drafts[i].wrap(sign)
+        .EraseLine { back } => {
+            let (was, steps) = (s.drafts[i].sel, s.drafts[i].trail.len())
+            if !s.drafts[i].has_selection() { s.go(i, if back { .Start } else { .End }, true, false) }
+            // At the line's border there is only the border left to erase.
+            s.drafts[i].erase(back, .Letter)
+            // Undo brings the cursor back, and not the choice made here.
+            if s.drafts[i].trail.len() > steps { s.drafts[i].trail[steps].before = was }
+        }
+        .Check => s.drafts[i].check()
+        .DropLines => s.drafts[i].drop_lines()
+        .Link => s.drafts[i].link()
         .All => {
             let end = s.drafts[i].doc.len()
             s.drafts[i].go(0, false)

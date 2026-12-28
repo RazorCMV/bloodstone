@@ -1,6 +1,6 @@
 namespace draw
 
-priv fn kit() -> Kit { Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.dark() } }
+priv fn kit() -> Kit { Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() } }
 
 priv fn good(move r: Result<Drawing, Trouble>) -> Drawing {
     match r {

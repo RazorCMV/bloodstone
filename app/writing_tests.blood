@@ -173,7 +173,7 @@ test "keys reach the bar and not the note under it" {
             w.input_with(mut s, .Key { key: .Backspace }, draw, update)
             w.input_with(mut s, .Key { key: .Delete }, draw, update)
             assert s.here.text == "one" && s.ask.on is .None
-            w.input_with(mut s, .Key { key: .Char { ch: 'h' }, mods: ctrl }, draw, update)
+            w.input_with(mut s, if on_mac() { .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, opt: true } } } else { .Key { key: .Char { ch: 'h' }, mods: ctrl } }, draw, update)
             assert s.here.replace
             round(mut s, .Noted)
             w.invalidate()

@@ -123,6 +123,9 @@ fn Kit.wrap(k: Kit, text: str, size: f32, room: f32, lines: u64) -> Vec<str> {
     [k.cut(l, size, .Body, room) for l in out]
 }
 
+/// One row alone takes the accent; more need colours that can be told apart.
+priv fn Kit.row_ink(k: Kit, i: u64, rows: u64) -> Ink { if rows == 1 { ink(k.look.color.blue) } else { k.series_ink(i) } }
+
 priv fn Kit.series_ink(k: Kit, i: u64) -> Ink { ink(k.look.color.series[i % MOST_SERIES]) }
 
 fn Drawing.label(mut d: Drawing, name: str, at: Area, text: str, size: f32, side: Side, color: Ink) {
@@ -241,14 +244,14 @@ priv fn standing(c: note.Chart, from: f32, k: Kit, mut d: Drawing) -> Result<(),
         for i in 0..std.num.min(n, row.values.len()) {
             let .Some(v) = row.values[i] else { continue }
             let x = left + band * (i.to_f32() + 0.5) - group / 2.0 + bar.to_f32() * (thick + GAP)
-            d.bar("bar ${row.name} ${c.names[i]}", Pt { x, y: y_of }, Pt { x, y: top + high * (1.0 - s.share(v)) }, thick, k.series_ink(si))
+            d.bar("bar ${row.name} ${c.names[i]}", Pt { x, y: y_of }, Pt { x, y: top + high * (1.0 - s.share(v)) }, thick, k.row_ink(si, c.series.len()))
         }
         bar += 1
     }
     for si in 0..c.series.len() {
         let row = c.series.get_view(si) ?? break
         if row.shape is .Bar { continue }
-        let color = k.series_ink(si)
+        let color = k.row_ink(si, c.series.len())
         // A missing number breaks the line.
         let points: Vec<Option<Pt>> = [match row.values.get_cloned(i) ?? .None {
                 .Some(v) => .Some(Pt { x: left + band * (i.to_f32() + 0.5), y: top + high * (1.0 - s.share(v)) })
@@ -346,7 +349,7 @@ priv fn lying(c: note.Chart, top: f32, k: Kit, mut d: Drawing) -> Result<(), Tro
             let .Some(v) = row.values.get_cloned(i) ?? .None else { continue }
             let by = y + (band - group) / 2.0 + si.to_f32() * (thick + GAP)
             let end = left + wide * s.share(v)
-            d.bar("bar ${row.name} ${c.names[i]}", Pt { x: x_of, y: by }, Pt { x: end, y: by }, thick, k.series_ink(si))
+            d.bar("bar ${row.name} ${c.names[i]}", Pt { x: x_of, y: by }, Pt { x: end, y: by }, thick, k.row_ink(si, c.series.len()))
             if show { d.label("value ${c.names[i]}", Area { x: std.f32.max(end, x_of) + 6.0, y: y + (band - t.line) / 2.0, w: spare, h: t.line }, full_number(v), t.size, .Left, muted) }
         }
         d.spots.push(Spot { at: Area { y, w: d.w, h: band }, lines: told(c, i) })

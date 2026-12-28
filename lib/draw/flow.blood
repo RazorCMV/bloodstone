@@ -21,10 +21,20 @@ priv fn rgba(rgb: u32, alpha: u32) -> color.Rgba { color.from_rgba_u32(rgb * 256
 
 priv fn ink_of(c: color.Rgba) -> Ink { Ink { rgb: color.to_rgba_u32(c) / 256, alpha: c.a } }
 
-/// Whether dark letters read better than light ones on this colour.
-priv fn is_light(c: Ink) -> bool {
-    let (r, g, b) = (c.rgb / 65536 % 256, c.rgb / 256 % 256, c.rgb % 256)
-    c.alpha > 0.5 && r * 299 + g * 587 + b * 114 > 128000
+/// What is seen where a colour lies over the ground.
+priv fn over(fill: Ink, ground: u32) -> u32 {
+    let out: u32 = 0
+    for part in [65536u32, 256u32, 1u32] {
+        let (a, b) = ((fill.rgb / part % 256).to_f32(), (ground / part % 256).to_f32())
+        out += (b + (a - b) * std.num.clamp(fill.alpha, 0.0, 1.0)).round().to_u32() * part
+    }
+    out
+}
+
+/// The look's own dark or light, whichever can be read better on this colour.
+priv fn letters_on(fill: Ink, c: theme.Colors) -> Ink {
+    let seen = over(fill, c.ground)
+    ink(if theme.contrast(c.ground, seen) > theme.contrast(c.text, seen) { c.ground } else { c.text })
 }
 
 priv fn flow_style(k: Kit, room: f32) -> mermaid.Style {
@@ -39,7 +49,7 @@ priv fn flow_style(k: Kit, room: f32) -> mermaid.Style {
     }
 }
 
-/// `A:::key` makes a box solid blue, as long as the author gives `key` no colours of their own.
+/// `A:::key` makes a box solid in the accent colour, as long as the author gives `key` no colours of their own.
 priv fn with_key(src: str, look: theme.Theme) -> str {
     let used = src.contains(":::key") || src.contains(" key\n") || src.trim_end_view().ends_with(" key")
     if !used || src.contains("classDef key") { return src.clone() }
@@ -324,7 +334,7 @@ priv fn placed(src: str, room: f32, turn: bool, k: Kit) -> Result<Drawing, Troub
         // A box the author coloured needs letters that can be read on it.
         if g >= frames && g < frames + nodes {
             let style = scene.nodes[g - frames].style.clone()
-            if style.text_color is .None && style.fill is .Some(f) && is_light(ink_of(f)) { color = ink(k.look.color.on_blue) }
+            if style.text_color is .None && style.fill is .Some(f) { color = letters_on(ink_of(f), k.look.color) }
         }
         let (x, y) = (l.x, l.y)
         if g >= frames + nodes && g < names.len() && ways[g - frames - nodes] is .Some(b) && scene.edges[g - frames - nodes].label_rect is .Some(r) {
@@ -341,3 +351,13 @@ priv fn placed(src: str, room: f32, turn: bool, k: Kit) -> Result<Drawing, Troub
 }
 
 priv fn fill_layer(f: mermaid.Fill) -> u8 { match f { .Rect { layer, .. } => layer, .Tris { layer, .. } => layer } }
+
+test "letters can be read on any colour an author gives a box, in every look" {
+    assert over(Ink { rgb: 0xff0000, alpha: 0.0 }, 0x123456) == 0x123456 && over(ink(0xff8001), 0x123456) == 0xff8001
+    let light = match theme.with_changes(theme.ready_changes(.Light)) { .Ok(l) => l, .Err(_) => theme.Theme.plain() }
+    assert letters_on(Ink { rgb: 0x707070, alpha: 0.5 }, light.color).rgb == light.color.text
+    for look in [theme.Ready.Blood, theme.Ready.Dark, theme.Ready.Light] {
+        let t = match theme.with_changes(theme.ready_changes(look)) { .Ok(l) => l, .Err(_) => theme.Theme.plain() }
+        for fill in [0xffffffu32, 0x000000u32, 0xffcc00u32, 0x1f3a8au32, 0x808080u32] { assert theme.contrast(letters_on(ink(fill), t.color).rgb, fill) >= 3.5 }
+    }
+}

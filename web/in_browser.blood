@@ -242,7 +242,7 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
-    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.dark() }, rise: [0.36 for _ in 0..rich.FACES] }
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.36 for _ in 0..rich.FACES] }
     let s = State.new(ROOT, vault.Listing {}, move kind, width, height)
     s.may_edit = true
     s.in_page = true
