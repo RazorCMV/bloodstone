@@ -6,15 +6,15 @@ import { access } from './access.js'
 
 const KEPT = 'bloodstone-notes'
 const FIRST_NOTE = 'Home.md'
-const GROUND = '#0f0f11' // `ground` in lib/theme
+const GROUND = '#120b0d' // `ground` in lib/theme
 const CTRL = 1, SHIFT = 2, ALT = 4 // the app hears Ctrl, and Command on a Mac, as the same key
 const NEWS = { keep: 1, link: 2, copied: 4, moved: 8, hand: 16, graph: 32, asks: 64 } // see `news` in in_browser.blood
 const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
   F2: 0xf705, Delete: 0xf728, Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
 }
-// With Ctrl these stay the browser's: reload, tabs, windows, the address, printing, zoom.
-const BROWSERS = new Set(['r', 't', 'w', 'l', 'p', 'q', '+', '-', '='])
+// With Ctrl these stay the browser's: reload, tabs, windows, the address, zoom.
+const BROWSERS = new Set(['r', 't', 'w', 'l', 'q', '+', '-', '='])
 
 const $ = id => document.getElementById(id)
 const canvas = $('app'), pen = canvas.getContext('2d'), touchKeys = $('touch-keys')
