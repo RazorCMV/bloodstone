@@ -1,0 +1,18 @@
+{
+  "name": "bloodstone-e2e",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
+    "bloodwright": "^0.1.2",
+    "typescript": "^7.1.2"
+  },
+  "scripts": {
+    "test": "bloodwright test",
+    "test:playwright": "playwright test",
+    "test:blood-browser": "playwright test -c bb.config.ts",
+    "test:broken": "node break.mjs && playwright test -c broken.config.ts",
+    "types": "tsc -p ."
+  }
+}
