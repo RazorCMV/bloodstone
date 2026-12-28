@@ -1,11 +1,11 @@
 ---
-name: bloodsidian
-description: Work in the note that is open in the Bloodsidian app. Use when the user asks to turn something in a note into a slider, chart, diagram or interactive block, to change or add to the open note, to change how the app looks (colours, sizes, the sidebar), or says "this note" or "what I selected" while Bloodsidian is open.
+name: bloodstone
+description: Work in the note that is open in the Bloodstone app. Use when the user asks to turn something in a note into a slider, chart, diagram or interactive block, to change or add to the open note, to change how the app looks (colours, sizes, the sidebar), or says "this note" or "what I selected" while Bloodstone is open.
 ---
 
-# Working in Bloodsidian
+# Working in Bloodstone
 
-Bloodsidian shows Markdown notes on the user's screen. The tools of the `bloodsidian` MCP server work in the open window:
+Bloodstone shows Markdown notes on the user's screen. The tools of the `bloodstone` MCP server work in the open window:
 what you write appears there at once, and one press of Ctrl+Z takes your last change back.
 
 ## How to change a note

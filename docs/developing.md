@@ -1,6 +1,6 @@
-# Developing Bloodsidian
+# Developing Bloodstone
 
-Bloodsidian is a native Linux desktop app written in [Blood](https://github.com/anomalyco/blood) 0.0.22 with its
+Bloodstone is a native Linux desktop app written in [Blood](https://github.com/anomalyco/blood) 0.0.22 with its
 `ui` library. This guide gets the source code building and running on your machine, then covers the commands,
 screenshots and repository layout.
 
@@ -42,10 +42,10 @@ sudo dnf install clang lld
 ```
 
 `just setup` looks for Clang at `~/.local/blood-llvm/bin/clang` by default. If yours is elsewhere, point
-`BLOODSIDIAN_CLANG` at it:
+`BLOODSTONE_CLANG` at it:
 
 ```sh
-export BLOODSIDIAN_CLANG=/usr/bin/clang
+export BLOODSTONE_CLANG=/usr/bin/clang
 ```
 
 ## Setup
@@ -74,7 +74,7 @@ Always use the `just` recipes: they set `BLOOD_CC` to the `.toolchain/bin/clang`
 `blood build` fails without that variable.
 
 ```sh
-just build                 # builds bin/bloodsidian and bin/bloodsidian-mcp
+just build                 # builds bin/bloodstone and bin/bloodstone-mcp
 just run                   # opens docs/demo-vault (the invented showcase vault)
 just run ~/notes           # opens your own Obsidian vault, read-only
 ```
@@ -89,13 +89,13 @@ just fresh-copy ~/notes        # make a new copy, keeping the old one beside it
 ```
 
 Without `--edit` the app never changes a note. Reading position and other small state live under
-`~/.local/state/bloodsidian/`; the look lives in `~/.config/bloodsidian/look.json` and is validated before it
+`~/.local/state/bloodstone/`; the look lives in `~/.config/bloodstone/look.json` and is validated before it
 is applied. `--plain-look` ignores that file.
 
 ### Useful command-line flags
 
 ```text
-bloodsidian [FOLDER] [--edit] [--note PATH] [--shot out.png | --check | --bench]
+bloodstone [FOLDER] [--edit] [--note PATH] [--shot out.png | --check | --bench]
             [--size WxH] [--no-motion] [--plain-look] [--sections]
             [--quick TEXT] [--find TEXT] [--at TEXT] [--show NAME]
 ```
@@ -129,11 +129,11 @@ Other tools that run without a window:
 | `just bench [VAULT] [OTHER_PROGRAM]` | Times operations and shows memory after each; optionally compares an older build. |
 | `just try-loop` | Runs the window loop off screen while files change; checks saving and reopening. |
 | `just torture [SECONDS]` | Lets the app and a script change the same notes and looks for lost words. |
-| `just try-agent` | Lets a pretend agent work in the off-screen app through `bin/bloodsidian-mcp`. |
+| `just try-agent` | Lets a pretend agent work in the off-screen app through `bin/bloodstone-mcp`. |
 
 ## Screenshots and demo vault
 
-The README pictures are real screenshots of the app, rendered off screen by `bin/bloodsidian --shot`; they are
+The README pictures are real screenshots of the app, rendered off screen by `bin/bloodstone --shot`; they are
 not mock-ups. Their notes are the invented Engineering vault in `docs/demo-vault/` (never a real vault).
 Regenerate them with:
 
@@ -152,7 +152,7 @@ just screenshots
 |---|---|
 | `app/` | The window: state, tree, reader, live editor (`app/editor/`), tabs, two panes, search, properties, git panel, graph, look, motion and painting. |
 | `lib/` | Packages without a window: `vault`, `note`, `rich`, `theme`, `index`, `state`, `save`, `draw`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner` and `motion_steps`. The pure packages declare `caps: []`; the ones that touch the outside declare exactly the capabilities they need. |
-| `mcp/` | The `bloodsidian-mcp` program that coding agents start. |
+| `mcp/` | The `bloodstone-mcp` program that coding agents start. |
 | `pkg/` | Unmodified copies of Blood packages used by the app (`md`, `mermaid`, `diff`, `psychoscript`, `ui`, ...). Never edit them here; use `just vendor NAME` and `just vendor --verify`. |
 | `assets/fonts/` | Inter, JetBrains Mono and STIX Two Math, with their licenses. |
 | `testdata/vault/` | Invented notes for tests; some files are deliberately malformed. Keep their bytes exactly. |
@@ -160,7 +160,7 @@ just screenshots
 | `docs/images/` | README screenshots, drawn by `tools/screenshots.sh`. |
 | `docs/` | [developing.md](developing.md) and [diff-block.md](diff-block.md). |
 | `tools/` | Setup, screenshot generation, vendoring, test and benchmark scripts. |
-| `skills/bloodsidian/` | The agent skill for working in the open note; see [../skills/bloodsidian/README.md](../skills/bloodsidian/README.md). |
+| `skills/bloodstone/` | The agent skill for working in the open note; see [../skills/bloodstone/README.md](../skills/bloodstone/README.md). |
 
 ### How it fits together
 
@@ -185,15 +185,15 @@ For the full repository rules (agent workflow, the write boundary, vendoring and
 ## Troubleshooting
 
 - **`run 'just setup' first` / `.toolchain` missing:** run `just setup`. Run it again after moving the repo.
-- **`could not start clang`:** make sure Clang 19+ is installed and found, or set `BLOODSIDIAN_CLANG`.
+- **`could not start clang`:** make sure Clang 19+ is installed and found, or set `BLOODSTONE_CLANG`.
 - **A plain `blood build` fails:** use `just build`; it sets `BLOOD_CC` to the `.toolchain` wrapper.
 - **`libwayland-client.so` or other library not found:** install the runtime packages (for example
   `sudo dnf install libwayland-client libxcb libxkbcommon freetype harfbuzz fontconfig dbus-libs`), then run
   `just setup` again.
 - **Window does not appear / GPU error:** check that your Vulkan driver works (`vulkaninfo`).
-- **You want the default look back:** run with `--plain-look`, or delete `~/.config/bloodsidian/look.json`.
+- **You want the default look back:** run with `--plain-look`, or delete `~/.config/bloodstone/look.json`.
 - **You want to undo `just light-graphics`:** run `just setup` again.
 
 ## License
 
-Bloodsidian is MIT licensed. See [../LICENSE](../LICENSE).
+Bloodstone is MIT licensed. See [../LICENSE](../LICENSE).

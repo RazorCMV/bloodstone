@@ -1,11 +1,9 @@
-# Bloodsidian: notes for agents
+# Bloodstone: notes for agents
 
-- **Plan, rules and tasks** are in the Obsidian vault next door, in `../sakibs_obsidian/topics/Bloodsidian/planning/`.
-  Before any work, read `Bloodsidian agent playbook.md`, `Bloodsidian architecture.md` and the current card in
-  `milestones/`. Work only on slices Sakib has approved, and stop at each slice gate.
-- **Decisions:** `../sakibs_obsidian/topics/Bloodsidian/Bloodsidian questions and decisions.md`. They win over the cards.
-- **Product facts for design work:** `PRODUCT.md`. The chosen look, with exact values, is `Bloodsidian look.md` in the same
-  planning folder.
+- This is a Mac port of Bloodsidian by sakib3201. The Blood packages are still called `bloodsidian` and `bloodsidian_mcp`, so that
+  changes can be exchanged with it.
+- **On a Mac:** `tools/package-mac.sh` builds the app. `app/system.blood` and `app/native/host_mac.m` hold what only the Mac does:
+  the vault picker, copied pictures, and the program's own path. `tools/setup.sh` and `just build` are for Linux.
 - **Commands:** `just setup`, `just run`, `just test`, `just check`. Plain `blood build` fails without the
   `BLOOD_CC` that the justfile sets.
   - `just shot out.png "Every block.md" [--size 1200x800]` draws a sample note to a picture without a window. Look at
@@ -24,7 +22,7 @@
   - `just torture [SECONDS]` lets the app and a script change the same notes, and fails if one word is lost.
   - `just light-graphics` builds a graphics library that uses less memory; `just setup` undoes it.
   - `just vendor NAME` copies a Blood package into `pkg/` (`psychoscript` comes from its own repository); `just vendor --verify` checks that none was changed.
-  - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodsidian-mcp`. Run it after
+  - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodstone-mcp`. Run it after
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
 - **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`,
   `state`, `save`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
@@ -52,7 +50,7 @@
   the same way, and `app/graph.blood` draws them. `--show graph|near` draws it; `just open-all` times it.
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
-  `~/.config/bloodsidian/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+  `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
   a note once, in small letters; `Doc.text()` puts the large ones back.
@@ -62,16 +60,15 @@
   frames what threads do on Linux. `State.in_page` leaves out git and running code. When the window loop in `app/main.blood`
   gets a new duty, see whether `web_ready` needs it too, build it, and run `node tools/demo.mjs` in the website.
 - **Test notes:** `testdata/vault/`, described in `testdata/README.md`. Never copy text from a real vault.
-- **Blood is pinned to 0.0.22** and changes quickly. Use `blood guide`, `blood guide ui` and `blood map --sig`
+- **Blood is pinned to 0.0.25**, the packages in `pkg/` to 0.0.22, and changes quickly. Use `blood guide`, `blood guide ui` and `blood map --sig`
   rather than memory.
 - **Never edit `pkg/`.** It is an unmodified copy of Blood's packages.
 - **Writing:** the file's text is the only truth. Every change replaces one range of bytes in a `Draft`
-  (`app/editor/draft.blood`); never rebuild a note from its blocks. Without `--edit` the app only reads. Until Sakib
-  says otherwise, `--edit` is only for a copy: `just try-edit`. Never use it on the real vault, also not with `--check`.
+  (`app/editor/draft.blood`); never rebuild a note from its blocks. Without `--edit` the app only reads. Try `--edit` on a copy: `just try-edit`.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
 - **Who may write:** `lib/save/save.blood` alone changes notes. It compares, swaps and checks, and never replaces a
-  version it has not seen. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodsidian/`, and
+  version it has not seen. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
@@ -83,4 +80,3 @@
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.
   What is painted after a child node does not show, so paint first and add clickable nodes last.
-- **Never credit an agent** in a commit or pull request: no co-author lines, no "generated with" text, no session links.

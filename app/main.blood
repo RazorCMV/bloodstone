@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// Everything `main` provides to the rest of the app.
-fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, vault.Files, Native } {
+fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.WindowHost, std.sys.Stdio, vault.Files, Native } {
     let (kind, missing) = load_fonts(mut sh, font_folder())
     for name in missing { std.sys.Stdio.eprintln("bloodstone: font not found: $name") }
     let s = State.new(args.root, vault.list_all(args.root), move kind, saved.width, saved.height)
@@ -206,7 +206,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
 /// Draws the app once, off screen, and writes a PNG.
 priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native } {
     let saved = sized(args, state.Saved {})
-    let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: .Scale1x })
+    let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: if args.retina { .Retina2x } else { .Scale1x } })
     if !sh.is_open() { return false }
     defer sh.close()
     let s = start(args, saved, mut sh)

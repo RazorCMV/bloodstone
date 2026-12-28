@@ -1,21 +1,51 @@
-# Bloodsidian
+# Bloodstone
 
-**A light, native note app for your Obsidian vault — written in [Blood](https://github.com/anomalyco/blood).**
+**Your Obsidian vault in a small native Mac app, written in [Blood](https://github.com/anomalyco/blood).**
 
-**[bloodsidian.pages.dev](https://bloodsidian.pages.dev/)** · [Try it in your browser](https://bloodsidian.pages.dev/demo/) ·
-[Documentation](https://bloodsidian.pages.dev/docs/)
+Bloodstone opens a folder of plain Markdown notes as they are. No conversion, no database, no web view, no account: a native
+window drawn on the GPU with Blood's own `ui` library.
 
-Bloodsidian opens a folder of plain Markdown notes as they are. No conversion, no database, no web view, no account:
-just a native GPU window built with Blood's own `ui` library, made for reading long notes, writing when you want to,
-and keeping code in notes alive.
+![Bloodstone reading the Job queue note](docs/images/reading.png)
 
-[![Moving a slider, playing a diagram, stepping through a code change and opening the graph](docs/images/demo.gif)](https://bloodsidian.pages.dev/demo/)
+> **Early alpha.** Blood itself is pre-alpha. Keep a backup or git history of any vault you write in.
 
-*The app in a browser, recorded in the [demo](https://bloodsidian.pages.dev/demo/): nothing to install.*
+## Where it comes from
 
-![Bloodsidian reading the Job queue note](docs/images/reading.png)
+Bloodstone is a Mac port of **[Bloodsidian](https://github.com/sakib3201/bloodsidian) by
+[sakib3201](https://github.com/sakib3201)**, who designed and wrote almost all of this app for Linux. Its full history is kept
+in this repository. This port adds:
 
-*Screenshots show the real app, drawn off screen from the invented notes in [`docs/demo-vault`](docs/demo-vault).*
+- the Mac app: vault picker, reopening the last vault, room for the window buttons, Cmd keys, and packaging
+- pasted pictures, opening links, and the agent socket on macOS
+- Blood 0.0.25, and test scripts that run on macOS
+
+It is not made by or connected with Obsidian or Anomaly.
+
+## Install
+
+You need a Mac with Apple silicon.
+
+1. Download the zip from [Releases](https://github.com/TPAteeq/bloodstone/releases), unpack it, and move `Bloodstone.app` to Applications.
+2. The app has no Apple developer signature, so macOS stops it the first time. Open **System Settings > Privacy & Security**
+   and choose **Open Anyway**. If you would rather not, build it yourself as shown below.
+3. Choose your vault. Click the vault's name later to open another one.
+
+## Measured
+
+On one Apple silicon laptop, with the 26 demo notes:
+
+| | |
+|---|---|
+| App on disk | 15 MB (8 MB to download) |
+| First frame | about 0.09 s after start, measured without a window |
+| Memory when idle | 42 MB (peak while starting: 213 MB) |
+| Stress test | 50 s of the app and a script changing the same notes: 463 and 127 words written, none lost |
+
+## Known limits
+
+- Screen readers cannot read the notes yet.
+- No Obsidian plugins, themes, canvas or sync.
+- Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
 
@@ -33,9 +63,9 @@ and keeping code in notes alive.
   block quotes; code blocks with syntax highlighting.
 - Frontmatter properties at the top of notes. Click a property to edit it — only its value changes, so comments, order
   and quoting stay. "Add a property" adds a row.
-- Daily and weekly notes (`Ctrl+D`, `Ctrl+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
+- Daily and weekly notes (`Cmd+D`, `Cmd+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
   note names. Settings are only read, never written.
-- Renaming or moving a note updates every link that would break, across the vault, and `Ctrl+Z` takes the rename and
+- Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
   links back.
 - The vault's files stay plain Markdown. Other tools, git and Obsidian can change them while the app is open.
 
@@ -82,16 +112,16 @@ text("In", years, "years")
 
 ### Search and quick open
 
-- `Ctrl+Shift+F` searches the text of every note and opens the result at the matching line.
+- `Cmd+Shift+F` searches the text of every note and opens the result at the matching line.
 - All words must match; `"exact words"` must stay together; `path:folder` and `tag:name` narrow the search.
-- `Ctrl+O` opens a note by part of its name.
-- `Ctrl+F` finds words in the open note, and `Ctrl+H` finds and replaces.
+- `Cmd+O` opens a note by part of its name.
+- `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 
 ![Searching the vault for lease](docs/images/search.png)
 
 ### See how notes connect
 
-- `Ctrl+G` opens the graph of all notes. Drag to move, zoom with the wheel, click a note to open it, and press `Tab`
+- `Cmd+G` opens the graph of all notes. Drag to move, zoom with the wheel, click a note to open it, and press `Tab`
   to show only what is around the current note.
 - Links are kept up to date when notes are renamed or moved.
 
@@ -99,74 +129,70 @@ text("In", years, "years")
 
 ### Write without fighting the file
 
-- Click in a note and type: the block with the cursor shows its Markdown while the rest stays formatted. `Ctrl+E` and
+- Click in a note and type: the block with the cursor shows its Markdown while the rest stays formatted. `Cmd+E` and
   `Escape` start and stop keyboard writing.
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion and
-  pasted pictures (via `wl-paste`).
-- Saves by itself after a short pause, with `Ctrl+S` to save now. A dot on the tab means something is not saved yet.
+  pasted pictures.
+- Saves by itself after a short pause, with `Cmd+S` to save now. A dot on the tab means something is not saved yet.
 - If another program changed the same note, the app shows both versions and asks before replacing anything. Every
-  replaced version goes to `~/.local/state/bloodsidian/backup/`; a deleted note goes to `.trash/` in the vault.
-- Writing is opt-in with `--edit`; without it the app cannot change a note. Writing is new, so try it on a copy with
-  `just try-edit`.
-- `Ctrl+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
+  replaced version goes to `~/.local/state/bloodstone/backup/`; a deleted note goes to `.trash/` in the vault.
+- The Mac app opens with writing on. From a terminal the app only reads, unless you add `--edit`. Writing is new, so keep a
+  copy of your vault or have it in git.
+- `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 
 ### Agents in your terminal
 
 - Coding agents such as Claude Code and OpenCode can read and change the open note from your own terminal through
-  `bin/bloodsidian-mcp`.
-- A thin blue line marks what an agent wrote, and `Ctrl+Z` takes it back. Each change names the note version it was
+  `bin/bloodstone-mcp`.
+- A thin blue line marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
   made for; agents cannot change a note that is not open or run code blocks.
-- Setup instructions are in [skills/bloodsidian/README.md](skills/bloodsidian/README.md).
+- Setup instructions are in [skills/bloodstone/README.md](skills/bloodstone/README.md).
 
 ### Make it yours
 
-- Colours, sizes and layout live in `~/.config/bloodsidian/look.json` as named settings, and apply as soon as the file
+- Colours, sizes and layout live in `~/.config/bloodstone/look.json` as named settings, and apply as soon as the file
   is saved. `lib/theme/settings.blood` lists every setting.
 - Unreadable looks and damaged files are refused; the last good look stays. `--plain-look` starts without the file.
-- `Ctrl+Shift+L` lists look changes, `Ctrl+Alt+Z` undoes the last one and `Ctrl+Alt+0` restores the default look.
-- Motion is short, interruptible and can be turned off completely with `Ctrl+Shift+M` or `--no-motion`.
+- `Cmd+Shift+L` lists look changes, `Cmd+Alt+Z` undoes the last one and `Cmd+Alt+0` restores the default look.
+- Motion is short, interruptible and can be turned off completely with `Cmd+Shift+M` or `--no-motion`.
 
 ### Keys worth knowing
 
 | Key | What it does |
 |---|---|
-| `Ctrl+O` | Open a note by part of its name |
+| `Cmd+O` | Open a note by part of its name |
 | `Alt+Left`, `Alt+Right` | Back and forward |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+W` | Next tab, previous tab, close tab |
-| `Ctrl+click` | Open a link or note in a new tab |
-| `Ctrl+\` | Show or hide the sidebar, like the button beside the tabs |
-| `Ctrl+Shift+O` | Show or hide the list of sections |
-| `Ctrl+Shift+P` | Show or hide properties at the top of notes |
-| `Ctrl+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
-| `Ctrl+F`, `Ctrl+Shift+F` | Find in the open note; search all notes |
-| `Ctrl+G` | Graph of all notes; `Tab` shows only nearby notes |
-| `Ctrl+D`, `Ctrl+Shift+D` | Today's note; this week's note |
-| `Ctrl+E`, `Escape` | Start and stop writing with the keyboard |
-| `Ctrl+Z`, `Ctrl+Y` | Undo, redo (also takes back an agent's change) |
-| `Ctrl+B`, `Ctrl+I` | Bold, italic |
-| `Ctrl+S`, `Ctrl+H` | Save now; find and replace in the open note |
-| `Ctrl+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
-| `Ctrl+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Cmd+W` | Next tab, previous tab, close tab |
+| `Cmd+click` | Open a link or note in a new tab |
+| `Cmd+\` | Show or hide the sidebar, like the button beside the tabs |
+| `Cmd+Shift+O` | Show or hide the list of sections |
+| `Cmd+Shift+P` | Show or hide properties at the top of notes |
+| `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
+| `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
+| `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes |
+| `Cmd+D`, `Cmd+Shift+D` | Today's note; this week's note |
+| `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
+| `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |
+| `Cmd+B`, `Cmd+I` | Bold, italic |
+| `Cmd+S`, `Cmd+H` | Save now; find and replace in the open note |
+| `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
+| `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |
-| `Ctrl+Shift+M` | Turn all movement off or on |
-| `Ctrl+Shift+L`, `Ctrl+Alt+Z`, `Ctrl+Alt+0` | List look changes, undo the last look change, restore the default look |
+| `Cmd+Shift+M` | Turn all movement off or on |
+| `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
 
 ## Development
 
-Bloodsidian is written in Blood 0.0.22 and uses its native `ui` library. It needs Linux x86-64 (Fedora 45 is the
-tested setup), a Vulkan driver, Blood 0.0.22, Clang 19+ and `just`.
+    # Blood 0.0.25: see https://github.com/anomalyco/blood
+    xcode-select --install
+    tools/package-mac.sh            # makes dist/Bloodstone.app
+    blood test app                  # or any folder in lib/
+    tools/torture.sh 60             # looks for lost words
 
-See **[docs/developing.md](docs/developing.md)** for the full developer guide: installing Blood and Clang, running
-`just setup`, building and running the app from source, the test and check commands, regenerating the screenshots,
-the repository layout and troubleshooting.
-
-More docs:
-
-- [docs/developing.md](docs/developing.md) — install, build, run, test and project layout
-- [docs/diff-block.md](docs/diff-block.md) — the format of `diff` blocks in notes
-- [skills/bloodsidian/README.md](skills/bloodsidian/README.md) — connect Claude Code or OpenCode to the open note
-- [docs/demo-vault](docs/demo-vault) — the invented notes shown in the screenshots
+[docs/developing.md](docs/developing.md) is the original guide for Linux. [docs/diff-block.md](docs/diff-block.md) has the format of
+`diff` blocks, and [skills/bloodstone/README.md](skills/bloodstone/README.md) connects Claude Code or OpenCode.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Bloodsidian is copyright Sakib. `pkg/` holds unmodified packages of Blood, also MIT. The fonts have
+their own licences in `assets/fonts`.
