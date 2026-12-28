@@ -55,7 +55,7 @@ pub layer Shelf.None: Shelf {
 /// The vault that the app opens when it is started without one. Nothing when it is gone.
 pub fn last_vault(folder: str) -> Option<str> needs { std.sys.Fs } {
     try {
-        let path = std.sys.Fs.read_text("$folder/last-vault")?.trim()
+        let path = std.sys.Fs.read_text("$folder/last-vault")?
         if path.starts_with("/") && std.sys.Fs.exists(path)? { .Some(path) } else { .None }
     } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
 }

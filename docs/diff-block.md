@@ -1,7 +1,7 @@
 # Code changes in a note
 
 A normal `diff` code block that holds the patch itself. Obsidian and GitHub show it as a coloured diff; Bloodstone adds
-line numbers, comments between the lines, and other layouts. Sakib approved this format on 2026-12-25.
+line numbers, comments between the lines, and other layouts. The format is from Bloodsidian.
 
 ````md
 ```diff
@@ -44,7 +44,7 @@ draw(gap, turned)
 ```
 ````
 
-- **`file:`** starts with `bloodstone/` for this repository; every other path is in the vault. Nothing else is read. The
+- **`file:`** is a path in the vault. Nothing else is read. The
   list of folders is in `lib/coderef/coderef.blood`.
 - **`lines:`** first and last line, or one number.
 - **The code under the empty line** is what you saw when you wrote the note. When the file says something else, the block

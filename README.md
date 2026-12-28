@@ -23,7 +23,7 @@ It is not made by or connected with Obsidian or Anomaly.
 
 ## Install
 
-You need a Mac with Apple silicon.
+You need a Mac with Apple silicon and macOS 15 or later.
 
 1. Download the zip from [Releases](https://github.com/TPAteeq/bloodstone/releases), unpack it, and move `Bloodstone.app` to Applications.
 2. The app has no Apple developer signature, so macOS stops it the first time. Open **System Settings > Privacy & Security**
@@ -103,7 +103,7 @@ text("In", years, "years")
   between **Column**, **Sides** and **One** layouts.
 - Steps (`=== Step 1: ...`) play one after another, so a change can be read as a story.
 - A `ref` block shows lines straight from a file and says when the file changed since you wrote the note. It reads
-  only the vault and this repository, read-only.
+  only the vault, read-only.
 - `sh`, `python` and `js` blocks have a **Run** button. The first time in a note, and whenever the code is new, the app
   shows the exact command and folder and asks. Code stops after a minute, or with **Stop**. Agents can never run code.
 - The full `diff` block format is in [docs/diff-block.md](docs/diff-block.md).
@@ -136,7 +136,7 @@ text("In", years, "years")
 - Saves by itself after a short pause, with `Cmd+S` to save now. A dot on the tab means something is not saved yet.
 - If another program changed the same note, the app shows both versions and asks before replacing anything. Every
   replaced version goes to `~/.local/state/bloodstone/backup/`; a deleted note goes to `.trash/` in the vault.
-- The Mac app opens with writing on. From a terminal the app only reads, unless you add `--edit`. Writing is new, so keep a
+- The Mac app opens with writing on. Started from a terminal with a folder, it only reads, unless you add `--edit`. Writing is new, so keep a
   copy of your vault or have it in git.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 

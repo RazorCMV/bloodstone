@@ -969,8 +969,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: '|' }, ctrl_shift, .Split)
     v.key(.Char { ch: '1' }, alt, .Side { right: false })
     v.key(.Char { ch: '2' }, alt, .Side { right: true })
-    v.key(.Tab, ctrl, .NextTab { back: false })
-    v.key(.Tab, ctrl_shift, .NextTab { back: true })
+    // On a Mac, Command and Tab belong to the system.
+    let mac = on_mac()
+    v.key(.Tab, ui.Mods { cmd: !mac, ctrl: mac }, .NextTab { back: false })
+    v.key(.Tab, ui.Mods { cmd: !mac, ctrl: mac, shift: true }, .NextTab { back: true })
     v.key(.Char { ch: 'w' }, ctrl, .CloseTab)
     v.key(.Left, alt, .Travel { back: true })
     v.key(.Right, alt, .Travel { back: false })
