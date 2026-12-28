@@ -32,3 +32,6 @@ shot scripts "Reports/Capacity planner.md" 1440x900
 shot code-changes "Reviews/Lease patch.md" 1440x900
 shot search "Architecture/Job queue.md" 1440x900 --find lease
 shot graph "Architecture/Job queue.md" 1440x900 --show graph
+shot light "Architecture/Job queue.md" 1440x1000 --show light
+shot dark "Architecture/Job queue.md" 1440x1000 --show dark
+shot commands "Architecture/Job queue.md" 1440x900 --edit --show commands

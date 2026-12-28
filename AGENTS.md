@@ -51,6 +51,9 @@
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+- **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
+  or `--show light-graph` and the like, draws one. `color.blue` is the accent, whatever its colour is.
+- **Commands:** `app/commands.blood` lists what the palette offers (`--show commands`). Add a new key there as well.
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
   a note once, in small letters; `Doc.text()` puts the large ones back.

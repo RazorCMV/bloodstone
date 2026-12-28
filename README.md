@@ -29,7 +29,8 @@ It is not made by or connected with Obsidian or Anomaly.
 
 You need a Mac with Apple silicon and macOS 15 or later.
 
-1. Download the zip from [Releases](https://github.com/TPAteeq/bloodstone/releases), unpack it, and move `Bloodstone.app` to Applications.
+1. With [Homebrew](https://brew.sh): `brew install --cask tpateeq/tap/bloodstone`. Or download the zip from
+   [Releases](https://github.com/TPAteeq/bloodstone/releases), unpack it, and move `Bloodstone.app` to Applications.
 2. The app has no Apple developer signature, so macOS stops it the first time. Open **System Settings > Privacy & Security**
    and choose **Open Anyway**. If you would rather not, build it yourself as shown below.
 3. Choose your vault. Click the vault's name later to open another one.
@@ -49,6 +50,8 @@ On one Apple silicon laptop, with the 26 demo notes:
 
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes, canvas or sync.
+- In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
+- The browser version uses the keys of the Linux app, also on a Mac.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
@@ -58,7 +61,7 @@ On one Apple silicon laptop, with the 26 demo notes:
 - Opens an existing Obsidian vault in place, with the same files, links, folders and properties Obsidian sees.
 - Tabs, back and forward history, quick open, a resizable sidebar that one click hides, a section list, two side-by-side panes and
   remembered reading positions.
-- Built for long notes: full-width text, quiet dark theme, fast layout and smooth scrolling.
+- Built for long notes: a readable line width, a blood-red look with quiet dark and light ones beside it, fast layout and smooth scrolling.
 - The window is native and GPU-drawn. Nothing is rendered in a browser.
 
 ### Obsidian notes, as they are
@@ -76,7 +79,7 @@ On one Apple silicon laptop, with the 26 demo notes:
 ### Diagrams, charts and math
 
 - Mermaid `flowchart`, `graph`, `xychart-beta`, `pie` and `quadrantChart` blocks are drawn natively. A node like
-  `A[Text]:::key` becomes solid blue. Kinds that cannot be drawn stay as code with one clear line explaining why.
+  `A[Text]:::key` becomes solid in the accent colour. Kinds that cannot be drawn stay as code with one clear line explaining why.
 - A `chart` block draws the table just above it as a `bar`, `line`, `area`, `points` or `pie` chart. Change a cell and
   the chart follows.
 - `$a^2$` in text and `$$ ... $$` display formulas are typeset in TeX. Prices such as `$5` stay text.
@@ -148,7 +151,7 @@ text("In", years, "years")
 
 - Coding agents such as Claude Code and OpenCode can read and change the open note from your own terminal through
   `bin/bloodstone-mcp`.
-- A thin blue line marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
+- A thin line in the accent colour marks what an agent wrote, and `Cmd+Z` takes it back. Each change names the note version it was
   made for; agents cannot change a note that is not open or run code blocks.
 - Setup instructions are in [skills/bloodstone/README.md](skills/bloodstone/README.md).
 
@@ -164,9 +167,11 @@ text("In", years, "years")
 
 | Key | What it does |
 |---|---|
-| `Cmd+O` | Open a note by part of its name |
-| `Alt+Left`, `Alt+Right` | Back and forward |
-| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Cmd+W` | Next tab, previous tab, close tab |
+| `Cmd+P` | Command palette: everything the app can do, with its key |
+| `Cmd+O`, `Cmd+T` | Open a note by part of its name; in a new tab |
+| `Cmd+Alt+Left`, `Cmd+Alt+Right` | Back and forward |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Cmd+1` to `Cmd+8`, `Cmd+9` | Next tab, previous tab, a tab by its number, the last tab |
+| `Cmd+W`, `Cmd+Shift+T` | Close the tab; open the closed tab again |
 | `Cmd+click` | Open a link or note in a new tab |
 | `Cmd+\` | Show or hide the sidebar, like the button beside the tabs |
 | `Cmd+Shift+O` | Show or hide the list of sections |
@@ -174,16 +179,21 @@ text("In", years, "years")
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes |
-| `Cmd+D`, `Cmd+Shift+D` | Today's note; this week's note |
+| `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |
-| `Cmd+B`, `Cmd+I` | Bold, italic |
-| `Cmd+S`, `Cmd+H` | Save now; find and replace in the open note |
+| `Alt+arrows`, `Cmd+arrows` | While writing: by word; to the start or end of the line or note |
+| `Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+/` | Bold, italic, link, comment |
+| `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
+| `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
+| `Cmd+;` | Add a property |
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |
 | `Cmd+Shift+M` | Turn all movement off or on |
-| `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
+| `Cmd+,` or `Cmd+Shift+L`, `Cmd+Alt+Z`, `Cmd+Alt+0` | List look changes, undo the last look change, restore the default look |
+
+The keys follow Obsidian's defaults on a Mac where both apps can do the same thing. The looks (Blood, dark and light) are in the command palette.
 
 ## Development
 

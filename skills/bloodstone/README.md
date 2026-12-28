@@ -22,7 +22,7 @@ With a build of your own, replace `/path/to/bloodstone` below with the folder of
 ## Try it
 
 Open a note, select a list of numbers, and say in the terminal: "Turn what I selected into a chart with a slider."
-A thin blue line marks what an agent wrote, until you change that part. `Cmd+Z` (`Ctrl+Z` on Linux) takes it back.
+A thin line in the accent colour marks what an agent wrote, until you change that part. `Cmd+Z` (`Ctrl+Z` on Linux) takes it back.
 
 ## What agents cannot do
 
