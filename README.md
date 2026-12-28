@@ -5,6 +5,8 @@
 Bloodstone opens a folder of plain Markdown notes as they are. No conversion, no database, no web view, no account: a native
 window drawn on the GPU with Blood's own `ui` library.
 
+**[Try it in your browser](https://tpateeq.github.io/bloodstone/)** · [Download for Mac](https://github.com/TPAteeq/bloodstone/releases/latest)
+
 ![Bloodstone reading the Job queue note](docs/images/reading.png)
 
 > **Early alpha.** Blood itself is pre-alpha. Keep a backup or git history of any vault you write in.
@@ -17,6 +19,8 @@ in this repository. This port adds:
 
 - the Mac app: vault picker, reopening the last vault, room for the window buttons, Cmd keys, and packaging
 - pasted pictures, opening links, and the agent socket on macOS
+- a browser version of its own, with end-to-end tests that run on [Bloodwright](https://www.npmjs.com/package/bloodwright),
+  Playwright and [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 - Blood 0.0.25, and test scripts that run on macOS
 
 It is not made by or connected with Obsidian or Anomaly.
@@ -43,7 +47,7 @@ On one Apple silicon laptop, with the 26 demo notes:
 
 ## Known limits
 
-- Screen readers cannot read the notes yet.
+- Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes, canvas or sync.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
@@ -188,6 +192,7 @@ text("In", years, "years")
     tools/package-mac.sh            # makes dist/Bloodstone.app
     blood test app                  # or any folder in lib/
     tools/torture.sh 60             # looks for lost words
+    web/build.sh                    # makes the browser version, see web/README.md
 
 [docs/developing.md](docs/developing.md) is the original guide for Linux. [docs/diff-block.md](docs/diff-block.md) has the format of
 `diff` blocks, and [skills/bloodstone/README.md](skills/bloodstone/README.md) connects Claude Code or OpenCode.
