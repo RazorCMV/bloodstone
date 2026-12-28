@@ -3,6 +3,8 @@ namespace bloodsidian
 
 @derive(Eq)
 pub enum Msg {
+    /// The vault's name was clicked, to open another one.
+    OtherVault
     /// A row of the tree was clicked.
     Row { row: u64, tab: bool }
     Tree { step: Step }
@@ -110,7 +112,7 @@ pub enum Msg {
 pub struct Goal { path: str, part: str = "", spot: Option<state.Spot> = .None, found: Option<(u64, u64)> = .None }
 
 /// Things that only the window loop can do.
-pub struct Errands { url: str = "", clip: Option<str> = .None, picture: Option<ClipAsk> = .None }
+pub struct Errands { url: str = "", clip: Option<str> = .None, picture: Option<ClipAsk> = .None, vault: bool = false }
 
 pub struct State {
     lib: Library
@@ -128,6 +130,10 @@ pub struct State {
     recent: Vec<str> = []
     pics: Pictures = Pictures {}
     errands: Errands = Errands {}
+    /// The system draws its window buttons over the top left corner.
+    buttons: bool = false
+    /// Another vault can be chosen, by clicking the vault's name.
+    may_switch: bool = false
     quick: Quick = Quick {}
     find: Find = Find {}
     /// The picture that fills the window.
@@ -187,7 +193,7 @@ pub struct State {
 priv fn hint_for(root: str, all: vault.Listing) -> str {
     if all.entries.is_empty() { return "There are no notes in this folder." }
     if !all.entries[0].error.is_empty() && all.entries[0].path.is_empty() { return "Cannot open ${root}: ${all.entries[0].error}." }
-    "Choose a note on the left, or press Ctrl+O."
+    keys("Choose a note on the left, or press Ctrl+O.")
 }
 
 pub fn State.new(root: str, move all: vault.Listing, move kind: Type, width: f32, height: f32) -> State {
@@ -337,7 +343,7 @@ fn State.close_tab(mut s: State) {
     if s.pane.tabs.is_empty() {
         s.pane.active = 0
         s.pane.wanted = .None
-        s.pane.reader = Reader.say("Choose a note on the left, or press Ctrl+O.")
+        s.pane.reader = Reader.say(keys("Choose a note on the left, or press Ctrl+O."))
         return
     }
     if s.pane.active == s.pane.tabs.len() { s.pane.active -= 1 }
@@ -655,7 +661,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Motion => {
             s.pics.still = !s.pics.still
             s.touched = true
-            s.notice = if s.pics.still { "Movement is off. Ctrl+Shift+M turns it on again." } else { "Movement is on." }
+            s.notice = if s.pics.still { keys("Movement is off. Ctrl+Shift+M turns it on again.") } else { "Movement is on." }
         }
         .Run { block } => {
             s.want_run(block)
@@ -716,6 +722,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
             s.touched = true
         }
+        .OtherVault => { s.errands.vault = s.may_switch }
         .QuickOpen => {
             s.find.on = false
             s.graph.on = false
@@ -984,11 +991,19 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.End, plain, .Bottom)
 }
 
+/// The room that the Mac's window buttons take.
+pub const BUTTONS_HIGH: f32 = 20.0
+pub const BUTTONS_WIDE: f32 = 78.0
+
+/// How much of the left pane's first row is under the window buttons.
+pub fn State.under_buttons(s: State) -> f32 { if s.buttons && s.pane_box(false).0 < BUTTONS_WIDE { BUTTONS_WIDE } else { 0.0 } }
+
 priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
     let sp = s.look.space
     let inside = side - sp.grip - 2.0 * sp.sidebar_pad
     let appears = v.style(ui.Style { fade_enter: true, transition: .Curve(gentle(s.look)), animate: true })
     v.col("side", ui.Box { w: .Fixed(side - sp.grip), h: .Fill, pad: ui.Insets.all(sp.sidebar_pad), style: appears }) { mut v =>
+        if s.buttons && !s.look.layout.sidebar_right { v.stack("buttons", ui.Box { h: .Fixed(BUTTONS_HIGH) }) { mut _v => () } }
         draw_vault_name(s, inside, mut v)
         let here = s.path()
         draw_tree(s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)

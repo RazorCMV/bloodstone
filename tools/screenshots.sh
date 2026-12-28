@@ -4,7 +4,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-bin="$root/bin/bloodsidian"
+bin="$root/bin/bloodstone"
 [ -x "$bin" ] || { echo "screenshots: $bin is missing; run 'just build' first" >&2; exit 1; }
 
 out="$root/docs/images"

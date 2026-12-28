@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "bloodsidian.main"
     ffi: .Some { value: Ffi {
-        symbols: ["bloodstone_heap_*"]
-        macos: Link { c_sources: ["native/memory_mac.c"] }
-        linux: Link { c_sources: ["native/memory_linux.c"] }
+        symbols: ["bloodstone_*"]
+        macos: Link { c_sources: ["native/host_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        linux: Link { c_sources: ["native/host_linux.c"] }
     } }
     deps: [
         Dep { name: "ui", allow_ffi: true },

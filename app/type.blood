@@ -32,8 +32,9 @@ pub fn Type.drop(t: Type, base: rich.Face, base_size: f32, face: rich.Face, size
 const FILES: [str; 7] = ["Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Italic.ttf", "Inter-SemiBoldItalic.ttf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Italic.ttf", "STIXTwoMath-Regular.otf"]
 
 /// The folder with the app's fonts: next to the program's folder.
-pub fn font_folder() -> str needs { std.sys.Fs } {
-    let exe = try { std.sys.Fs.read_link("/proc/self/exe")? } catch { std.sys.IoError { .. } => return "assets/fonts" }
+pub fn font_folder() -> str needs { Native } {
+    let exe = program_path() ?? return "assets/fonts"
+    if bundle_of(exe) is .Some(app) { return "$app/Contents/Resources/fonts" }
     let bin = std.path.parent(exe) ?? "."
     "$bin/../assets/fonts"
 }

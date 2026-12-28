@@ -9,7 +9,7 @@ export XDG_STATE_HOME=$tmp/state
 cp -r "$root/testdata/vault" "$tmp/vault"
 mkdir "$tmp/new"
 for i in $(seq 500); do echo "# New $i" > "$tmp/new/New $i.md"; done
-run() { "$root/bin/bloodsidian" "$tmp/vault" --off-screen "$@" 2>&1; }
+run() { "$root/bin/bloodstone" "$tmp/vault" --off-screen "$@" 2>&1; }
 
 run 5 --note Embeds.md > "$tmp/first" &
 app=$!
@@ -20,14 +20,14 @@ cat "$tmp/first"
 grep -q " 1 refreshes" "$tmp/first" || { echo "try-loop: 500 changed files should cause one refresh" >&2; exit 1; }
 grep -q "[1-9] pictures" "$tmp/first" || { echo "try-loop: no pictures were decoded" >&2; exit 1; }
 
-ls "$tmp/state/bloodsidian"
-grep -q '"Embeds.md"' "$tmp"/state/bloodsidian/* || { echo "try-loop: the open note was not remembered" >&2; exit 1; }
+ls "$tmp/state/bloodstone"
+grep -q '"Embeds.md"' "$tmp"/state/bloodstone/* || { echo "try-loop: the open note was not remembered" >&2; exit 1; }
 run 2 > "$tmp/second"
 cat "$tmp/second"
 grep -q "[1-9] pictures" "$tmp/second" || { echo "try-loop: Embeds.md was not opened again" >&2; exit 1; }
 
 # A damaged file starts afresh.
-for f in "$tmp"/state/bloodsidian/*; do echo '{"broken' > "$f"; done
+for f in "$tmp"/state/bloodstone/*; do echo '{"broken' > "$f"; done
 run 1
 for f in "$tmp"/vault/*.md; do n=${f##*/}; [[ $n = New* ]] || cmp "$f" "$root/testdata/vault/$n"; done
 echo "ok: loop"

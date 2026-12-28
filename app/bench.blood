@@ -56,12 +56,12 @@ priv fn poke(mut b: Bench, mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>
     frame(mut b, mut s, mut sh, mut w)
 }
 
-pub fn bench_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, vault.Files, Heap } {
+pub fn bench_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.WindowHost, std.sys.Fs, std.sys.Stdio, vault.Files, Heap, Native } {
     let b = Bench {}
     std.sys.Stdio.eprintln("operation\ttimes\thalf within us\tworst us\tallocations\tmemory after kB")
     let saved = sized(args, state.Saved {})
     b.begin()
-    let sh = ui.Window.open(saved.width, saved.height, "Bloodsidian", .Dark, .Headless { scale: .Scale1x })
+    let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
     defer sh.close()
     b.end()

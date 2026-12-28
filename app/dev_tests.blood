@@ -9,7 +9,7 @@ priv fn dev_desk() -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
     let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.dark() }, rise: [0.3 for _ in 0..rich.FACES] }
     let s = State.new("/d", vault.list_all("/d"), move kind, 1400.0, 2000.0)
     s.may_edit = true
-    s.folders = coderef.folders("/d", "/none")
+    s.folders = coderef.folders("/d")
     s.open("dev.md", "", false)
     beat(mut s)
     s

@@ -10,18 +10,18 @@ setup:
 
 # Build and open the app on a folder of notes
 run VAULT="docs/demo-vault": build
-    ./bin/bloodsidian {{quote(VAULT)}}
+    ./bin/bloodstone {{quote(VAULT)}}
 
 # Write in a copy of a vault: the copy stays in .cache/try-vault, and is made again with `just fresh-copy`
 try-edit VAULT="docs/demo-vault": build
     @test -d .cache/try-vault || just fresh-copy {{quote(VAULT)}}
-    ./bin/bloodsidian .cache/try-vault --edit
+    ./bin/bloodstone .cache/try-vault --edit
 
 # Copy a vault for writing. The copy that was there is kept beside it, with the time in its name
 fresh-copy VAULT="docs/demo-vault":
     mkdir -p .cache
     @test ! -d .cache/try-vault || mv .cache/try-vault ".cache/try-vault-$(date +%Y%m%d-%H%M%S)"
-    cp -r --preserve=mode,timestamps {{quote(VAULT)}} .cache/try-vault
+    cp -Rp {{quote(VAULT)}} .cache/try-vault
 
 # Let the app and a script change the same notes at once, and look for lost words
 torture SECONDS="60": build
@@ -31,8 +31,8 @@ torture SECONDS="60": build
 build:
     @test -x "$BLOOD_CC" || { echo "Run 'just setup' first."; exit 1; }
     mkdir -p bin
-    blood build bloodsidian.main -o ./bin/bloodsidian
-    blood build bloodsidian_mcp.main -o ./bin/bloodsidian-mcp
+    blood build bloodsidian.main -o ./bin/bloodstone
+    blood build bloodsidian_mcp.main -o ./bin/bloodstone-mcp
 
 # Run all tests, a few packages at a time
 test:
@@ -52,7 +52,7 @@ vendor *ARGS:
 
 # Draw a note to a PNG without a window: just shot out.png "Every block.md" [--size 1200x800]
 shot OUT NOTE="Every block.md" *ARGS: build
-    ./bin/bloodsidian testdata/vault --note {{quote(NOTE)}} --shot {{quote(OUT)}} {{ARGS}}
+    ./bin/bloodstone testdata/vault --note {{quote(NOTE)}} --shot {{quote(OUT)}} {{ARGS}}
 
 # Draw the README screenshots from docs/demo-vault without a window
 screenshots: build
@@ -76,7 +76,7 @@ light-graphics:
 
 # Time scrolling through a 2,000-block note, without a window
 scroll-measure: build _big-note
-    ./bin/bloodsidian bin/big --check --size 1920x1080
+    ./bin/bloodstone bin/big --check --size 1920x1080
 
 # Time everything the app does and show its memory, also side by side with another build: just bench VAULT OTHER_PROGRAM
 bench VAULT="testdata/vault" *ARGS: build
@@ -84,7 +84,7 @@ bench VAULT="testdata/vault" *ARGS: build
 
 # Open the 2,000-block note to scroll by hand
 scroll-test: build _big-note
-    ./bin/bloodsidian bin/big --note big-note.md
+    ./bin/bloodstone bin/big --note big-note.md
 
 _big-note:
     mkdir -p bin/big

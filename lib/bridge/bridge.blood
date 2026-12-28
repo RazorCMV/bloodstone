@@ -32,8 +32,9 @@ pub struct Reply { id: u64, answer: Result<str, Trouble> }
 
 /// Where the socket is, or nothing when the system gives this user no folder of their own for it.
 pub fn place() -> Option<str> needs { std.sys.Env } {
-    let folder = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? return .None
-    if folder.starts_with("/") { .Some("$folder/bloodsidian.sock") } else { .None }
+    // A Mac has no such variable. There the user's own Library, which nobody else can open, takes its place.
+    let folder = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? if std.os.target() is .MacOs { "${std.sys.Env.var_non_empty("HOME") ?? return .None}/Library/Application Support/Bloodstone" } else { return .None }
+    if folder.starts_with("/") { .Some("$folder/bloodstone.sock") } else { .None }
 }
 
 fn write_error(id: str, t: Trouble) -> str {
@@ -115,6 +116,7 @@ fn mode_of(path: str) -> Option<u16> needs { std.sys.Fs } {
 /// Takes connections until `replies` is closed. False when there is no socket, because another window has it.
 pub fn serve(path: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>) -> bool needs { std.os.Libc, std.sys.Unix, std.sys.Fs, std.sys.Clock } {
     let me = own_uid() ?? return false
+    try { std.sys.Fs.make_dir_all(std.path.parent(path)?)? } catch { std.sys.IoError { .. } | std.NotFound { .. } => return false }
     if ask(path, "ping", "{}", 1000) is .Ok(_) { return false }
     // Left behind by an app that was stopped. Only a socket is taken away, never a file.
     if mode_of(path) is .Some(mode) {
@@ -144,11 +146,11 @@ pub fn serve(path: str, calls: std.sync.Channel<Call>, replies: std.sync.Channel
 priv fn answer(line: str, id: u64, calls: std.sync.Channel<Call>, replies: std.sync.Channel<Reply>) -> str {
     let (own, method, params) = match read_request(line) { .Ok(r) => r, .Err(t) => return write_error("null", t) }
     if method == "ping" { return "{\"jsonrpc\":\"2.0\",\"id\":$own,\"result\":{}}" }
-    if calls.send(Call { id, method, params }) is .Err(_) { return write_error(own, Trouble { code: CLOSED, message: "Bloodsidian is closing." }) }
+    if calls.send(Call { id, method, params }) is .Err(_) { return write_error(own, Trouble { code: CLOSED, message: "Bloodstone is closing." }) }
     loop {
         let r = match replies.recv_timeout(ANSWER_MS * 1_000_000) {
             .Ok(r) => r
-            .Err(_) => return write_error(own, Trouble { code: REFUSED, message: "Bloodsidian did not answer in time." })
+            .Err(_) => return write_error(own, Trouble { code: REFUSED, message: "Bloodstone did not answer in time." })
         }
         // An answer that came too late for the request before this one.
         if r.id != id { continue }
@@ -161,17 +163,17 @@ priv fn answer(line: str, id: u64, calls: std.sync.Channel<Call>, replies: std.s
 
 /// Asks the open app something, and waits for the answer.
 pub fn ask(path: str, method: str, params: str, wait_ms: u64) -> Result<str, Trouble> needs { std.os.Libc, std.sys.Unix, std.sys.Clock } {
-    let away = Trouble { code: CLOSED, message: "Bloodsidian is not open. Ask the user to open it." }
+    let away = Trouble { code: CLOSED, message: "Bloodstone is not open. Ask the user to open it." }
     let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params}\n"
     if line.len() > LARGEST { return .Err(Trouble { code: BAD_PARAMS, message: "This is too long." }) }
     let fd = try { std.sys.Unix.connect(path)? } catch { std.sys.IoError { .. } => return .Err(away) }
     let one: Option<str> = if send_line(fd, line) { read_line(fd, wait_ms) } else { .None }
     std.os.close_quiet(move fd)
-    let said = one ?? return .Err(Trouble { code: REFUSED, message: "Bloodsidian did not answer." })
+    let said = one ?? return .Err(Trouble { code: REFUSED, message: "Bloodstone did not answer." })
     try {
         if raw_field(said, "result")? is .Some(r) { return .Ok(r) }
         let e = raw_field(said, "error")? ?? "{}"
         let code = std.json.decode<i64>(raw_field(e, "code")? ?? "0")?
         .Err(Trouble { code, message: std.json.decode<str>(raw_field(e, "message")? ?? "\"\"")?, data: raw_field(e, "data")? ?? "" })
-    } catch { std.json.Bad { .. } => .Err(Trouble { code: PARSE_ERROR, message: "Bloodsidian's answer cannot be read." }) }
+    } catch { std.json.Bad { .. } => .Err(Trouble { code: PARSE_ERROR, message: "Bloodstone's answer cannot be read." }) }
 }

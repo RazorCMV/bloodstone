@@ -1,0 +1,67 @@
+// What the app needs from macOS beyond Blood's own window: memory, its own path, the folder picker and copied pictures.
+// Every function that returns bytes fills `into` and returns the length, 0 for nothing, or -1 when it did not fit or failed.
+#import <AppKit/AppKit.h>
+#include <mach-o/dyld.h>
+#include <malloc/malloc.h>
+#include <stdlib.h>
+#include <string.h>
+
+// There is no mallopt here, and large blocks go back by themselves. Ask every zone for the rest.
+void bloodstone_heap_keep_small(void) {}
+void bloodstone_heap_give_back(void) { malloc_zone_pressure_relief(NULL, 0); }
+
+static int64_t put(const void *from, size_t n, uint8_t *into, size_t cap) {
+    if (n > cap) return -1;
+    memcpy(into, from, n);
+    return (int64_t)n;
+}
+
+int64_t bloodstone_program_path(uint8_t *into, size_t cap) {
+    char raw[4096];
+    uint32_t size = sizeof raw;
+    if (_NSGetExecutablePath(raw, &size) != 0) return -1;
+    char *real = realpath(raw, NULL);
+    if (real == NULL) return -1;
+    int64_t n = put(real, strlen(real), into, cap);
+    free(real);
+    return n;
+}
+
+// Main thread only. It also runs before the first window is open.
+int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activateIgnoringOtherApps:YES];
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.canCreateDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        panel.message = @"Choose your Obsidian vault, or any folder of Markdown notes.";
+        panel.prompt = @"Open Vault";
+        if ([panel runModal] != NSModalResponseOK || panel.URL == nil) return 0;
+        const char *path = panel.URL.fileSystemRepresentation;
+        return path == NULL ? -1 : put(path, strlen(path), into, cap);
+    }
+}
+
+// Main thread only: the copied picture as PNG. With cap 0 it only returns the length.
+static NSData *copied_png(void) {
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    NSData *png = [pb dataForType:NSPasteboardTypePNG];
+    if (png.length > 0) return png;
+    NSData *tiff = [pb dataForType:NSPasteboardTypeTIFF];
+    if (tiff.length == 0) return nil;
+    return [[NSBitmapImageRep imageRepWithData:tiff] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
+int64_t bloodstone_copied_png(uint8_t *into, size_t cap) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        NSData *png = copied_png();
+        if (png == nil) return 0;
+        return cap == 0 ? (int64_t)png.length : put(png.bytes, png.length, into, cap);
+    }
+}

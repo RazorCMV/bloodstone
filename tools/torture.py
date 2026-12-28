@@ -14,7 +14,9 @@ seen, looked = set(), {}
 
 
 def exchange(a, b):
-    if libc.renameat2(-100, a.encode(), -100, b.encode(), 2) != 0:
+    # RENAME_SWAP on macOS, RENAME_EXCHANGE on Linux.
+    failed = libc.renamex_np(a.encode(), b.encode(), 2) if sys.platform == "darwin" else libc.renameat2(-100, a.encode(), -100, b.encode(), 2)
+    if failed:
         raise OSError(ctypes.get_errno(), "renameat2")
 
 

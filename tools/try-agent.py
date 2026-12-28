@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the app off screen on a copy of the sample vault, and works in it through bin/bloodsidian-mcp as an agent would."""
+"""Runs the app off screen on a copy of the sample vault, and works in it through bin/bloodstone-mcp as an agent would."""
 import json, os, pathlib, shutil, socket, stat, subprocess, sys, tempfile, time
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -7,10 +7,10 @@ tmp = pathlib.Path(tempfile.mkdtemp(prefix="bloodsidian-agent-"))
 vault = tmp / "vault"
 shutil.copytree(root / "testdata/vault", vault)
 before = {p: p.read_bytes() for p in vault.rglob("*") if p.is_file()}
-sock = tmp / "bloodsidian.sock"
-env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), XDG_CONFIG_HOME=str(tmp / "config"), XDG_RUNTIME_DIR=str(tmp), BLOODSIDIAN_SOCKET=str(sock))
-app = subprocess.Popen([root / "bin/bloodsidian", vault, "--edit", "--note", "Garden plan.md", "--off-screen", "14"], env=env)
-mcp = subprocess.Popen([root / "bin/bloodsidian-mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+sock = tmp / "bloodstone.sock"
+env = dict(os.environ, XDG_STATE_HOME=str(tmp / "state"), XDG_CONFIG_HOME=str(tmp / "config"), XDG_RUNTIME_DIR=str(tmp), BLOODSTONE_SOCKET=str(sock))
+app = subprocess.Popen([root / "bin/bloodstone", vault, "--edit", "--note", "Garden plan.md", "--off-screen", "14"], env=env)
+mcp = subprocess.Popen([root / "bin/bloodstone-mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 META = {"io.modelcontextprotocol/clientInfo": {"name": "trial", "version": "1"}, "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
 count = 0
 
@@ -72,7 +72,7 @@ try:
     said, bad = tool("change_look", changes={"color.text": "#222222"})
     assert bad and "hard to see" in said, said
     assert tool("change_look", changes={"layout.hide": "sidebar"})[1] and tool("change_look", changes={})[1]
-    look = tmp / "config/bloodsidian/look.json"
+    look = tmp / "config/bloodstone/look.json"
     for _ in range(100):
         if look.exists():
             break
@@ -86,7 +86,7 @@ try:
         time.sleep(0.05)
     seen = {t["name"]: t["now"] for t in json.loads(tool("get_look")[0])["settings"]}
     assert seen["size.body"] == "22" and seen["color.heading"] == "#e8e8ea", seen
-    history = json.loads((tmp / "state/bloodsidian/look-history.json").read_text())
+    history = json.loads((tmp / "state/bloodstone/look-history.json").read_text())
     assert history["steps"][0]["who"] == "trial", history
     # The app saves by itself, and nothing else changed.
     want = f"```psycho\n{script}\n```"

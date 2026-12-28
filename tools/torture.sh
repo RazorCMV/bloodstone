@@ -23,11 +23,11 @@ printf '#!/bin/sh\nif [ "$1" = --list-types ]; then echo image/png; else sleep 0
 chmod +x "$tmp/path/wl-paste"
 export PATH=$tmp/path:$PATH
 chmod 640 "$tmp/vault/Play garden.md"
-mkdir -p "$tmp/state/bloodsidian/backup"
-"${BLOODSIDIAN:-$root/bin/bloodsidian}" "$tmp/vault" --edit --torture --off-screen "$seconds" > "$tmp/app" 2>&1 &
+mkdir -p "$tmp/state/bloodstone/backup"
+"${BLOODSTONE:-$root/bin/bloodstone}" "$tmp/vault" --edit --torture --off-screen "$seconds" > "$tmp/app" 2>&1 &
 app=$!
 # The script stops first, so that the app's last saves meet a quiet disk; what they replace is compared all the same.
-python3 "$root/tools/torture.py" "$tmp/vault" "$tmp/state/bloodsidian/backup" "$((seconds - 2))" "$tmp/other.json" || { kill $app; exit 1; }
+python3 "$root/tools/torture.py" "$tmp/vault" "$tmp/state/bloodstone/backup" "$((seconds - 2))" "$tmp/other.json" || { kill $app; exit 1; }
 wait $app || { cat "$tmp/app"; exit 1; }
 cat "$tmp/app"
 python3 - "$tmp" "$root/testdata/vault" <<'PY'
@@ -36,7 +36,7 @@ tmp, samples = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 other = json.loads((tmp / "other.json").read_text())
 typed, settled = map(int, re.search(r"typed (\d+) words, settled (\d+)", (tmp / "app").read_text()).groups())
 seen = set(other["seen"])
-for base in (tmp / "vault", tmp / "state/bloodsidian/backup"):
+for base in (tmp / "vault", tmp / "state/bloodstone/backup"):
     for p in base.rglob("*"):
         if p.is_file():
             seen.update(re.findall(r"q[as]\d+z", p.read_bytes().decode("utf-8", "replace")))

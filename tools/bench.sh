@@ -8,7 +8,7 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=$(mktemp -d); trap 'rm -r "$out"' EXIT
 for i in $(seq "${3:-2}"); do
     [ -z "${2:-}" ] || "$2" "$1" --bench --size 1920x1080 2> "$out/old.$i"
-    "$root/bin/bloodsidian" "$1" --bench --size 1920x1080 2> "$out/new.$i"
+    "$root/bin/bloodstone" "$1" --bench --size 1920x1080 2> "$out/new.$i"
 done
 python3 -I - "$out" <<'PY'
 import glob, sys

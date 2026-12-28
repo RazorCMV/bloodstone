@@ -1,6 +1,6 @@
 namespace bloodsidian
 
-priv const LOOKS: str = "/home/me/.config/bloodsidian"
+priv const LOOKS: str = "/home/me/.config/bloodstone"
 
 /// Looks at the file, whatever the time.
 priv fn tend(mut s: State) needs { state.LookFile, state.Shelf, std.sys.Clock } {
@@ -9,7 +9,7 @@ priv fn tend(mut s: State) needs { state.LookFile, state.Shelf, std.sys.Clock } 
 }
 
 test "a look from an editor is worn at once, and a damaged one changes nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodsidian"), state.LookFile.Disk(LOOKS) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(LOOKS) } {
         let s = moving_desk()
         tend(mut s)
         assert s.look == theme.Theme.dark() && !std.sys.Fs.exists(LOOKS)?
@@ -34,7 +34,7 @@ test "a look from an editor is worn at once, and a damaged one changes nothing" 
 }
 
 test "an agent changes the look, one key undoes it, and the list outlives the app" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodsidian"), state.LookFile.Disk(LOOKS) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, state.Shelf.Disk("/home/me/.local/state/bloodstone"), state.LookFile.Disk(LOOKS) } {
         let s = moving_desk()
         tend(mut s)
         s.side = .Some(400.0)

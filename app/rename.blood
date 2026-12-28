@@ -89,7 +89,7 @@ fn State.rename_note(mut s: State, from: str, to: str, undo: Vec<Followed>) -> b
     s.heard(touched)
     s.refresh(vault.list_all(s.lib.root))
     let told = if undo.is_empty() {
-        if links == 0 { "Renamed to ${file_title(to)}. Ctrl+Z takes it back." } else { "Renamed to ${file_title(to)}, and changed ${count_of(links, "link")} in ${count_of(done.len(), "note")}. Ctrl+Z takes it back." }
+        if links == 0 { keys("Renamed to ${file_title(to)}. Ctrl+Z takes it back.") } else { keys("Renamed to ${file_title(to)}, and changed ${count_of(links, "link")} in ${count_of(done.len(), "note")}. Ctrl+Z takes it back.") }
     } else { "The note is called ${file_title(to)} again, and its links are back." }
     s.notice = if missed.is_empty() { told } else { "$told These notes could not be changed: ${std.text.join(missed, ", ")}." }
     s.renamed = if undo.is_empty() { .Some(Renamed { from: from.clone(), to: to.clone(), notes: move done }) } else { .None }

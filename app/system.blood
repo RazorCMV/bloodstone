@@ -1,0 +1,68 @@
+/// What differs between macOS, Linux and a web page: the names of keys, the app's own path, and a few native calls.
+namespace bloodsidian
+
+/// Small C functions in `native/`, one file per system. A length of 0 means nothing, and -1 that it failed.
+pub extern service Native {
+    fn program_path(mut into: [u8]) -> i64 = "bloodstone_program_path";
+    fn choose_folder(mut into: [u8]) -> i64 = "bloodstone_choose_folder";
+    fn copied_png(mut into: [u8]) -> i64 = "bloodstone_copied_png";
+}
+
+pub fn on_mac() -> bool { std.os.target() is .MacOs }
+
+/// Texts name keys as on Linux. On a Mac the same keys are Command, Shift and Option.
+pub fn keys(text: str) -> str {
+    if on_mac() { mac_keys(text) } else { text.clone() }
+}
+
+fn mac_keys(text: str) -> str {
+    text.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+Alt+", "⌥⌘").replace("Ctrl+", "⌘")
+}
+
+test "keys have their Mac names" {
+    assert mac_keys("Ctrl+O, Ctrl+Shift+L and Ctrl+Alt+Z") == "⌘O, ⇧⌘L and ⌥⌘Z"
+}
+
+/// The bytes a native call left in `buf`, as text.
+priv fn text_of_native(buf: Vec<u8>, n: i64) -> Option<str> {
+    if n <= 0 { return .None }
+    let b = buf.view_of()
+    try { .Some(std.text.from_utf8_slice(b[0..n.to_u64()])?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Where this program is, with links followed.
+pub fn program_path() -> Option<str> needs { Native } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = Native.program_path(mut buf)
+    text_of_native(buf, n)
+}
+
+/// Asks for a folder. Nothing when the user changed their mind, or this system has no such window.
+pub fn choose_folder() -> Option<str> needs { Native } {
+    let buf = std.Vec.zeroed_u8(4096)
+    let n = Native.choose_folder(mut buf)
+    text_of_native(buf, n)
+}
+
+/// The copied picture. Call it on the main thread, and only on a Mac.
+pub fn mac_picture() -> Result<Option<Vec<u8>>, str> needs { Native } {
+    let none: Vec<u8> = []
+    let size = Native.copied_png(mut none)
+    if size == 0 { return .Ok(.None) }
+    if size < 0 { return .Err("The copied picture cannot be read.") }
+    if size.to_u64() > CLIP_BYTES { return .Err("The copied picture is larger than 64 MB.") }
+    let buf = std.Vec.zeroed_u8(size.to_u64())
+    if Native.copied_png(mut buf) != size || !is_png(buf.view_of()) { return .Err("The copied picture cannot be read.") }
+    .Ok(.Some(buf))
+}
+
+/// The app's folder, such as `/Applications/Bloodstone.app`, when `exe` lies in one.
+pub fn bundle_of(exe: str) -> Option<str> {
+    let parts = exe.split(".app/Contents/MacOS/")
+    if parts.len() == 2 { .Some("${parts[0]}.app") } else { .None }
+}
+
+test "finds the app around the program" {
+    assert bundle_of("/Applications/Bloodstone.app/Contents/MacOS/bloodstone") == .Some("/Applications/Bloodstone.app")
+    assert bundle_of("/usr/local/bin/bloodstone") is .None
+}

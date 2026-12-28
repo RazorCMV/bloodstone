@@ -9,13 +9,8 @@ pub struct Ref { file: str = "", from: u64 = 0, to: u64 = 0, code: str = "" }
 @derive(Eq, Show)
 pub struct Folder { name: str, path: str }
 
-/// The only folders that are read. Add a line here for another project.
-pub fn folders(vault_root: str, home: str) -> Vec<Folder> {
-    let out: Vec<Folder> = []
-    if home.starts_with("/") { out.push(Folder { name: "bloodsidian", path: "$home/Desktop/shahons_coding/bloodsidian" }) }
-    out.push(Folder { name: "", path: vault_root.clone() })
-    out
-}
+/// The only folders that are read: the vault. Add a line here for another project.
+pub fn folders(vault_root: str) -> Vec<Folder> { [Folder { name: "", path: vault_root.clone() }] }
 
 @derive(Eq, Show)
 pub enum Found {

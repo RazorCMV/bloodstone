@@ -2,13 +2,13 @@
 namespace bloodsidian
 
 /// Everything `main` provides to the rest of the app.
-fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, vault.Files } {
+fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Stdio, vault.Files, Native } {
     let (kind, missing) = load_fonts(mut sh, font_folder())
-    for name in missing { std.sys.Stdio.eprintln("bloodsidian: font not found: $name") }
+    for name in missing { std.sys.Stdio.eprintln("bloodstone: font not found: $name") }
     let s = State.new(args.root, vault.list_all(args.root), move kind, saved.width, saved.height)
     s.may_edit = args.edit
     s.vault = vault.read_settings(args.root)
-    s.folders = coderef.folders(args.root, std.sys.Env.var_non_empty("HOME") ?? "")
+    s.folders = coderef.folders(args.root)
     s.restore(saved)
     if !args.note.is_empty() {
         match s.tree.find(args.note) {
@@ -204,9 +204,9 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
 }
 
 /// Draws the app once, off screen, and writes a PNG.
-priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files } {
+priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, vault.Files, Native } {
     let saved = sized(args, state.Saved {})
-    let sh = ui.Window.open(saved.width, saved.height, "Bloodsidian", .Dark, .Headless { scale: .Scale1x })
+    let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, .Headless { scale: .Scale1x })
     if !sh.is_open() { return false }
     defer sh.close()
     let s = start(args, saved, mut sh)
@@ -256,15 +256,18 @@ priv fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Deco
     }
 }
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap, Native } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
     let mode: ui.SurfaceMode = if args.off_screen > 0 { .Headless { scale: .Scale1x } } else { .Standard { min_w_pt: 480.0, min_h_pt: 320.0 } }
-    let sh = ui.Window.open(saved.width, saved.height, "Bloodsidian", .Dark, mode)
+    let sh = ui.Window.open(saved.width, saved.height, "Bloodstone", .Dark, mode)
     if !sh.is_open() { return false }
     defer sh.close()
     let s = start(args, saved, mut sh)
+    // The Mac draws its window buttons over the top left corner.
+    s.buttons = on_mac() && args.off_screen == 0
+    s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
     let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     let done: std.sync.Channel<Decoded> = std.sync.Channel.unbounded<Decoded>()
     let changes: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
@@ -281,7 +284,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         gits: std.sync.Channel.unbounded<GitJob>(), said: std.sync.Channel.unbounded<GitSaid>()
     }
     // Checks run without a window, and must not take the socket of an app that is open.
-    let socket = if args.off_screen > 0 { std.sys.Env.var_non_empty("BLOODSIDIAN_SOCKET") } else { bridge.place() }
+    let socket = if args.off_screen > 0 { std.sys.Env.var_non_empty("BLOODSTONE_SOCKET") } else { bridge.place() }
     let root = args.root.clone()
     scope {
         let worker = fork { decode_pictures(jobs, done, root) }
@@ -352,7 +355,7 @@ priv struct Workers {
     said: std.sync.Channel<GitSaid>
 }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap, Native } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = ui.Scene.new<Msg>(s.width, s.height)
@@ -429,7 +432,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.pics.keep_only(keep, mut sh)
             if s.path() != shown {
                 shown = s.path()
-                let _ = sh.set_title(if shown.is_empty() { "Bloodsidian" } else { "${file_title(shown)} – Bloodsidian" })
+                let _ = sh.set_title(if shown.is_empty() { "Bloodstone" } else { "${file_title(shown)} – Bloodstone" })
             }
         }
         for path in s.pics.jobs { let _ = jobs.send(path.clone()) }
@@ -448,11 +451,20 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         std.mem.swap(mut asks, mut s.git.jobs)
         for job in move asks { let _ = line.gits.send(move job) }
         if s.errands.picture is .Some(ask) {
-            let _ = line.clips.send(ask.clone())
+            // A Mac hands over the picture at once, but only on this thread.
+            if on_mac() && args.off_screen == 0 {
+                s.hear_clip(ClipSaid { ask: ask.clone(), got: mac_picture() })
+                w.invalidate()
+            } else { let _ = line.clips.send(ask.clone()) }
             s.errands.picture = .None
         }
         for job in s.take_saves(false) { let _ = saves.send(job.clone()) }
         run_errands(mut s, mut sh)
+        if s.errands.vault {
+            s.errands.vault = false
+            // Another vault gets a window of its own, so nothing that is open here is lost.
+            if program_path() is .Some(exe) && bundle_of(exe) is .Some(app) && choose_folder() is .Some(folder) { Browser.open_vault(app, folder) }
+        }
         if s.over != pointer {
             pointer = s.over
             let _ = sh.set_cursor(if pointer { .Pointer } else { .Default })
@@ -490,7 +502,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     let _ = ready(mut s, sh)
     if args.torture { std.sys.Stdio.eprintln("typed ${typist.typed} words, settled ${typist.settled} conflicts, renamed ${typist.renamed} times, pasted ${typist.pasted} pictures") }
     if args.off_screen > 0 { std.sys.Stdio.eprintln("first frame after ${first / 1000000} ms, $frames frames, $refreshes refreshes, ${s.lib.notes} notes, ${s.pics.items.len()} pictures") }
-    if !state.save(name, s.to_save()) { std.sys.Stdio.eprintln("bloodsidian: could not save where you stopped reading") }
+    if !state.save(name, s.to_save()) { std.sys.Stdio.eprintln("bloodstone: could not save where you stopped reading") }
 }
 
 /// Saves everything before the app closes, and tells what could not be saved in its place.
@@ -503,7 +515,7 @@ priv fn finish_saving(mut s: State, saves: std.sync.Channel<SaveJob>, saved_ones
             s.save_done(a.job, a.outcome)
         }
     }
-    for line in s.rescue() { std.sys.Stdio.eprintln("bloodsidian: $line") }
+    for line in s.rescue() { std.sys.Stdio.eprintln("bloodstone: $line") }
 }
 
 priv fn run_errands(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Browser } {
@@ -523,8 +535,8 @@ priv fn state_folder(root: str) -> Option<str> needs { std.sys.Env } {
         .Some(p) => if p.starts_with("/") { p } else { return .None }
         .None => "${std.sys.Env.var_non_empty("HOME") ?? return .None}/.local/state"
     }
-    let folder = "$base/bloodsidian"
-    if folder == root || folder.starts_with("$root/") || root == "/" { .None } else { .Some(folder) }
+    let folder = "$base/bloodstone"
+    if !root.is_empty() && (folder == root || folder.starts_with("$root/") || root == "/") { .None } else { .Some(folder) }
 }
 
 /// The folder with the file for the look. Checks run without a window, and must not touch the user's own look.
@@ -534,23 +546,39 @@ priv fn look_folder(args: Args) -> Option<str> needs { std.sys.Env } {
         .Some(p) => if p.starts_with("/") { p } else { return .None }
         .None => if args.off_screen > 0 { return .None } else { "${std.sys.Env.var_non_empty("HOME") ?? return .None}/.config" }
     }
-    let folder = "$base/bloodsidian"
+    let folder = "$base/bloodstone"
     if folder == args.root || folder.starts_with("${args.root}/") || args.root == "/" { .None } else { .Some(folder) }
 }
 
+/// Which vault to open when the app was started from the Finder or the Dock: the last one, or the one the user now chooses.
+/// Nothing when they choose none.
+priv fn vault_from_dock() -> Option<str> needs { std.sys.Env, std.sys.Fs, Native } {
+    if own_folder() is .Some(folder) && state.last_vault(folder) is .Some(path) { return .Some(path) }
+    choose_folder()
+}
+
+/// The folder for what is not about one vault.
+priv fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
+
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
         let args = match read_args(std.os.args()) {
             .Ok(a) => a
             .Err(why) => {
-                std.sys.Stdio.eprintln("bloodsidian: $why")
+                std.sys.Stdio.eprintln("bloodstone: $why")
                 return 2
             }
         }
+        let app: Option<str> = if program_path() is .Some(exe) { bundle_of(exe) } else { .None }
+        if app is .Some(_) && std.os.args().is_empty() {
+            args.root = vault_from_dock() ?? return 0
+            args.edit = true
+        }
         let ok = provide { ui.WindowHost, vault.Files.Disk, Browser.Desktop } {
             args.root = vault.real_path(args.root)
+            if app is .Some(_) && args.shot.is_empty() && !args.check && !args.bench && args.off_screen == 0 && own_folder() is .Some(folder) { state.keep_last_vault(folder, args.root) }
             if args.check { check_vault(args) } else if args.bench { bench_vault(args) } else if !args.shot.is_empty() { take_shot(args) } else {
                 match state_folder(args.root) {
                     .Some(folder) => provide { state.Shelf.Disk(folder) } {
@@ -574,7 +602,7 @@ pub fn main() -> u8 {
                 }
             }
         }
-        if !ok { std.sys.Stdio.eprintln("bloodsidian: could not draw ${if args.shot.is_empty() { "a window" } else { args.shot.clone() }}") }
+        if !ok { std.sys.Stdio.eprintln("bloodstone: could not draw ${if args.shot.is_empty() { "a window" } else { args.shot.clone() }}") }
         if ok { 0 } else { 1 }
     }
 }

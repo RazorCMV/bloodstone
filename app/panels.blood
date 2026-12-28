@@ -23,6 +23,7 @@ pub fn draw_vault_name(s: State, width: f32, mut v: ui.View<Msg>) {
     v.row("vault", ui.Box { h: .Fixed(size.line + look.space.vault_gap) }) { mut v =>
         v.stack("name", ui.Box { w: .Fixed(width - tool), h: .Fixed(size.line) }) { mut v =>
             let _ = v.paint_text(s.title, mark_at(look.space.row_corner * 2.0, width - tool - 12.0, size, rgb(look.color.text), .Bold))
+            if s.may_switch { v.on_click(.OtherVault) }
         }
         if s.shows("quick-open") { draw_tool("quick", "Quick open", tool, false, look, mut v, .QuickOpen) }
     }
@@ -59,10 +60,11 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     let c = look.color
     let sp = look.space
     let tool: f32 = 76.0
-    let room = s.pane_box(right).1 - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if s.may_show_sections() && s.shows("sections") { tool } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 })
+    let under = if right { 0.0 } else { s.under_buttons() }
+    let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if s.may_show_sections() && s.shows("sections") { tool } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 })
     // Of two sides, only the one with the keyboard shows the blue line.
     let has_keys = s.other is .None || s.right == right
-    v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
+    v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
         if !right { draw_side_button(s, mut v) }
         v.row("list", ui.Box { h: .Fill, gap: sp.tab_gap }) { mut v =>
             for i in 0..p.tabs.len() {

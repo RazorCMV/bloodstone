@@ -5,7 +5,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tc="$root/.toolchain"
-clang=${BLOODSIDIAN_CLANG:-$HOME/.local/blood-llvm/bin/clang}
+clang=${BLOODSTONE_CLANG:-$HOME/.local/blood-llvm/bin/clang}
 packages=(wayland-devel libxcb-devel libxkbcommon-devel freetype-devel harfbuzz-devel fontconfig-devel dbus-devel)
 wgpu_tag=v29.0.1.1
 wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
@@ -13,7 +13,7 @@ wgpu_sha=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
 for cmd in blood dnf rpm2cpio cpio curl unzip sha256sum; do
     command -v "$cmd" >/dev/null || { echo "setup: missing command: $cmd" >&2; exit 1; }
 done
-[ -x "$clang" ] || { echo "setup: no clang at $clang (set BLOODSIDIAN_CLANG)" >&2; exit 1; }
+[ -x "$clang" ] || { echo "setup: no clang at $clang (set BLOODSTONE_CLANG)" >&2; exit 1; }
 
 # Build in a fresh folder, and replace the old one only when everything has worked.
 new="$root/.toolchain.new"

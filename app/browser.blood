@@ -3,21 +3,27 @@ namespace bloodsidian
 
 pub service Browser {
     fn open(url: str)
+    /// Opens `folder` in a new window of the Mac app at `app`.
+    fn open_vault(app: str, folder: str)
 }
 
 pub layer Browser.Desktop: Browser needs { std.sys.Process } {
-    /// `xdg-open` picks the browser or mail program. `setsid` lets it live on without the app waiting for it.
+    /// `open`, or `xdg-open` on Linux, picks the browser or mail program. `setsid` lets it live on without the app waiting for it.
     fn open(url: str) {
         // Checked here as well, so that no other kind of address can ever leave the app.
         let .Web { url: safe } = index.aim_of(url) else { return }
-        let c = std.sys.command("setsid")
-        std.sys.arg(mut c, "-f")
-        std.sys.arg(mut c, "xdg-open")
-        std.sys.arg(mut c, safe)
-        c.stdout = .Null
-        c.stderr = .Null
-        let _ = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { .. } => return }
+        if on_mac() { launch("/usr/bin/open", [safe]) } else { launch("setsid", ["-f", "xdg-open", safe]) }
     }
+
+    fn open_vault(app: str, folder: str) { launch("/usr/bin/open", ["-n", app.clone(), "--args", folder.clone(), "--edit"]) }
+}
+
+priv fn launch(program: str, args: Vec<str>) needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    c.stdout = .Null
+    c.stderr = .Null
+    let _ = try { std.sys.Process.run_status(c)? } catch { std.sys.IoError { .. } => return }
 }
 
 /// The picture on the clipboard. Blood reads only text from it on Linux.

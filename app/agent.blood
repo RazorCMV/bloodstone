@@ -62,7 +62,7 @@ pub fn State.answer_agent(mut s: State, method: str, params: str) -> Result<str,
         "insert_block" => s.agent_inserts(params)
         "get_look" => .Ok(s.tell_look())
         "change_look" => s.agent_looks(arg(params, "who") ?? "An agent", raw_arg(params, "changes") ?? "")
-        _ => .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Bloodsidian cannot do $method." })
+        _ => .Err(bridge.Trouble { code: bridge.NO_METHOD, message: "Bloodstone cannot do $method." })
     }
 }
 
@@ -101,7 +101,7 @@ priv fn State.context(s: State) -> str needs { vault.Files } {
 
 /// The draft an agent wants to change, when it may, and knows its text.
 priv fn State.draft_for_agent(s: State, params: str) -> Result<u64, bridge.Trouble> {
-    if !s.may_edit { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Bloodsidian was opened for reading only, so notes cannot be changed." }) }
+    if !s.may_edit { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Bloodstone was opened for reading only, so notes cannot be changed." }) }
     let i = s.open_draft() ?? return .Err(bridge.Trouble { code: bridge.REFUSED, message: "No note is open." })
     if s.drafts[i].path != s.path() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Another note is being opened. Ask again." }) }
     if s.drafts[i].needs_care() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "This note waits for a decision of the user, because it was changed in two places or cannot be saved." }) }

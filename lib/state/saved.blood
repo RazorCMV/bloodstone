@@ -52,6 +52,32 @@ pub layer Shelf.None: Shelf {
     fn save(_name: str, _text: str) fails { std.sys.IoError } {}
 }
 
+/// The vault that the app opens when it is started without one. Nothing when it is gone.
+pub fn last_vault(folder: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let path = std.sys.Fs.read_text("$folder/last-vault")?.trim()
+        if path.starts_with("/") && std.sys.Fs.exists(path)? { .Some(path) } else { .None }
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+pub fn keep_last_vault(folder: str, path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/last-vault", path)?
+    } catch { std.sys.IoError { .. } => return }
+}
+
+test "the last vault is remembered until its folder is gone" {
+    provide { std.sys.MemFs } {
+        assert last_vault("/s") is .None
+        std.sys.Fs.make_dir_all("/notes")?
+        keep_last_vault("/s", "/notes")
+        assert last_vault("/s") == .Some("/notes")
+        keep_last_vault("/s", "/gone")
+        assert last_vault("/s") is .None
+    }
+}
+
 priv fn safe(name: str) -> str {
     let out: str = ""
     for i in 0..name.len() {

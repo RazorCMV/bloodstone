@@ -18,7 +18,7 @@ priv fn send_raw(path: str, line: str) -> str needs { std.os.Libc, std.sys.Unix,
 
 test "requests reach the app, and only this user can open the socket" {
     provide { std.sys.Host, std.os.Libc, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let folder = "/tmp/bloodsidian-test-${std.perf.now_ns()}"
+        let folder = "/tmp/bloodstone-test-${std.perf.now_ns()}"
         std.sys.Fs.make_dir_all(folder)?
         let path = "$folder/b.sock"
         let calls: std.sync.Channel<Call> = std.sync.Channel.unbounded<Call>()
