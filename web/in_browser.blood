@@ -1,7 +1,7 @@
 /// The app in a web page. `web/build.sh` puts this file beside the ones in `app/`, and builds them for the browser.
 ///
 /// The notes live in memory. The app reaches them through the same services as the disk on Linux, so nothing else in it has to
-/// know. What has a thread of its own there runs here between two frames. The page (in the website's repository) hands over the
+/// know. What has a thread of its own there runs here between two frames. The page (`web/page/`) hands over the
 /// notes, draws what the app draws, and keeps the changes.
 namespace bloodsidian
 
@@ -26,7 +26,7 @@ struct Store {
     zone: i64 = 0
 }
 
-const ROOT: str = "/Bloodsidian demo"
+const ROOT: str = "/Bloodstone demo"
 
 /// The path in the vault, or nothing when it leads out of it.
 fn inside(path: str) -> Option<str> {

@@ -1,0 +1,32 @@
+@font-face { font-family: Notes; src: url(fonts/Inter-Regular.ttf); }
+@font-face { font-family: Notes; font-weight: 600; src: url(fonts/Inter-SemiBold.ttf); }
+@font-face { font-family: Notes; font-style: italic; src: url(fonts/Inter-Italic.ttf); }
+@font-face { font-family: Notes; font-weight: 600; font-style: italic; src: url(fonts/Inter-SemiBoldItalic.ttf); }
+@font-face { font-family: NotesCode; src: url(fonts/JetBrainsMono-Regular.ttf); }
+@font-face { font-family: NotesCode; font-style: italic; src: url(fonts/JetBrainsMono-Italic.ttf); }
+@font-face { font-family: NotesMath; src: url(fonts/STIXTwoMath-Regular.otf); }
+
+:root { color-scheme: dark; --stone: #10211b; --edge: #28473b; --ink: #e4ede8; --quiet: #a3bab0; --fleck: #ff8a80; }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; background: var(--stone); color: var(--ink); font: 14px/1.4 Notes, system-ui, sans-serif; overflow: hidden; }
+header, footer { display: flex; align-items: center; justify-content: space-between; gap: 6px 20px; flex-wrap: wrap; padding: 8px 14px; }
+h1 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; font-weight: 600; }
+.tools { display: flex; flex-wrap: wrap; gap: 6px; }
+button { min-height: 32px; padding: 0 12px; border: 1px solid var(--edge); border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+button:hover:enabled { background: var(--edge); }
+button:disabled { color: var(--quiet); cursor: default; }
+footer { font-size: 13px; color: var(--quiet); }
+footer p { margin: 0; }
+a { color: var(--fleck); }
+:focus-visible { outline: 2px solid var(--fleck); outline-offset: 2px; }
+
+main { position: relative; min-height: 0; border-block: 1px solid var(--edge); }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+canvas:focus-visible { outline-offset: -2px; }
+#touch-keys { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; font-size: 16px; pointer-events: none; }
+/* Read aloud, never seen: the canvas shows the same. */
+#access { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: pre-wrap; }
+#status { position: absolute; inset: 0; margin: auto; width: fit-content; height: fit-content; max-width: 90%; padding: 10px 14px; border-radius: 6px; background: var(--edge); }
+#status:empty { display: none; }
+@media (pointer: coarse) { button { min-height: 44px; } }
