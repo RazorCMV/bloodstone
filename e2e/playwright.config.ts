@@ -7,7 +7,7 @@ const baseURL = process.env.BASE_URL ?? `http://127.0.0.1:${port}/`;
 export default defineConfig({
   testDir: './tests',
   timeout: 30_000,
-  expect: { timeout: 8_000, toHaveScreenshot: { maxDiffPixelRatio: 0.002 } },
+  expect: { timeout: 8_000, toHaveScreenshot: { maxDiffPixelRatio: 0.002, threshold: 0.05 } },
   retries: 0,
   workers: Number(process.env.WORKERS ?? 1),
   snapshotPathTemplate: './tests/baseline/{arg}{ext}',
