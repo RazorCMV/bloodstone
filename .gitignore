@@ -5,3 +5,10 @@
 /bin/
 .impeccable/mocks/
 .claude/settings.local.json
+/web/dist/
+/e2e/node_modules/
+/e2e/.browsers/
+/e2e/.blood-browser/
+/e2e/broken/
+/e2e/test-results*/
+/e2e/playwright-report/
