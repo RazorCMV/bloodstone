@@ -1,24 +1,17 @@
 /// Gives memory that is no longer needed back to the system.
 namespace bloodsidian
 
-/// The C library's own settings for memory.
+/// The C library's own settings for memory, one small C file per system in `native/`.
 pub extern service Heap {
-    fn set(what: i32, value: i32) -> i32 = "mallopt";
-    fn trim(keep: std.ffi.CSize) -> i32 = "malloc_trim";
+    fn keep_small() -> () = "bloodstone_heap_keep_small";
+    fn give_back() -> () = "bloodstone_heap_give_back";
 }
 
-const TRIM_THRESHOLD: i32 = -1
-const MMAP_THRESHOLD: i32 = -3
-const LARGE: i32 = 131072
+/// Call it before anything large is loaded. Without it, glibc keeps ever larger pieces for itself once a picture
+/// was opened, and the app stays about 16 MB larger. Does nothing on macOS.
+pub fn keep_small() needs { Heap } { Heap.keep_small() }
 
-/// Call it before anything large is loaded. Without it, the C library keeps ever larger pieces for itself once a picture
-/// was opened, and the app stays about 16 MB larger. Setting a limit by hand turns that off.
-pub fn keep_small() needs { Heap } {
-    let _ = Heap.set(MMAP_THRESHOLD, LARGE)
-    let _ = Heap.set(TRIM_THRESHOLD, LARGE)
-}
-
-pub fn give_back() needs { Heap } { let _ = Heap.trim(std.ffi.CSize.from_u64(0)) }
+pub fn give_back() needs { Heap } { Heap.give_back() }
 
 /// How long the text of all notes is kept after the last search or look at the graph.
 const KEEP_BOOKS_NS: u64 = 60_000_000_000

@@ -2,7 +2,11 @@ Package {
     name: "bloodsidian"
     version: "0.1.0"
     entry: "bloodsidian.main"
-    ffi: .Some { value: Ffi { symbols: ["mallopt", "malloc_trim"] } }
+    ffi: .Some { value: Ffi {
+        symbols: ["bloodstone_heap_*"]
+        macos: Link { c_sources: ["native/memory_mac.c"] }
+        linux: Link { c_sources: ["native/memory_linux.c"] }
+    } }
     deps: [
         Dep { name: "ui", allow_ffi: true },
         Dep { name: "ui.tokens" },
