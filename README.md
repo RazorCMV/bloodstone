@@ -74,6 +74,9 @@ On one Apple silicon laptop, with the 26 demo notes:
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
   links back.
+- Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
+  and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. The app never changes
+  a `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
 - The vault's files stay plain Markdown. Other tools, git and Obsidian can change them while the app is open.
 
 ### Diagrams, charts and math
@@ -187,6 +190,7 @@ text("In", years, "years")
 | `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
 | `Cmd+;` | Add a property |
+| `Cmd+Shift+B` | Next view of the open base |
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |

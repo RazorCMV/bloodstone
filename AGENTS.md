@@ -24,7 +24,7 @@
   - `just vendor NAME` copies a Blood package into `pkg/` (`psychoscript` comes from its own repository); `just vendor --verify` checks that none was changed.
   - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodstone-mcp`. Run it after
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
-- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`,
+- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`, `base`,
   `state`, `save`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
   `motion_steps`); `app/` holds the window; `mcp/` is the program agents start.
   Colours and sizes come from `lib/theme` only.
@@ -76,6 +76,11 @@
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
   the draft of a note that is open or through `lib/save`, and takes them back. `just torture` renames as well.
+- **Bases:** `lib/base` reads `.base` files and works out their tables without a window; what it does not know becomes one message, never a
+  wrong table. `app/bases/` holds the rest: `sheet.blood` reads the notes and lays the lines out, `draw.blood` draws, `act.blood` clicks and changes
+  cells through the note's draft. Nothing ever changes a `.base`; `lib/save` can only make one or move it to the trash.
+  `app/shows.blood` says by file ending what a tab shows: add other kinds of file there. `--show cards|list|groups|sorted|cell` with
+  `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
