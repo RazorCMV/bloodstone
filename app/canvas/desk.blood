@@ -88,6 +88,7 @@ pub fn Pane.sheet(p: Pane) -> TabKind { sheet_of(p.path()) }
 /// The pictures this side shows.
 pub fn Pane.pictures(p: Pane) -> Vec<str> {
     let out = p.reader.pictures()
+    for f in p.easel.pictures { if !out.contains(f) { out.push(f.clone()) } }
     for f in p.canvas.board.files() { if vault.is_picture(f) && !out.contains(f) { out.push(f.clone()) } }
     for c in p.canvas.cards { for f in c.reader.pictures() { if !out.contains(f) { out.push(f.clone()) } } }
     out
@@ -281,7 +282,7 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
             .File { path, part } => {
                 if vault.is_picture(path) { continue }
                 if !(sheet_of(path) is .Note) {
-                    s.pane.canvas.cards[i].why = "A canvas. Click its name to open it."
+                    s.pane.canvas.cards[i].why = "A ${sheet_sign(path)}. Click its name to open it."
                     continue
                 }
                 let src = if s.draft_at(path) is .Some(d) { s.drafts[d].doc.to_str() } else {

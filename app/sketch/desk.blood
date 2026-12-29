@@ -1,0 +1,296 @@
+/// A drawing in a tab or in a note: which part of it is seen, and where a click in it leads.
+namespace bloodsidian
+
+/// The drawing on one side of the window.
+pub struct Easel {
+    cam: Camera = Camera {}
+    /// The drawing whose place was set.
+    placed: str = ""
+    /// Where the pointer went down, while it is held.
+    held: Option<(f32, f32)> = .None
+    moved: bool = false
+    /// The element with a link that the pointer is over.
+    over: Option<u64> = .None
+    /// The pictures that the drawings on this side need.
+    pictures: Vec<str> = []
+}
+
+@derive(Eq, Show)
+pub enum SketchAct {
+    Down { x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up { tab: bool }
+    Leave
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Grow { by: f32 }
+    Pan { x: f32, y: f32 }
+    Fit
+    /// Opens a drawing that is shown in a note.
+    Open { path: str, tab: bool }
+}
+
+const SKETCH_CLOSE: f32 = 10.0
+const SKETCH_FAR: f32 = 0.02
+/// The empty edge around a drawing in a note, in its own points.
+const SKETCH_EDGE: f32 = 8.0
+
+/// Whether a block shows a drawing.
+fn is_drawing(b: note.Block) -> bool { b.kind is .Embed && !b.target.is_empty() && sketch.is_sketch(index.split_target(b.target).name) }
+
+/// What part of a drawing a block shows.
+fn Scene.part(c: Scene, part: str) -> sketch.Area {
+    // The plugin names a frame or an element, as in `^frame=name` or `^area=id`.
+    let name = part[(part.find("=") ?? 0)..].clone().replace("=", "")
+    if !name.is_empty() && part.starts_with("^") {
+        for i in 0..c.art.elements.len() {
+            let e = c.art.elements.get_view(i) ?? break
+            if e.id != name && !(e.kind is .Frame && e.text == name) { continue }
+            let all = sketch.turned_room(e.full(), e.angle)
+            if part.starts_with("^group=") { for o in c.art.elements { if o.groups.any({ g => e.groups.contains(g) }) { all = all.with(sketch.turned_room(o.full(), o.angle)) } } }
+            return if part.starts_with("^clippedframe=") { all } else { all.wider(SKETCH_EDGE) }
+        }
+    }
+    c.bounds.wider(SKETCH_EDGE)
+}
+
+/// Why nothing can be shown of a drawing, or nothing.
+fn Pictures.scene_trouble(p: Pictures, path: str) -> str {
+    let i = p.scene_at(path) ?? return "Loading ${file_title(path)}…"
+    if !p.scenes[i].why.is_empty() { return "Cannot show this drawing: ${p.scenes[i].why}" }
+    if p.scenes[i].art.elements.is_empty() { "This drawing is empty." } else { "" }
+}
+
+/// How large a drawing is in a note that has `room` for it.
+fn Pictures.sketch_size(p: Pictures, b: note.Block, room: f32, look: theme.Theme) -> (f32, f32) {
+    let t = index.split_target(b.target)
+    let i = p.scene_at(t.name) ?? return (room, look.text.body.line)
+    if !p.scene_trouble(t.name).is_empty() { return (room, 2.0 * look.text.body.line) }
+    let part = p.scenes[i].part(t.part)
+    let (w, h) = picture_size((std.num.max(part.w * look.zoom, 1.0), std.num.max(part.h * look.zoom, 1.0)), b.info, room)
+    (w, std.num.clamp(h, 1.0, 20_000.0))
+}
+
+fn State.act_on_sketch(mut s: State, act: SketchAct) {
+    if act is .Open { path, tab } {
+        s.open(path, "", tab)
+        return
+    }
+    if !(s.pane.sheet() is .Sketch) { return }
+    let path = s.path()
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.easel.cam
+    match act {
+        .Down { x, y } => {
+            s.pane.easel.held = .Some((x, y))
+            s.pane.easel.moved = false
+        }
+        .Move { x, y } => {
+            if s.pane.easel.held is .Some((hx, hy)) {
+                if !s.pane.easel.moved && std.f32.abs(x - hx) + std.f32.abs(y - hy) < 4.0 { return }
+                s.pane.easel.moved = true
+                s.pane.easel.held = .Some((x, y))
+                s.pane.easel.cam = Camera { x: cam.x - (x - hx) / cam.scale, y: cam.y - (y - hy) / cam.scale, scale: cam.scale }
+            } else { s.pane.easel.over = s.linked_at(path, cam.under(x, y, w, h)) }
+        }
+        .Up { tab } => {
+            let held = s.pane.easel.held
+            s.pane.easel.held = .None
+            if held is .Some((x, y)) && !s.pane.easel.moved && s.linked_at(path, cam.under(x, y, w, h)) is .Some(n) { s.follow_sketch(path, n, tab) }
+        }
+        .Leave => { s.pane.easel.over = .None }
+        .Wheel { x, y, dx, dy, zoom } => {
+            if zoom { s.zoom_sketch(x, y, std.f32.exp(-dy * 0.0025)) } else { s.pane.easel.cam = Camera { x: cam.x + dx / cam.scale, y: cam.y + dy / cam.scale, scale: cam.scale } }
+        }
+        .Grow { by } => s.zoom_sketch(w / 2.0, h / 2.0, by)
+        .Pan { x, y } => { s.pane.easel.cam = Camera { x: cam.x + x / cam.scale, y: cam.y + y / cam.scale, scale: cam.scale } }
+        .Fit => s.fit_sketch(path)
+        .Open { .. } => ()
+    }
+    // Nobody finds the way back from far outside.
+    if s.pics.scene_at(path) is .Some(i) {
+        let b = s.pics.scenes[i].bounds
+        let now = s.pane.easel.cam
+        s.pane.easel.cam = Camera { x: std.num.clamp(now.x, b.x - w / 2.0 / now.scale, b.right() + w / 2.0 / now.scale), y: std.num.clamp(now.y, b.y - h / 2.0 / now.scale, b.bottom() + h / 2.0 / now.scale), scale: now.scale }
+    }
+    s.cameras.insert(path, s.pane.easel.cam)
+}
+
+priv fn State.zoom_sketch(mut s: State, x: f32, y: f32, by: f32) {
+    let (w, h) = s.canvas_room(s.right)
+    let was = s.pane.easel.cam
+    let scale = std.num.clamp(was.scale * by, SKETCH_FAR, SKETCH_CLOSE)
+    let p = was.under(x, y, w, h)
+    s.pane.easel.cam = Camera { x: p.x - (x - w / 2.0) / scale, y: p.y - (y - h / 2.0) / scale, scale }
+}
+
+priv fn State.fit_sketch(mut s: State, path: str) {
+    let i = s.pics.scene_at(path) ?? return
+    let (w, h) = s.canvas_room(s.right)
+    let b = s.pics.scenes[i].bounds
+    let (edge, bar) = (if s.is_slim() { 16.0f32 } else { 40.0f32 }, s.bar_room())
+    let scale = std.num.clamp(std.num.min((w - 2.0 * edge) / std.num.max(b.w, 1.0), (h - 2.0 * edge - bar) / std.num.max(b.h, 1.0)), SKETCH_FAR, 1.0)
+    s.pane.easel.cam = Camera { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 + bar / 2.0 / scale, scale }
+}
+
+/// The topmost element with a link at a point of the drawing.
+priv fn State.linked_at(s: State, path: str, p: canvas.Spot) -> Option<u64> {
+    let i = s.pics.scene_at(path) ?? return .None
+    let all = s.pics.scenes[i].art.elements.len()
+    for k in 0..all {
+        let e = s.pics.scenes[i].art.elements.get_view(all - 1 - k) ?? break
+        if e.kind is .Frame | .Other { .. } { continue }
+        let box = e.full()
+        let at = sketch.Pt { x: p.x, y: p.y }.turned(box.middle(), -e.angle)
+        if !box.wider(4.0).has(at) { continue }
+        if !link_of(e).is_empty() { return .Some(all - 1 - k) }
+        // What lies on top and is filled hides the rest.
+        if e.fill.alpha > 0.9 || e.kind is .Picture { return .None }
+    }
+    .None
+}
+
+/// Where an element leads: a link of its own, or one in its words.
+fn link_of(e: sketch.Element) -> str { if !e.link.is_empty() { e.link.clone() } else if e.kind is .Text { sketch.link_in(e.text) ?? "" } else { "" } }
+
+/// The address in a link, without the signs around it.
+priv fn bare_link(link: str) -> str {
+    let a = link.find("[[") ?? return link.trim()
+    let b = link.find("]]") ?? return link.trim()
+    if b < a + 2 { return "" }
+    let inner = link[a + 2..b].clone()
+    inner[0..inner.find("|") ?? inner.len()].trim()
+}
+
+priv fn State.follow_sketch(mut s: State, path: str, n: u64, tab: bool) {
+    let i = s.pics.scene_at(path) ?? return
+    let link = bare_link(link_of(s.pics.scenes[i].art.elements[n]))
+    match index.aim_of(link) {
+        .Web { url } => { s.errands.url = url.clone() }
+        .File { target } => match s.lib.path_for(target.name, path) {
+            .Some(to) => if vault.is_picture(to) { s.notice = "This link leads to a picture." } else { s.open(to, target.part, tab) }
+            .None => { s.notice = "There is no note called ${target.name}." }
+        }
+        .Refused { .. } => { s.notice = "This link cannot be followed." }
+    }
+}
+
+/// A drawing on show: which one, where, and how large. `seen` is the part that can be seen.
+priv struct Shows { path: str, place: str, seen: sketch.Area, z: f32 }
+
+/// Everything a side needs, and whether each is on screen.
+priv fn State.sketches_of(s: State, r: Reader, place: str) -> Vec<(str, Option<Shows>)> {
+    let out: Vec<(str, Option<Shows>)> = []
+    let (first, end) = (r.list.shown().first, r.list.shown().end)
+    for i in 0..r.rows.len() {
+        let block = r.rows[i].block
+        let b = r.page.note.blocks.get_view(block) ?? break
+        if !is_drawing(b) { continue }
+        let t = index.split_target(b.target)
+        let on: Option<Shows> = .None
+        if i >= first && i < end && s.pics.scene_at(t.name) is .Some(n) {
+            let part = s.pics.scenes[n].part(t.part)
+            let (left, right) = r.sides(b, s.look)
+            let (w, _) = s.pics.sketch_size(b, std.num.max(r.width - left - right, 80.0), s.look)
+            on = .Some(Shows { path: t.name.clone(), place: "$place$block", seen: part, z: w / std.num.max(part.w, 1.0) })
+        }
+        out.push((t.name.clone(), move on))
+    }
+    out
+}
+
+/// Brings all drawings on show up to date before a frame. True when there is something new to draw.
+pub fn State.run_sketches(mut s: State) -> bool {
+    let news = false
+    let needed: Vec<str> = []
+    for _ in 0..2 {
+        s.pane.right = s.right
+        let side = if s.right { "r" } else { "l" }
+        let all = s.sketches_of(s.pane.reader, side)
+        if s.pane.sheet() is .Sketch {
+            let path = s.path()
+            if s.pane.easel.placed != path && s.pics.scene_at(path) is .Some(_) {
+                s.pane.easel = Easel { placed: path.clone() }
+                if s.cameras.get_cloned(path) is .Some(cam) { s.pane.easel.cam = cam } else { s.fit_sketch(path) }
+            }
+            let (w, h) = s.canvas_room(s.right)
+            let cam = s.pane.easel.cam
+            let from = cam.under(0.0, 0.0, w, h)
+            all.push((path.clone(), .Some(Shows { path, place: side, seen: sketch.Area { x: from.x, y: from.y, w: w / cam.scale, h: h / cam.scale }, z: cam.scale })))
+        }
+        if s.peek.on { for one in s.sketches_of(s.peek.pane.reader, "p") { all.push(one.clone()) } }
+        let pictures: Vec<str> = []
+        for (path, on) in all {
+            s.pics.want_scene(path)
+            if !needed.contains(path) { needed.push(path.clone()) }
+            let .Some(q) = on else { continue }
+            if s.pics.cut_scene(q.path, q.place, q.seen, q.z) { news = true }
+            let i = s.pics.scene_at(path) ?? continue
+            for n in 0..s.pics.scenes[i].art.elements.len() {
+                if !(s.pics.scenes[i].art.elements[n].kind is .Picture) || !s.pics.scenes[i].rooms[n].meets(q.seen) { continue }
+                if s.picture_in(s.pics.scenes[i], n) is .Ok(key) && !pictures.contains(key) { pictures.push(key) }
+            }
+        }
+        for key in pictures { s.pics.want(key) }
+        s.pane.easel.pictures = move pictures
+        if s.other is .None { break }
+        s.flip()
+    }
+    s.pics.keep_scenes(needed)
+    news
+}
+
+/// The place of a side in the list of triangles. Only the card of a link has no tabs.
+fn place_of(p: Pane) -> str { if p.tabs.is_empty() { "p" } else if p.right { "r" } else { "l" } }
+
+/// Lays out the rows that show a drawing again, now that it is known.
+fn Reader.lay_drawings(mut r: Reader, path: str) {
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        if is_drawing(b) && index.split_target(b.target).name == path { r.rows[i].laid = false }
+    }
+}
+
+/// A drawing was read, so the notes that show it have to make room.
+fn State.scene_came(mut s: State, job: str) {
+    let parts = job.split("\n")
+    if parts.len() < 6 { return }
+    let path = parts[5].clone()
+    s.pane.reader.lay_drawings(path)
+    if s.peek.on { s.peek.pane.reader.lay_drawings(path) }
+    if s.other is .None { return }
+    s.flip()
+    s.pane.reader.lay_drawings(path)
+    s.flip()
+}
+
+fn State.sketch_commands(s: State) -> Vec<Command> {
+    [
+        command("Drawing: show all", "0", .Sketch { act: .Fit })
+        command("Drawing: larger", "+", .Sketch { act: .Grow { by: 1.25 } })
+        command("Drawing: smaller", "-", .Sketch { act: .Grow { by: 0.8 } })
+    ]
+}
+
+fn draw_sketch_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Char { ch: '0' }, plain, .Sketch { act: .Fit })
+    v.key(.Char { ch: '+' }, plain, .Sketch { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '+' }, ui.Mods { shift: true }, .Sketch { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '=' }, plain, .Sketch { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '-' }, plain, .Sketch { act: .Grow { by: 0.8 } })
+    v.key(.Left, plain, .Sketch { act: .Pan { x: -80.0, y: 0.0 } })
+    v.key(.Right, plain, .Sketch { act: .Pan { x: 80.0, y: 0.0 } })
+    v.key(.Up, plain, .Sketch { act: .Pan { x: 0.0, y: -80.0 } })
+    v.key(.Down, plain, .Sketch { act: .Pan { x: 0.0, y: 80.0 } })
+}
+
+fn sketch_input(p: Pane, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Sketch { act: .Down { x: e.x, y: e.y } })
+        .Move => .Send(.Sketch { act: .Move { x: e.x, y: e.y } })
+        .Up { .. } => .Send(.Sketch { act: .Up { tab: e.mods.cmd } })
+        .Cancel | .Leave => .Send(.Sketch { act: .Leave })
+        .Wheel { dx, dy, .. } => .Send(.Sketch { act: .Wheel { x: e.x, y: e.y, dx, dy, zoom: e.mods.cmd } })
+        _ => .Pass
+    }
+}

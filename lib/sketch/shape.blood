@@ -222,7 +222,7 @@ priv fn Shape.dashes(mut s: Shape, points: Vec<Pt>, width: f32, on: f32, off: f3
 /// Draws one way with the element's own line, once or twice as a hand would.
 priv fn Shape.draw(mut s: Shape, e: Element, points: Vec<Pt>, closed: bool, fine: f32, mut dice: Dice) {
     if e.ink.alpha <= 0.0 { return }
-    let amount = e.rough * 0.85
+    let amount = e.rough * 1.1
     if !(e.dash is .Solid) {
         let (on, off) = if e.dash is .Dashed { (8.0f32, 8.0 + e.width) } else { (1.5f32, 6.0 + e.width) }
         s.dashes(wobbled(points, amount, fine, mut dice), e.width, on, off, fine)
@@ -536,11 +536,11 @@ pub fn Sketch.shape(s: Sketch, n: u64, fine: f32) -> Shape {
             middle = room_of([Pt { x: e.at.x + p.x, y: e.at.y + p.y } for p in e.points]).middle()
             out.pen(e, fine, mut dice)
         }
-        .Frame | .Page => {
+        .Frame => {
             let (line, _) = outline(e, fine)
-            out.stroke(line, if e.kind is .Frame { 2.0 } else { e.width }, true)
+            out.stroke(line, 2.0, true)
         }
-        .Text | .Picture | .Other { .. } => ()
+        .Text | .Picture | .Page | .Other { .. } => ()
     }
     out.turn(middle, e.angle)
     out.room = out.bounds(e)
@@ -559,7 +559,7 @@ priv fn Shape.turn(mut s: Shape, c: Pt, angle: f32) {
 }
 
 priv fn Shape.bounds(s: Shape, e: Element) -> Area {
-    if e.kind is .Text | .Picture | .Other { .. } { return turned_room(e.at, e.angle) }
+    if e.kind is .Text | .Picture | .Page | .Other { .. } { return turned_room(e.at, e.angle) }
     let all: Option<Area> = .None
     for p in s.pieces {
         let own = match p.form {

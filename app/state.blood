@@ -60,6 +60,7 @@ pub enum Msg {
     /// The card that shows where a link leads.
     Peek { act: PeekAct }
     Canvas { act: CanvasAct }
+    Sketch { act: SketchAct }
     /// Something in a base: in block `block` of the note, or in a tab of its own.
     Base { block: Option<u64>, act: BaseAct }
     CopyDone
@@ -471,8 +472,9 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
 
 priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault.Files } {
     s.pane.canvas = Desk {}
-    // Nothing of a base is in the reader: what draws it reads it.
-    if sheet_of(path) is .Base {
+    let _ = s.pics.asked.remove(path)
+    // Nothing of a base or a drawing is in the reader: what draws it reads it.
+    if sheet_of(path) is .Base | .Sketch {
         s.pane.editing = false
         s.pane.reader = Reader.say("")
         return
@@ -512,6 +514,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.calendar.stale = true
     s.around.stale = true
     s.bases.check = true
+    s.pics.asked = std.Map.new()
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
@@ -806,6 +809,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
+        .Sketch { act } => s.act_on_sketch(act)
         .Canvas { act } => {
             let was = s.pane.canvas.writing is .Some(_)
             s.act_on_canvas(act)
@@ -1116,6 +1120,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.may_unlink() { v.key(.Char { ch: 'z' }, ctrl, .Around { act: .Unlink }) }
     if s.pane.sheet() is .Canvas { draw_canvas_keys(s, mut v) }
+    if s.pane.sheet() is .Sketch { draw_sketch_keys(mut v) }
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })

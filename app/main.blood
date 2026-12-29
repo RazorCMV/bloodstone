@@ -7,6 +7,7 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     for name in missing { std.sys.Stdio.eprintln("bloodstone: font not found: $name") }
     let s = State.new(args.root, vault.list_all(args.root), move kind, saved.width, saved.height)
     s.may_edit = args.edit
+    s.pics.fonts = font_folder()
     s.vault = vault.read_settings(args.root)
     s.folders = coderef.folders(args.root)
     s.restore(saved)
@@ -45,6 +46,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         }
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
+        if s.run_sketches() { loaded = true }
         s.count_note()
         if s.run_offers() { loaded = true }
         if s.run_find() { loaded = true }
