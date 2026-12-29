@@ -36,6 +36,35 @@ test "only the chosen files are committed" {
     }
 }
 
+test "spaces in names belong to the names" {
+    provide { std.sys.Host } {
+        let root = "/tmp/bloodsidian-spaces-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all("$root/ my notes")?
+        sh(root, "git init -q -b main . && git config user.name T && git config user.email t@example.com && git config core.hooksPath /dev/null && git config commit.gpgsign false")?
+        sh(root, "echo mine > ' note.md' && echo other > note.md && echo end > 'note.md ' && printf in > ' my notes/ in.md' && git add . && git commit -qm first")?
+        for (name, text) in [(" note.md", "mine\n"), ("note.md", "other\n"), ("note.md ", "end\n")] {
+            let .Ok(all) = past(root, name, 5) else { assert false; return }
+            assert all.len() == 1 && all[0].file == name && text_at(root, all[0].id, all[0].file) == .Ok(text.clone())
+        }
+        let inner = "$root/ my notes"
+        let .Ok(all) = past(inner, " in.md", 5) else { assert false; return }
+        assert all[0].file == " my notes/ in.md"
+        let .Ok(names) = files(root, all[0].id) else { assert false; return }
+        assert names.len() == 4 && names.contains(" note.md") && names.contains("note.md ")
+        let .Ok(p) = patch(inner, all[0].id, " my notes/ in.md") else { assert false; return }
+        assert p.contains("+in")
+        // A title and a name that look like the start of a commit.
+        std.sys.Fs.write("$root/\u{1}abcd.md", std.bytes.of_str("x"))?
+        std.sys.Fs.write("$root/abcd.md", std.bytes.of_str("y"))?
+        std.sys.Fs.write("$root/.git/title", std.bytes.of_str("\u{1}abcdef"))?
+        sh(root, "git add . && git commit -q -F .git/title")?
+        let .Ok(odd) = past(root, "\u{1}abcd.md", 5) else { assert false; return }
+        assert odd.len() == 1 && text_at(root, odd[0].id, odd[0].file) == .Ok("x")
+        sh(inner, "printf more > ' in.md'")?
+        assert status(inner) == .Ok([Item { path: " in.md", kind: .Changed }])
+    }
+}
+
 test "the past of one file, also under its earlier name" {
     provide { std.sys.Host } {
         let root = "/tmp/bloodsidian-past-${std.perf.now_ns()}"
