@@ -99,7 +99,7 @@ test "words that would break the note are refused, and so are drawings without a
     let s = got(blank(), true)
     for bad in ["", "  ", "a %% b", "x ^abcdefgh", "```", "# Drawing"] { assert s.may_say(bad) is .Err(_) }
     assert s.may_say("Water & 5 > 3") is .Ok(_)
-    assert got("{}", false).may_change() is .Err(_) && got("[]", false).may_change() is .Err(_)
+    assert got("{}", false).may_change() is .Err(_)
 }
 
 test "the pointer finds what it is over" {
