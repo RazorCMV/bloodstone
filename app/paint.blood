@@ -56,7 +56,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
                 .Missing => { color = look.color.muted }
                 _ => {
                     color = look.color.link
-                    under = true
+                    under = !mark.style.sup && !mark.style.back
                 }
             }
             if mark.style.mark { color = look.color.on_blue }
@@ -67,7 +67,8 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
             if one is .Some(f) { paint_formula(f, at.x + r.x + 1.0, line_y + p.line / 2.0 + kind.rise[base.index()] * set.size.size, color, kind, mut v) }
             continue
         }
-        let drop = kind.drop(base, set.size.size, r.face, r.size)
+        let raised = r.mark is .Some(m) && text.marks.get_view(m.to_u64()) is .Some(small) && small.style.sup
+        let drop = kind.drop(base, set.size.size, r.face, r.size) - if raised { set.size.size * 0.28 } else { 0.0 }
         // Two more points than measured, so that rounding never cuts the last letter.
         let box = ui.Rect { x: at.x + r.x, y: line_y + drop, w: r.w + 2.0, h: p.line }
         let _ = v.paint_text(text.plain[r.start.to_u64()..r.end.to_u64()].clone(), ui.PaintText { at: box, color: rgb(color), font: font(r.face, r.size) })
@@ -86,7 +87,7 @@ priv fn faint_rule(x: f32, y: f32, w: f32, color: u32, look: theme.Theme, mut v:
 }
 
 priv fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v: ui.View<Msg>) {
-    let size = look.text.body
+    let size = if b.is_foot() { look.text.comment } else { look.text.body }
     let w = look.space.list_indent
     let mark = mark_at(right - w, w, size, rgb(look.color.muted), .Body)
     let at = ui.Rect { y: y + mark.at.y, ..mark.at }
@@ -143,6 +144,7 @@ priv fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: them
             if span.first != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: 0.0, w, h: s.corner }, fill }) }
             if span.last != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: height - s.corner, w, h: s.corner }, fill }) }
         }
+        .Feet => ()
         .Embed => {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left + w - s.rule, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
@@ -234,6 +236,8 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
     } else { draw_marker(b, x, y, look, mut v) }
     let here = Pen { x, y, top, bottom, ink: if quoted || is_step_mark(b) || b.kind is .Html { c.muted } else if b.kind is .Heading { .. } || (b.kind is .Raw { level, .. } && level > 0) { c.heading } else { c.text } }
     if !(b.kind is .Code || b.kind is .Raw { .. } || row.extra.picture is .Some(_)) { draw_glow(r, at, look, mut v) }
+    // A short line stands between the text and its footnotes.
+    if b.is_foot() && r.starts_feet(at) { rule(0.0, row.above - sp.block / 2.0, sp.list_indent * 5.0, c.rule, look, mut v) }
     if b.kind is .Rule {
         rule(x, y, w, c.rule, look, mut v)
     } else if b.kind is .Raw { code, .. } {
