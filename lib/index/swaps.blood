@@ -1,0 +1,125 @@
+/// Replacing words, and taking a change back after more was typed.
+namespace index
+
+/// What to replace in all notes, and by what. `paths` and `tags` are in small letters and choose the notes.
+@derive(Eq, Show)
+pub struct Swap { words: str = "", with: str = "", case: bool = false, whole: bool = false, paths: Vec<str> = [], tags: Vec<str> = [] }
+
+/// A place to change. `linked` is true inside the name of a link, which would then lead elsewhere.
+@derive(Copy, Eq, Show)
+pub struct Place { from: u64, to: u64, linked: bool = false }
+
+/// No more places than this are looked for in one note.
+const PLACES_MAX: u64 = 10000
+
+/// Reads `path:` and `tag:` as the search does. All the rest is taken as it is typed, without quotes around all of it.
+pub fn read_swap(text: str, with: str, case: bool, whole: bool) -> Swap {
+    let w = Swap { with: with.clone(), case, whole }
+    let low = std.text.ascii_lower_str(text)
+    let bytes: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let fresh = i == 0 || text.byte(i - 1) == ' '
+        let skip: u64 = if !fresh { 0 } else if low[i..].starts_with("path:") { 5 } else if low[i..].starts_with("tag:") { 4 } else { 0 }
+        if skip == 0 {
+            bytes.push(text.byte(i))
+            i += 1
+            continue
+        }
+        i += skip
+        let quoted = i < low.len() && low.byte(i) == '"'
+        if quoted { i += 1 }
+        let from = i
+        while i < low.len() && (if quoted { low.byte(i) != '"' } else { low.byte(i) != ' ' }) { i += 1 }
+        let part = low[from..i].clone()
+        i = std.num.min(i + if quoted { 2 } else { 1 }, low.len())
+        if part.trim_view().is_empty() { continue }
+        if skip == 5 { w.paths.push(part) } else { w.tags.push(part.strip_prefix("#") ?? part) }
+    }
+    let kept = std.text.from_utf8_lossy(bytes)
+    if !w.paths.is_empty() || !w.tags.is_empty() { kept = kept.trim() }
+    if kept.len() > 2 && kept.starts_with("\"") && kept.ends_with("\"") { kept = kept[1..kept.len() - 1].clone() }
+    w.words = kept
+    w
+}
+
+priv fn in_word(c: u8) -> bool { c >= 128 || std.text.is_ascii_alnum(c) || c == '_' }
+
+/// Whether the word at `from..to` goes on outside.
+priv fn goes_on(text: str, from: u64, to: u64) -> bool {
+    (from > 0 && in_word(text.byte(from)) && in_word(text.byte(from - 1))) || (to < text.len() && in_word(text.byte(to - 1)) && in_word(text.byte(to)))
+}
+
+/// Whether this note can hold a place for `w`. Quick, so that most notes need not be put together.
+pub fn Doc.may_hold(d: Doc, w: Swap) -> bool {
+    for p in w.paths { if !d.low_path.contains(p) { return false } }
+    for t in w.tags { if !has_tag(d, t) { return false } }
+    !w.words.is_empty() && d.low.contains(std.text.ascii_lower_str(w.words))
+}
+
+/// Every place of the words from byte `front` on, in order. Without `case`, large and small letters from A to Z count as the same.
+/// Places that already say what they would say are left out.
+pub fn Swap.places(w: Swap, text: str, front: u64) -> Vec<Place> {
+    let out: Vec<Place> = []
+    if w.words.is_empty() { return out }
+    let low = if w.case { text.clone() } else { std.text.ascii_lower_str(text) }
+    let want = if w.case { w.words.clone() } else { std.text.ascii_lower_str(w.words) }
+    let at = front
+    while out.len() < PLACES_MAX && next_match(low, want, at) is .Some(from) {
+        let to = from + want.len()
+        if w.whole && goes_on(text, from, to) {
+            // The next one may begin inside this one.
+            at = from + 1
+            while at < low.len() && !low.is_char_boundary(at) { at += 1 }
+            continue
+        }
+        at = to
+        if text[from..to] != w.with { out.push(Place { from, to }) }
+    }
+    if out.is_empty() { return out }
+    let l: u64 = 0
+    let links = links_at(text)
+    for p in mut out {
+        while l < links.len() && links[l].to <= p.from { l += 1 }
+        if l < links.len() && links[l].from < p.to { p.linked = true }
+    }
+    out
+}
+
+/// A line around a place, cut to what fits: the text before it, the words themselves and the text behind them.
+@derive(Eq, Show)
+pub struct Around { line: u64, before: str, words: str, after: str }
+
+priv fn tidy_line(s: view str) -> str { s.to_owned().replace("\t", " ").replace("\r", "").replace("\n", " ") }
+
+/// `room` is how many bytes may stand on each side.
+pub fn around(text: str, from: u64, to: u64, room: u64) -> Around {
+    let (a, b) = (from, to)
+    while a > 0 && text.byte(a - 1) != '\n' && from - a < room { a -= 1 }
+    while b < text.len() && text.byte(b) != '\n' && b - to < room { b += 1 }
+    while !text.is_char_boundary(a) { a += 1 }
+    while !text.is_char_boundary(b) { b -= 1 }
+    let cut = a > 0 && text.byte(a - 1) != '\n'
+    let more = b < text.len() && text.byte(b) != '\n'
+    let before = tidy_line(text[a..from])
+    if !cut { before = before.trim_start_view().to_owned() }
+    Around { line: 1 + text[0..from].count("\n"), before: if cut { "…$before" } else { before }, words: tidy_line(text[from..to]), after: if more { "${tidy_line(text[to..b])}…" } else { tidy_line(text[to..b]) } }
+}
+
+/// `edits` fit the text `was`, and the note says `now`. Returns those that lie outside of what was changed since, at their
+/// new places, and how many do not.
+pub fn carry(was: str, now: str, edits: Vec<Edit>) -> (Vec<Edit>, u64) {
+    let least = std.num.min(was.len(), now.len())
+    let head: u64 = 0
+    while head < least && was.byte(head) == now.byte(head) { head += 1 }
+    let tail: u64 = 0
+    while tail < least - head && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    let out: Vec<Edit> = []
+    let missed: u64 = 0
+    for e in edits {
+        if e.to <= head { out.push(e.clone()) }
+        else if e.from >= was.len() - tail { out.push(Edit { from: e.from + now.len() - was.len(), to: e.to + now.len() - was.len(), text: e.text.clone() }) }
+        else { missed += 1 }
+    }
+    (out, missed)
+}

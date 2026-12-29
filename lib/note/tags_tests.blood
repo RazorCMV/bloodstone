@@ -1,0 +1,73 @@
+namespace note
+
+priv fn done(src: str, all: Vec<Patch>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for p in all {
+        assert p.from >= at
+        out.push(src[at..p.from].clone())
+        out.push(p.text)
+        at = p.to
+    }
+    out.push(src[at..].clone())
+    out
+}
+
+priv fn tagged(src: str, old: str, new: str) -> str { done(src, rename_tag(src, old, new).0) }
+
+test "a tag gets its new name in the text, with the tags below it" {
+    assert tagged("#work and #Work/plan, #worker #work", "work", "job") == "#job and #job/plan, #worker #job"
+    assert tagged("a #x#work b\r\n#work\r\n> #work", "work", "job/now") == "a #x#work b\r\n#job/now\r\n> #job/now"
+    assert tagged("#größe #Größe/xl #größer", "größe", "mass") == "#mass #mass/xl #größer"
+}
+
+test "code, formulas, links and addresses keep their signs" {
+    let same: Vec<str> = [
+        "`#work` and `` a #work ` b ``"
+        "```sh\n# work\n #work\n```"
+        "~~~\n #work\n~~~"
+        "> ```\n> #work\n> ```"
+        "$$$$\n #work\n$$$$"
+        "[[Plan #work]] [t](a.md #work) <https://a.b/ #work>"
+        "https://a.b/#work \\#work"
+        "```\nnever closed #work\n #work"
+    ]
+    for s in same { assert tagged(s, "work", "job") == s }
+    // What only looks like the start of a link does not hide a tag.
+    assert tagged("a [[b #work", "work", "job") == "a [[b #job"
+    assert tagged("a < b #work", "work", "job") == "a < b #job"
+    assert tagged("```\nx\n```\n#work", "work", "job") == "```\nx\n```\n#job"
+    assert tagged("$$$$ x $$$$\n#work", "work", "job") == "$$$$ x $$$$\n#job"
+}
+
+test "tags in the properties change in place, however they are written" {
+    assert tagged("---\ntags: [work, \"Work/a\", x]\nstatus: work\n---\n#work", "work", "job") == "---\ntags: [job, \"job/a\", x]\nstatus: work\n---\n#job"
+    assert tagged("---\r\ntags:\r\n  - x\r\n  - '#work'\r\n---\r\n", "work", "job") == "---\r\ntags:\r\n  - x\r\n  - '#job'\r\n---\r\n"
+    assert tagged("---\ntag: work, x\n---\n", "work", "job") == "---\ntag: job, x\n---\n"
+    assert tagged("---\ntags: work x\n---\n", "work", "job") == "---\ntags: job x\n---\n"
+    assert tagged("---\ntags: [re-work, work-re]\n---\n", "work", "job") == "---\ntags: [re-work, work-re]\n---\n"
+}
+
+test "merging leaves each tag once in the properties" {
+    assert tagged("---\ntags: [work, job, x]\n---\n#work #job", "work", "job") == "---\ntags: [job, x]\n---\n#job #job"
+    assert tagged("---\ntags:\n  - work\n  - job\nz: 1\n---\n", "work", "job") == "---\ntags:\n  - job\nz: 1\n---\n"
+}
+
+test "properties written in an unusual way are left alone, and it is said" {
+    let src = "---\ntags:\n  - work # why\n---\n"
+    let (all, clean) = rename_tag(src, "work", "job")
+    assert all.is_empty() && !clean
+}
+
+test "a property gets another name, and nothing else changes" {
+    let src = "---\nstatus: seed # status\nlist:\n  - status\n---\nstatus: x"
+    assert rename_key(src, "status", "state") is .Ok(.Some(p)) && done(src, [p]) == "---\nstate: seed # status\nlist:\n  - status\n---\nstatus: x"
+    assert rename_key(src, "list", "items") is .Ok(.Some(p)) && done(src, [p]).contains("\nitems:\n  - status")
+    assert rename_key(src, "status", "List") is .Err(_)
+    assert rename_key(src, "none", "x") is .Ok(.None)
+    // Only another way of writing the same name.
+    assert rename_key(src, "status", "Status") is .Ok(.Some(_))
+    assert keys_of(src) == ["status", "list"]
+    assert key_from("a: b") is .Err(_) && key_from(" due date ") == .Ok("due date")
+    assert tag_from("#a/b") == .Ok("a/b") && tag_from("a b") is .Err(_) && tag_from("12") is .Err(_) && tag_from("a/") is .Err(_)
+}

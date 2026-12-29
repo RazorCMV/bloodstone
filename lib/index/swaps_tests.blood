@@ -1,0 +1,66 @@
+namespace index
+
+priv fn swapped(text: str, words: str, with: str, case: bool, whole: bool) -> str {
+    let w = read_swap(words, with, case, whole)
+    apply(text, [Edit { from: p.from, to: p.to, text: w.with.clone() } for p in w.places(text, 0)])
+}
+
+test "words are replaced as they are typed, also next to each other" {
+    assert swapped("aaaa a", "aa", "b", false, false) == "bb a"
+    assert swapped("Bean bean beans", "bean", "pea", false, false) == "pea pea peas"
+    assert swapped("Bean bean beans", "bean", "pea", true, false) == "Bean pea peas"
+    assert swapped("Bean bean beans _bean", "bean", "pea", false, true) == "pea pea beans _bean"
+    assert swapped("a\r\nb a\r\n", "a", "ä", false, false) == "ä\r\nb ä\r\n"
+    assert swapped("grün Grün ungrün", "grün", "blau", false, true) == "blau blau ungrün"
+    // A letter that is no letter from A to Z still ends no word.
+    assert swapped("naiv naivé", "naiv", "x", false, true) == "x naivé"
+    assert swapped("two  words", "two  words", "one", false, false) == "one"
+    assert swapped("x x", "x", "", false, false) == " "
+    assert swapped("same Same", "same", "same", false, false) == "same same"
+    assert swapped("(c++) c++x", "c++", "rust", false, true) == "(rust) rustx"
+}
+
+test "path and tag choose notes, and are not looked for" {
+    let w = read_swap("path:Projects  old name tag:#Work", "", false, false)
+    assert w.paths == ["projects"] && w.tags == ["work"] && w.words == "old name"
+    assert read_swap("\"path:x\"", "", false, false).words == "path:x"
+    assert read_swap("path:\"a b\" c", "", false, false).paths == ["a b"]
+    assert read_swap(" spaced ", "", false, false).words == " spaced "
+    assert read_swap("Ünï path:x", "", false, false).words == "Ünï"
+    let l = Books {}
+    l.add("Projects/a.md", "old name", ["work/plan"])
+    l.add("b.md", "old name", ["work"])
+    assert l.docs[0].may_hold(w) && !l.docs[1].may_hold(w)
+}
+
+test "places in the names of links are told apart" {
+    let text = "bean [[bean soup|bean]] [bean](bean.md) `[[bean]]`"
+    let w = read_swap("bean", "pea", false, false)
+    assert [p.linked for p in w.places(text, 0)] == [false, true, false, false, true, false]
+    // The start of the note, with its properties, is left alone.
+    assert w.places("---\nt: bean\n---\nbean", 16).len() == 1
+}
+
+test "the line around a place is cut between letters" {
+    let a = around("one\n  två bönor här\r\nthree", 11, 17, 100)
+    assert a == Around { line: 2, before: "två ", words: "bönor", after: " här" }
+    let b = around("ååååå x ååååå", 11, 12, 4)
+    assert b.words == "x" && b.before.starts_with("…") && b.after.ends_with("…")
+}
+
+test "a change is taken back around what was typed since" {
+    let old = "bean and bean and bean"
+    let edits = [Edit { from: p.from, to: p.to, text: "squash" } for p in read_swap("bean", "squash", false, false).places(old, 0)]
+    let after = apply(old, edits)
+    let undo = back(old, edits)
+    assert carry(after, after, undo) == (undo.clone(), 0)
+    let now = after.replace("and squash and", "and my own squash and")
+    let (left, missed) = carry(after, now, undo)
+    assert missed == 0 && apply(now, left) == "bean and my own bean and bean"
+    // What was changed at the very place stays as it is.
+    let other = "squash and squish and squash"
+    let (rest, lost) = carry(after, other, undo)
+    assert lost == 1 && apply(other, rest) == "bean and squish and bean"
+    let (none, all) = carry(after, "", undo)
+    assert none.is_empty() && all == 3
+}
