@@ -89,6 +89,8 @@ fn State.act_on_git(mut s: State, act: GitAct) {
                 s.notice = "Git works in the app itself, not in a web page."
                 return
             }
+            // Not under a question that is still open.
+            if s.ask.on is .Some(_) { return }
             s.close_panels()
             s.git.on = true
             s.git.trouble = ""
@@ -107,6 +109,7 @@ fn State.act_on_git(mut s: State, act: GitAct) {
         .Mine => {
             if !s.git.on || !(s.git.part is .Ask) { return }
             s.more.git_mine = true
+            s.touched = true
             s.act_on_git(.Open)
         }
         .Show { part } => {
@@ -156,7 +159,7 @@ fn State.act_on_git(mut s: State, act: GitAct) {
             if down { if s.git.first + GIT_ROWS < n { s.git.first += 1 } } else if s.git.first > 0 { s.git.first -= 1 }
         }
         .Pick { row } => s.pick_in_git(row)
-        .Enter => { if s.git.part is .Ask { s.act_on_git(.Mine) } else if s.git.part is .Changes { s.act_on_git(.Commit) } else { s.pick_in_git(s.git.chosen) } }
+        .Enter => { if s.git.part is .Ask { return } else if s.git.part is .Changes { s.act_on_git(.Commit) } else { s.pick_in_git(s.git.chosen) } }
     }
 }
 
