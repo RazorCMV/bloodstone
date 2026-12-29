@@ -109,43 +109,56 @@ fn State.tick_cards(mut s: State) needs { vault.Files } {
 }
 
 priv fn State.tick_card(mut s: State, t: OwnTick) -> Result<(), str> needs { vault.Files } {
+    // The text of a card that is being written comes first, and it must be as new as the file.
+    if s.may_edit && s.path() == t.path { let _ = s.hear_card_disk() }
     let i = s.fresh_draft(t.path) ?? return .Err("${file_title(t.path)} cannot be changed now. Open it to see why.")
     let gone = "This task changed in the meantime, so it was left alone."
     let b = match canvas.read(s.drafts[i].doc.to_str()) { .Ok(b) => b, .Err(_) => return .Err(gone) }
     let n = b.node_called(t.id) ?? return .Err(gone)
+    if [o.item for o in b.nodes if o.id == t.id].len() != 1 { return .Err("Two cards in this file have the same id, so their tasks cannot be ticked here.") }
     let src = if b.nodes[n].what is .Text { text } { text.clone() } else { return .Err(gone) }
     let task = note.task_at(src, std.num.min(t.start, src.len())) ?? return .Err(gone)
     if task.raw != t.raw { return .Err(gone) }
     match s.as_clicked(task) { .Ok(m) => { task = m }, .Err(why) => return .Err(why) }
-    s.drafts[i].change(b.say(n, index.apply(src, ticked(task, s.days.today, note.break_of(src)))))
+    let edits = ticked(task, s.days.today, note.break_of(src))
+    let new = index.apply(src, edits)
+    s.drafts[i].change(b.say(n, new))
     s.canvas_changed(i)
+    s.tick_written(t, src, new, edits)
     s.tell_odd_rule(task)
     .Ok(())
+}
+
+/// The same tick in the text that is being written in this card, or that text would take the tick away again.
+priv fn State.tick_written(mut s: State, t: OwnTick, src: str, new: str, edits: Vec<index.Edit>) needs { vault.Files } {
+    let place = card_place(t.path, t.id)
+    let d = s.draft_at(place) ?? return
+    if s.drafts[d].doc.to_str() == src { s.drafts[d].change(edits) } else { s.drafts[d].replace_all(new) }
+    s.drafts[d].card = .Some(CardOf { canvas: t.path.clone(), id: t.id.clone(), said: new.clone() })
+    // The cursor may still be on its way to a place in the old text.
+    for w in mut s.ops { if w.path == place && w.op is .Select { from, to } { w.op = .Select { from: place_in(edits, from), to: place_in(edits, to) } } }
+    if s.pane.canvas.writing != .Some(place) { return }
+    let bare = s.wear_card()
+    s.show_draft(d, true)
+    s.take_off(bare)
+}
+
+/// Where the place `at` is after `edits`, which are in order.
+priv fn place_in(edits: Vec<index.Edit>, at: u64) -> u64 {
+    let (gone, come) = (0u64, 0u64)
+    for e in edits {
+        if at <= e.from { break }
+        if at < e.to { return e.from - gone + come + e.text.len() }
+        gone += e.to - e.from
+        come += e.text.len()
+    }
+    at - gone + come
 }
 
 /// Ticks in the notes what was ticked in cards, and shows the card that a search led to.
 fn State.tend_shelf(mut s: State) needs { vault.Files } {
     s.tick_cards()
-    let ticks: Vec<CardTick> = []
-    std.mem.swap(mut ticks, mut s.shelf.ticks)
-    for t in move ticks {
-        let .Some(i) = s.fresh_draft(t.path) else {
-            s.notice = "${file_title(t.path)} cannot be changed now. Open it to see why."
-            continue
-        }
-        let before = s.drafts[i].doc.to_str()
-        let .Some(task) = note.find_task(before, t.raw, t.start) else {
-            s.notice = "This task changed in the meantime, so it was left alone."
-            continue
-        }
-        match s.as_clicked(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; continue } }
-        let edits = ticked(task, s.days.today, s.drafts[i].line_break())
-        s.drafts[i].change(edits)
-        s.changed_draft(i)
-        s.may_go_back(Swept { notes: [Followed { path: t.path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(before, edits) }] })
-        s.notice = keys("Changed in ${file_title(t.path)}. Ctrl+Z takes it back.")
-        s.tell_odd_rule(task)
-    }
+    s.tick_shown()
     let .Some((path, byte)) = s.shelf.goal.clone() else { return }
     if s.path() != path {
         s.shelf.goal = .None
@@ -170,6 +183,30 @@ fn State.tend_shelf(mut s: State) needs { vault.Files } {
         s.reveal_area(at)
     }
     s.pane.canvas.fit = false
+}
+
+/// Ticks what was clicked in cards that show a note.
+priv fn State.tick_shown(mut s: State) needs { vault.Files } {
+    let ticks: Vec<CardTick> = []
+    std.mem.swap(mut ticks, mut s.shelf.ticks)
+    for t in move ticks {
+        let .Some(i) = s.fresh_draft(t.path) else {
+            s.notice = "${file_title(t.path)} cannot be changed now. Open it to see why."
+            continue
+        }
+        let before = s.drafts[i].doc.to_str()
+        let .Some(task) = note.find_task(before, t.raw, t.start) else {
+            s.notice = "This task changed in the meantime, so it was left alone."
+            continue
+        }
+        match s.as_clicked(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; continue } }
+        let edits = ticked(task, s.days.today, s.drafts[i].line_break())
+        s.drafts[i].change(edits)
+        s.changed_draft(i)
+        s.may_go_back(Swept { notes: [Followed { path: t.path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(before, edits) }] })
+        s.notice = keys("Changed in ${file_title(t.path)}. Ctrl+Z takes it back.")
+        s.tell_odd_rule(task)
+    }
 }
 
 /// The words of a canvas. One that is damaged has none, and is found by its name.
