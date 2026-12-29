@@ -17,17 +17,30 @@ pub struct Scene {
     leaning: std.Map<u64, Vec<sketch.Tri>> = std.Map.new()
     /// What is not drawn as it should be, in one sentence.
     lacks: str = ""
+    /// More is on show than one frame can take.
+    full: bool = false
 }
 
 /// The triangles of a drawing for one place that shows it. Each element has those for about the scale it had last.
 pub struct Drawn { place: str, print: (u64, u32), parts: Vec<Cut> }
-pub struct Cut { step: i64 = -1000, meshes: Vec<sketch.Mesh> = [] }
+/// `boxes` is how many points of the screen the graphics chip looks at for them, and `most` how many of the triangles are drawn.
+pub struct Cut { step: i64 = -1000, meshes: Vec<sketch.Mesh> = [], boxes: f32 = 0.0, most: u64 = ALL }
+const ALL: u64 = 1_000_000_000
 
 /// A job for the thread that decodes pictures. It starts with a sign that no path has.
 const SCENE_JOB: str = "\nscene\n"
 const PART_JOB: str = "\npart\n"
+const FILE_PART: str = "file\n"
+/// A text as one line of a job, whatever a name in a drawing or a file holds.
+priv fn in_line(text: str) -> str { text.replace("%", "%25").replace("\n", "%0A") }
+fn out_of_line(text: str) -> str { text.replace("%0A", "\n").replace("%25", "%") }
+
 /// So many triangles are made for one frame. The rest comes with the next ones.
 const CUT_AT_ONCE: u64 = 60_000
+/// More triangles than this on show would make every frame slow.
+const MOST_ON_SHOW: u64 = 400_000
+const MOST_BOXES: f32 = 6.0e7
+const NO_END: f32 = 1.0e30
 const SCENES_KEPT: u64 = 6
 
 /// Asks for a drawing. One that is known is read again only when the vault changed.
@@ -35,7 +48,7 @@ fn Pictures.want_scene(mut p: Pictures, path: str) {
     if p.asked.contains(path) { return }
     p.asked.insert(path.clone(), true)
     let (long, sign): (u64, u32) = match p.scene_at(path) { .Some(i) => p.scenes[i].print, .None => (0, 0) }
-    p.jobs.push("$SCENE_JOB$long\n$sign\n${p.fonts}\n$path")
+    p.jobs.push("$SCENE_JOB$long\n$sign\n${in_line(p.fonts)}\n${in_line(path)}")
 }
 
 fn Pictures.scene_at(p: Pictures, path: str) -> Option<u64> { p.scenes.find_index() { s => s.path == path } }
@@ -46,7 +59,7 @@ fn load_scene(root: str, job: str) -> Decoded needs { vault.Files } {
     if job.starts_with(PART_JOB) { return Decoded { path: job.clone(), result: load_part(root, parts) } }
     let out = Decoded { path: job.clone(), result: .Err("") }
     if parts.len() < 6 { return out }
-    let path = parts[5].clone()
+    let path = out_of_line(parts[5])
     let src = match vault.read_note(root, path) {
         .Ok(t) => t
         .Err(why) => {
@@ -56,7 +69,7 @@ fn load_scene(root: str, job: str) -> Decoded needs { vault.Files } {
     }
     let print = print_all(src)
     if parts[2] == "${print.0}" && parts[3] == "${print.1}" { return out }
-    out.scene = .Some(std.Box.new(make_scene(path, src, parts[4])))
+    out.scene = .Some(std.Box.new(make_scene(path, src, out_of_line(parts[4]))))
     out
 }
 
@@ -94,14 +107,18 @@ fn make_scene(path: str, src: str, fonts: str) -> Scene needs { vault.Files } {
         let lines = if faces.len() < 2 { Option<Vec<sketch.Tri>>.None } else { lean(art.elements[i], faces[if art.elements[i].hand is .Code { 1 } else { 0 }]) }
         match move lines { .Some(t) => { leaning.insert(i, move t) }, .None => upright += 1 }
     }
-    let lacks = if art.left_out > 0 { "${art.left_out} ${if art.left_out == 1 { "part" } else { "parts" }} of this drawing cannot be shown." } else if upright > 0 { "Some turned words are shown upright." } else { "" }
+    let lacks = if art.left_out > 0 { "${art.left_out} ${if art.left_out == 1 { "part" } else { "parts" }} of this drawing cannot be shown." } else if art.cut_short > 0 { "Not all of a long line or text in this drawing is shown." } else if upright > 0 { "Some turned words are shown upright." } else { "" }
     Scene { path: path.clone(), print: print_all(src), art: move art, bounds, rooms: move rooms, order: move order, leaning: move leaning, lacks }
 }
+
+const MOST_LEANING: u64 = 800
 
 /// The words of a turned text, in their place.
 priv fn lean(e: sketch.Element, face: sketch.Letters) -> Option<Vec<sketch.Tri>> {
     let made: Vec<(Vec<sketch.Tri>, f32)> = []
     let widest: f32 = 0.0
+    // Each letter is many triangles.
+    if e.text.len() > MOST_LEANING { return .None }
     for line in e.text.split("\n") {
         let one = face.words(line, e.size)?
         widest = std.num.max(widest, one.1)
@@ -140,16 +157,13 @@ fn State.picture_in(s: State, scene: Scene, n: u64) -> Result<str, str> {
     let what = match from {
         .Web { .. } => return .Err("Pictures from the web are not loaded.")
         .Formula { text } => return .Err(text.clone())
-        .Data { kind, from: a, to: b } => {
-            let end = if kind.contains("svg") { ".svg" } else { ".png" }
-            "data\n${scene.path}\n${e.file}$end\n${b - a}"
-        }
+        .Data { kind, from: a, to: b, sign } => "data\n${in_line(scene.path)}\n${in_line(e.file)}\n${if kind.contains("svg") { "svg" } else { "png" }} ${b - a} $sign"
         .Link { target } => {
             let t = index.split_target(target)
             let path = s.lib.path_for(t.name, scene.path) ?? return .Err("${t.name} is not in this vault.")
             if !vault.is_picture(path) { return .Err(file_title(path)) }
             if plain { return .Ok(path) }
-            "file\n$path\n\n"
+            "$FILE_PART${in_line(path)}\n\n"
         }
     }
     let (w, h) = (std.num.max(e.at.w, 0.1), std.num.max(e.at.h, 0.1))
@@ -157,19 +171,25 @@ fn State.picture_in(s: State, scene: Scene, n: u64) -> Result<str, str> {
     .Ok("$PART_JOB$what\n$w $h ${e.angle} ${if e.flip_x { "-1" } else { "1" }} ${if e.flip_y { "-1" } else { "1" }} $crop")
 }
 
+/// The names of a picture: its file, and the parts of it that drawings show.
+fn Pictures.made_from(p: Pictures, path: str) -> Vec<str> {
+    let part = "$PART_JOB$FILE_PART${in_line(path)}\n"
+    [key.clone() for key in p.items.keys() if key == path || key.starts_with(part)]
+}
+
 /// Decodes a picture for a drawing, and turns, flips and cuts it.
 priv fn load_part(root: str, parts: Vec<str>) -> Result<Raster, str> needs { vault.Files } {
     if parts.len() < 7 { return .Err("it is not there") }
+    let path = out_of_line(parts[3])
     let full: Raster = if parts[2] == "data" {
-        let src = match vault.read_note(root, parts[3]) { .Ok(t) => t, .Err(_) => return .Err("the drawing cannot be read") }
-        let art = match sketch.read(src, std.text.lower(parts[3]).ends_with(".md")) { .Ok(a) => move a, .Err(_) => return .Err("the drawing cannot be read") }
-        let id = parts[4][0..std.num.max(parts[4].len(), 4) - 4].clone()
-        let found = art.files.get_cloned(id) ?? return .Err("it is not in the drawing")
+        let src = match vault.read_note(root, path) { .Ok(t) => t, .Err(_) => return .Err("the drawing cannot be read") }
+        let art = match sketch.read(src, std.text.lower(path).ends_with(".md")) { .Ok(a) => move a, .Err(_) => return .Err("the drawing cannot be read") }
+        let found = art.files.get_cloned(out_of_line(parts[4])) ?? return .Err("it is not in the drawing")
         let .Data { from, to, .. } = found else { return .Err("it is not in the drawing") }
         let bytes = art.data(from, to) ?? return .Err("it is damaged")
-        decode(parts[4], bytes)?
+        decode(if parts[5].starts_with("svg") { "a.svg" } else { "a.png" }, bytes)?
     } else {
-        match vault.read_picture(root, parts[3]) { .Ok(b) => decode(parts[3], b.view_of())?, .Err(why) => return .Err(why) }
+        match vault.read_picture(root, path) { .Ok(b) => decode(path, b.view_of())?, .Err(why) => return .Err(why) }
     }
     let n: Vec<f32> = []
     for word in parts[6].split(" ") { n.push(try { std.num.parse_f64(word)?.to_f32() } catch { std.Malformed { .. } => return .Err("it is not there") }) }
@@ -229,14 +249,52 @@ fn Pictures.cut_scene(mut p: Pictures, path: str, place: str, seen: sketch.Area,
     }
     let step = step_of(z)
     let fine = std.f32.exp2(step.to_f32() / 2.0)
-    let made: u64 = 0
+    let (made, shown, full, boxes) = (0u64, 0u64, false, 0.0f32)
     for n in 0..p.scenes[i].rooms.len() {
-        if p.drawn[at].parts[n].step == step || !p.scenes[i].rooms[n].meets(seen) { continue }
+        if !p.scenes[i].rooms[n].meets(seen) { continue }
+        if shown > MOST_ON_SHOW {
+            if !p.drawn[at].parts[n].meshes.is_empty() { p.drawn[at].parts[n] = Cut {} }
+            if !(p.scenes[i].art.elements[n].kind is .Text | .Picture | .Page) { full = true }
+            continue
+        }
+        for m in p.drawn[at].parts[n].meshes { shown += m.tris.len() }
+        if p.drawn[at].parts[n].step == step {
+            if p.drawn[at].parts[n].hold(seen, z, mut boxes) { full = true }
+            continue
+        }
         if made > CUT_AT_ONCE { return true }
         let meshes = p.scenes[i].art.shape(n, fine).meshes(fine)
+        let before = made
         made += 50
         for m in meshes { made += m.tris.len() }
-        p.drawn[at].parts[n] = Cut { step, meshes: move meshes }
+        shown += made - before
+        let everywhere = sketch.Area { x: -1.0e9, y: -1.0e9, w: 2.0e9, h: 2.0e9 }
+        let all: f32 = 0.0
+        for m in meshes { all += m.boxes(everywhere, fine, NO_END).0 }
+        // One step of sizes is up to a fifth more or less.
+        p.drawn[at].parts[n] = Cut { step, meshes: move meshes, boxes: all * 1.5 }
+        if p.drawn[at].parts[n].hold(seen, z, mut boxes) { full = true }
+    }
+    p.scenes[i].full = full
+    false
+}
+
+/// Counts what the graphics chip has to look at for this element, and draws less of it when a frame has too much. True when it does.
+priv fn Cut.hold(mut c: Cut, seen: sketch.Area, z: f32, mut boxes: f32) -> bool {
+    c.most = ALL
+    if boxes + c.boxes <= MOST_BOXES {
+        boxes += c.boxes
+        return false
+    }
+    let before: u64 = 0
+    for m in c.meshes {
+        let (these, n) = m.boxes(seen, z, std.num.max(MOST_BOXES - boxes, 0.0))
+        boxes += these
+        if n < m.tris.len() {
+            c.most = before + n
+            return true
+        }
+        before += n
     }
     false
 }

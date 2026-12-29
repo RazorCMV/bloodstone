@@ -97,6 +97,8 @@ pub fn Pictures.put(mut p: Pictures, move d: Decoded, mut sh: ui.Window) needs {
     p.put_scene(move scene)
     // The note may have been closed in the meantime.
     if !p.items.contains(path) { return }
+    // It may have been asked for twice, when its file changed in between.
+    p.drop_one(path, mut sh)
     let item: Picture = match move result {
         .Ok(r) => {
             let id = sh.upload_image(r.pixels, r.w, r.h)
@@ -110,6 +112,11 @@ pub fn Pictures.put(mut p: Pictures, move d: Decoded, mut sh: ui.Window) needs {
 /// Frees every picture that is not in `keep`.
 pub fn Pictures.keep_only(mut p: Pictures, keep: Vec<str>, mut sh: ui.Window) needs { ui.WindowHost } {
     for path in p.items.keys() { if !keep.contains(path) { p.drop_one(path, mut sh) } }
+}
+
+/// Frees a picture whose file changed, and what drawings made from it.
+pub fn Pictures.drop_changed(mut p: Pictures, path: str, mut sh: ui.Window) needs { ui.WindowHost } {
+    for key in p.made_from(path) { p.drop_one(key, mut sh) }
 }
 
 pub fn Pictures.drop_one(mut p: Pictures, path: str, mut sh: ui.Window) needs { ui.WindowHost } {

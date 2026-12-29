@@ -506,7 +506,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         while changes.try_recv() is .Ok(path) { burst.add(path, now) }
         if burst.is_due(now) {
             let paths = burst.take()
-            for path in paths { if vault.is_picture(path) { s.pics.drop_one(path, mut sh) } }
+            for path in paths { if vault.is_picture(path) { s.pics.drop_changed(path, mut sh) } }
             s.heard(paths)
             refreshes += 1
             s.refresh(vault.list_all(args.root))
