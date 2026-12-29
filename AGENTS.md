@@ -93,6 +93,8 @@
 - **What is shown at the cursor:** `lib/note/live.blood` gives the block being written as it reads, with only the touched signs open, and a place in the
   file for each letter; `app/editor/live.blood` says which blocks stay raw (`is_special`). `app/editor/live_tests.blood` fails when a click moves a row.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
+  Letters of the keyboard are `.Commit`, and `State.keys` says whether they belong to letters that were put in a note already
+  (`Draft.late`): never guess that from the text or the time. A click behind other ops is measured first (`aim_ahead`).
   `app/editor/model_tests.blood` writes at random and compares with plain text.
 - **Folders:** `app/folders.blood` (`State.tidying`) has the tree's menu, dragging and questions; `lib/save/save.blood` alone moves folders
   or puts them in the trash, never through a link. `index.Move.folder` keeps the links. `--show newfolder|deletefolder|treemenu` draws them.
