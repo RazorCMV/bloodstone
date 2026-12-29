@@ -51,6 +51,8 @@ pub enum Msg {
     /// Changes of the look.
     Look { act: LookAct }
     Graph { act: GraphAct }
+    /// Something in a base: in block `block` of the note, or in a tab of its own.
+    Base { block: Option<u64>, act: BaseAct }
     CopyDone
     Travel { back: bool }
     Tab { at: u64 }
@@ -184,6 +186,7 @@ pub struct State {
     git: Git = Git {}
     looks: Looks = Looks {}
     graph: Graph = Graph {}
+    bases: Bases = Bases {}
     /// The folders whose code notes may show.
     folders: Vec<coderef.Folder> = []
     /// What the user agreed to run, until the app closes.
@@ -240,7 +243,7 @@ fn State.shows(s: State, button: str) -> bool { !s.look.layout.hidden.contains(b
 
 pub fn State.may_show_sections(s: State) -> bool { s.width >= s.look.space.narrow && s.other is .None }
 
-fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.reader.message.is_empty() }
+fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.shows_now() is .Note && s.pane.reader.message.is_empty() }
 
 fn State.note_side(s: State, right: bool) -> f32 {
     let sp = s.look.space
@@ -372,7 +375,7 @@ fn State.close_tab(mut s: State) {
 priv fn State.reopen(mut s: State) {
     while !s.closed.is_empty() {
         let path = try { s.closed.pop()? } catch { std.NotFound { .. } => return }
-        if s.notes().contains(path) {
+        if s.openable().contains(path) {
             s.open(path, "", true)
             return
         }
@@ -417,6 +420,7 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
         if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) { s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look)) }
         else { let _ = s.pane.reader.list.scroll_to(0) }
+        if shows(goal.path) is .Base { s.choose_view(goal.path, goal.part) }
     } else if goal.spot is .Some(spot) {
         s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints))
     } else { let _ = s.pane.reader.list.scroll_to(0) }
@@ -432,6 +436,12 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
 }
 
 priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault.Files } {
+    // Other files are no notes: nothing of them is in the reader, and what draws them reads them.
+    if shows(path) != .Note {
+        s.pane.editing = false
+        s.pane.reader = Reader.say("")
+        return
+    }
     if s.may_edit { s.read_draft(path, view) } else {
         s.pane.reader = match vault.read_note(s.lib.root, path) {
             .Ok(src) => {
@@ -461,6 +471,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.lib = Library.new(s.lib.root, all)
     s.inside = std.Map.new()
     s.find.check = true
+    s.bases.check = true
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
     s.tree = Tree.new(move all.entries)
@@ -521,7 +532,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         s.flip()
     }
     let exists: std.Map<str, bool> = std.Map.new()
-    for i in 0..s.lib.notes { exists.insert(s.lib.index.paths[i].clone(), true) }
+    for p in s.openable() { exists.insert(p.clone(), true) }
     let readings: Vec<state.Reading> = []
     for path in s.readings.keys() {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
@@ -576,7 +587,7 @@ priv fn State.side_within(s: State, x: f32) -> f32 {
 fn State.notes(s: State) -> Vec<str> { [s.lib.index.paths[i].clone() for i in 0..s.lib.notes] }
 
 fn State.search(mut s: State, text: str) {
-    let notes = s.notes()
+    let notes = s.openable()
     // The open note is no use as the first suggestion.
     let here = s.path()
     let recent = [p.clone() for p in s.recent if p != here]
@@ -611,6 +622,13 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     match move msg {
         // A question waits for its answer, and lies over everything else.
         .QuickOpen | .NewTab | .Commands | .Look { act: .Open } if s.ask.on is .Some(_) => {}
+        // In a base, the keys that move a note move its rows.
+        .ScrollNote { dy } if s.shows_now() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
+        .Page { by } if s.shows_now() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
+        .Top if s.shows_now() is .Base => return take(mut s, .Base { block: .None, act: .Ends { down: false } }, move cmds)
+        .Bottom if s.shows_now() is .Base => return take(mut s, .Base { block: .None, act: .Ends { down: true } }, move cmds)
+        .Here { act: .Open { .. } } if s.shows_now() is .Base => return take(mut s, .Base { block: .None, act: .FindOpen }, move cmds)
+        .Base { block, act } => { if s.act_on_base(block, act) is .Some(field) { cmds.focus(field) } }
         .Row { row, tab } => {
             if row >= s.tree.rows.len() { return cmds }
             s.tree.cursor = row
@@ -988,8 +1006,9 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
             if !s.pane.editing && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
-            if !s.pane.editing && !s.here.on { v.key(.Delete, plain, .Ask { question: .Delete { path: here } }) }
+            if !s.pane.editing && !s.here.on { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
         }
+        if shows(here) is .Base && s.renamed is .None && s.may_undo_cell() { v.key(.Char { ch: 'z' }, ctrl, .Base { block: .None, act: .Undo }) }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
         // A Mac hides the app with Command and H.
         if on_mac() { v.key(.Char { ch: 'f' }, ctrl_alt, .Here { act: .Open { replace: true } }) } else { v.key(.Char { ch: 'h' }, ctrl, .Here { act: .Open { replace: true } }) }
@@ -1006,6 +1025,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'l' }, ctrl_shift, .Look { act: .Open })
     v.key(.Char { ch: 'L' }, ctrl_shift, .Look { act: .Open })
     v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Open })
+    if s.shows_now() is .Base {
+        v.key(.Char { ch: 'b' }, ctrl_shift, .Base { block: .None, act: .NextView })
+        v.key(.Char { ch: 'B' }, ctrl_shift, .Base { block: .None, act: .NextView })
+    }
     v.key(.F { n: 5 }, plain, .Reveal { act: .Toggle })
     v.key(.Char { ch: 'm' }, ctrl_shift, .Motion)
     v.key(.Char { ch: 'M' }, ctrl_shift, .Motion)

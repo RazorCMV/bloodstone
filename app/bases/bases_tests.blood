@@ -1,0 +1,172 @@
+/// Bases in the app: reading, clicking, and changing a property from a cell.
+namespace bloodsidian
+
+priv const BASE: str = "views:\n  - type: table\n    name: All\n    order: [file.name, done, size, due]\n  - type: list\n    name: Names\n    order: [file.name]\n"
+
+priv fn file_text(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" } }
+
+/// A vault with a base, three notes, and a note that shows the base.
+priv fn shelf() -> State needs { std.sys.Fs, vault.Files } {
+    put("/v/A.md", "---\ndone: false\nsize: 3\n---\nWords, [[B]]\n")
+    put("/v/B.md", "---\ndone: true\nsize: 12\ndue: 2026-05-01\n---\n")
+    put("/v/In/C.md", "Nothing\n")
+    put("/v/Shelf.base", BASE)
+    put("/v/In/Show.md", "Top\n\n![[Shelf.base#Names]]\n\n```base\nfilters: file.hasLink(this)\nviews:\n  - type: table\n    name: Here\n```\n\nEnd\n")
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/v", vault.list_all("/v"), move kind, 1200.0, 800.0)
+    s.may_edit = true
+    s
+}
+
+priv fn settle_base(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..3 {
+        let _ = s.run_jobs()
+        s.run_ops()
+        let _ = s.load()
+        s.run_ops()
+        s.prepare()
+        let _ = s.run_bases()
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        s.now += 1000
+    }
+}
+
+priv fn do_base(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    settle_base(mut s)
+}
+
+priv fn names(s: State, at: u64) -> str {
+    let q = s.bases.sheets.get_view(at) ?? return "none"
+    std.text.join([base.bare_name(s.bases.world.files[q.table.rows[k].file].path) for k in q.shown.order], " ")
+}
+
+test "a base opens in a tab, sorts, searches and leads to notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = shelf()
+            assert s.openable().contains("Shelf.base") && !s.notes().contains("Shelf.base")
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            assert s.bases.sheets.len() == 1 && s.bases.sheets[0].trouble == ""
+            assert names(s, 0) == "A B C Shelf Show"
+            do_base(mut s, .Base { block: .None, act: .Sort { col: 2 } })
+            do_base(mut s, .Base { block: .None, act: .Sort { col: 2 } })
+            assert names(s, 0) == "B A C Shelf Show"
+            do_base(mut s, .Base { block: .None, act: .Sort { col: 2 } })
+            assert names(s, 0) == "A B C Shelf Show"
+            do_base(mut s, .Base { block: .None, act: .Find { text: "sh" } })
+            assert names(s, 0) == "Shelf Show"
+            do_base(mut s, .Base { block: .None, act: .FindClose })
+            do_base(mut s, .Base { block: .None, act: .NextView })
+            assert s.bases.sheets[0].view == 1
+            // The place, the view and the tab are still there after another note.
+            do_base(mut s, .Base { block: .None, act: .Go { path: "B.md", part: "", tab: false } })
+            assert s.path() == "B.md" && s.pane.reader.page.path == "B.md"
+            do_base(mut s, .Travel { back: true })
+            assert s.path() == "Shelf.base" && s.bases.sheets[0].view == 1
+            // A link may name a view.
+            do_base(mut s, .CloseTab)
+            s.open("Shelf.base", "All", true)
+            settle_base(mut s)
+            assert s.bases.sheets[0].view == 0
+        }
+    }
+}
+
+test "a cell changes its note, one step at a time, and never the base" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = shelf()
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 0, col: 1 } })
+            assert file_text("/v/A.md") == "---\ndone: true\nsize: 3\n---\nWords, [[B]]\n"
+            assert s.bases.sheets[0].table.rows[0].cells[1] is .Yes { on } && on
+            // A name is no property, and is not changed here.
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 0, col: 0 } })
+            assert s.ask.on is .None
+            // A date is checked before it is written.
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 1, col: 3 } })
+            assert s.ask.on is .Some(.Cell { .. }) && s.ask.text == "2026-05-01"
+            do_base(mut s, .AskType { text: "soon" })
+            do_base(mut s, .AskEnter)
+            assert s.ask.on is .Some(_) && !s.ask.trouble.is_empty()
+            do_base(mut s, .AskType { text: "2026-06-01" })
+            do_base(mut s, .AskEnter)
+            assert s.ask.on is .None && file_text("/v/B.md") == "---\ndone: true\nsize: 12\ndue: 2026-06-01\n---\n"
+            // A note without properties gets them.
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 2, col: 2 } })
+            do_base(mut s, .AskType { text: "7" })
+            do_base(mut s, .AskEnter)
+            assert file_text("/v/In/C.md") == "---\nsize: 7\n---\nNothing\n"
+            // Each step is taken back on its own.
+            do_base(mut s, .Base { block: .None, act: .Undo })
+            assert file_text("/v/In/C.md") == "Nothing\n" && file_text("/v/B.md").contains("2026-06-01")
+            do_base(mut s, .Base { block: .None, act: .Undo })
+            do_base(mut s, .Base { block: .None, act: .Undo })
+            assert file_text("/v/B.md").contains("2026-05-01") && file_text("/v/A.md").contains("done: false")
+            assert !s.may_undo_cell() && file_text("/v/Shelf.base") == BASE
+        }
+    }
+}
+
+test "a cell hears first what another program wrote" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = shelf()
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 0, col: 1 } })
+            put("/v/A.md", "---\ndone: true\nsize: 99\n---\nOther words\n")
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 0, col: 1 } })
+            assert file_text("/v/A.md") == "---\ndone: false\nsize: 99\n---\nOther words\n"
+            put("/v/B.md", "---\ndone: true\nsize: 1\n---\n")
+            s.heard(["B.md"])
+            s.refresh(vault.list_all("/v"))
+            settle_base(mut s)
+            assert s.bases.sheets[0].table.rows[1].cells[2] == base.Value.Num { n: 1.0 }
+            // Nobody may write without `--edit`.
+            s.may_edit = false
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 1, col: 1 } })
+            assert file_text("/v/B.md") == "---\ndone: true\nsize: 1\n---\n"
+        }
+    }
+}
+
+test "a note shows bases, and they know which note it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = shelf()
+            put("/v/B.md", "[[Show]]\n")
+            s.open("In/Show.md", "", false)
+            settle_base(mut s)
+            assert s.bases.sheets.len() == 2
+            assert s.bases.sheets[0].view == 1 && names(s, 0) == "A B C Shelf Show" && names(s, 1) == "B"
+            // The rows of the note have the heights of the bases.
+            let row = s.pane.reader.rows[1]
+            assert row.extra.base && row.tall == s.bases.sheets[0].tall && row.tall > 5.0 * s.look.space.base_row
+        }
+    }
+}
+
+test "a new base is written for the folder of the open note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = shelf()
+            s.open("In/C.md", "", false)
+            settle_base(mut s)
+            do_base(mut s, .Base { block: .None, act: .New })
+            assert s.path() == "In/In.base" && s.bases.sheets[0].trouble == "" && names(s, 0) == "C In Show"
+            do_base(mut s, .Base { block: .None, act: .New })
+            assert s.path() == "In/In 2.base"
+            // It can be thrown away again.
+            do_base(mut s, .Ask { question: .Delete { path: "In/In 2.base" } })
+            do_base(mut s, .AskEnter)
+            assert !s.openable().contains("In/In 2.base")
+        }
+    }
+}

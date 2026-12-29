@@ -161,7 +161,10 @@ priv fn draw_tree_row(row: u64, e: vault.Entry, open: bool, here: bool, cursor: 
             let _ = v.paint_text(if open { "⌄" } else { "›" }, mark_at(left, look.space.row_indent, size, rgb(ink), .Bold))
         }
         let name = if e.error.is_empty() { e.name.clone() } else { "${e.name} (${e.error})" }
-        let _ = v.paint_text(name, mark_at(text, std.num.max(width - text, 1.0), size, rgb(ink), face))
+        // Files that are no notes say what they are.
+        let sign: f32 = if e.kind is .Other { 40.0 } else { 0.0 }
+        let _ = v.paint_text(name, mark_at(text, std.num.max(width - text - sign, 1.0), size, rgb(ink), face))
+        if e.kind is .Other { let _ = v.paint_text(std.text.upper(std.path.extension(e.path) ?? ""), mark_to(width - sign, sign - 8.0, theme.TextSize { size: size.size * 0.68, line }, rgb(c.muted), .Bold, .Right)) }
     }
     v.on_input() { move e =>
         match e.kind {

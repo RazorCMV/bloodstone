@@ -31,11 +31,14 @@ pub fn State.commands(s: State) -> Vec<Command> {
     ]
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
+    if s.shows_now() is .Base { out.push(command("Next view of this base", "Ctrl+Shift+B", .Base { block: .None, act: .NextView })) }
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("Today's note", "", .Diary { week: false }))
     out.push(command("This week's note", "Ctrl+Shift+D", .Diary { week: true }))
+    out.push(command("New base for this folder", "", .Base { block: .None, act: .New }))
     let here = s.path()
+    if shows(here) is .Base { out.push(command("Delete this base", "", .Ask { question: .Delete { path: here.clone() } })) }
     if here.is_empty() || s.pane.reader.page.path != here { return out }
     out.push(command("Find and replace in this note", if mac { "Ctrl+Alt+F" } else { "Ctrl+H" }, .Here { act: .Open { replace: true } }))
     out.push(command("Add a property", "Ctrl+;", .Ask { question: .NewProperty }))

@@ -1,0 +1,18 @@
+/// What a tab shows. The ending of its file decides.
+namespace bloodsidian
+
+/// Files that are neither notes nor pictures get a kind of their own here, and their ending in `lib/vault`.
+@derive(Copy, Eq, Show)
+pub enum Shows { Note, Base }
+
+pub fn shows(path: str) -> Shows { if std.text.lower(path).ends_with(".base") { .Base } else { .Note } }
+
+/// What the open tab shows. An empty window counts as a note.
+fn State.shows_now(s: State) -> Shows { shows(s.path()) }
+
+/// Everything that quick open offers: the notes, then the other files with a tab of their own.
+fn State.openable(s: State) -> Vec<str> {
+    let out = s.notes()
+    for i in s.lib.notes..s.lib.index.paths.len() { if vault.is_other(s.lib.index.paths[i]) { out.push(s.lib.index.paths[i].clone()) } }
+    out
+}

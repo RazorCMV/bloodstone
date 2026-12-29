@@ -1,7 +1,7 @@
 /// A note ready to be shown: its links are checked, and other notes and pictures are put in their places.
 namespace bloodsidian
 
-/// The vault as links see it. Notes come first in `index`, then pictures.
+/// The vault as links see it. Notes come first in `index`, then pictures, then other files.
 pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0 }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
@@ -9,6 +9,7 @@ pub fn Library.new(root: str, all: vault.Listing) -> Library {
     for e in all.entries { if e.kind is .Note { paths.push(e.path.clone()) } }
     let notes = paths.len()
     for p in all.pictures { paths.push(p.clone()) }
+    for e in all.entries { if e.kind is .Other { paths.push(e.path.clone()) } }
     Library { root: root.clone(), index: index.Index.new(paths), notes }
 }
 
@@ -59,14 +60,14 @@ priv fn note_link(t: index.Target) -> note.Link {
 }
 
 /// What an embed turns out to be.
-priv enum Found { Picture { path: str }, Note { path: str, part: str }, Nothing { why: str } }
+priv enum Found { Picture { path: str }, Other { path: str, part: str }, Note { path: str, part: str }, Nothing { why: str } }
 
 priv fn find_embed(target: str, from: str, lib: Library) -> Found {
     match index.aim_of(target) {
         .Web { url } => .Nothing { why: "Pictures from the web are not loaded: $url" }
         .Refused { .. } => .Nothing { why: "Cannot show $target here." }
         .File { target: t } => match lib.path_for(t.name, from) {
-            .Some(path) => if vault.is_picture(path) { .Picture { path } } else { .Note { path, part: t.part } }
+            .Some(path) => if vault.is_picture(path) { .Picture { path } } else if shows(path) is .Base { .Other { path, part: t.part } } else { .Note { path, part: t.part } }
             .None => .Nothing { why: "There is no file called ${t.name} in this vault." }
         }
     }
@@ -138,6 +139,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
         if b.kind is .Embed {
             match find_embed(b.target, path, lib) {
                 .Picture { path: p } => { b.target = p }
+                .Other { path: p, part } => { b.target = if part.is_empty() { p } else { "$p#$part" } }
                 .Note { path: p, .. } => {
                     let link = note.Inline { start: 0, end: file_title(p).len(), link: .Note { target: p.clone() } }
                     b.target = ""
@@ -218,6 +220,11 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         match find_embed(b.target, path, lib) {
             .Picture { path: p } => {
                 b.target = p
+                page.note.blocks.push(move b)
+            }
+            // The row that shows it finds the file by its path.
+            .Other { path: p, part } => {
+                b.target = if part.is_empty() { p } else { "$p#$part" }
                 page.note.blocks.push(move b)
             }
             .Note { path: p, part } => put_note(mut page, b, p, part, lib, mut inside)

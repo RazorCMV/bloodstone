@@ -43,6 +43,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
             }
             s.flip()
         }
+        if s.run_bases() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
         loaded
@@ -82,6 +83,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files } {
+    if s.show_base(name) { return }
     match name {
         "props" => {
             let _ = update(mut s, .Props, ui.Cmds.new<Msg>())
@@ -211,11 +213,13 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     defer sh.close()
     let s = start(args, saved, mut sh)
     s.sections = args.sections
+    s.tell_time()
     // Late enough that everything has finished appearing.
     s.now = 10_000_000_000
     // A second round, because pictures change the heights.
     for _ in 0..3 {
         let _ = ready(mut s, sh)
+        while s.reads_facts() { let _ = ready(mut s, sh) }
         load_pictures_now(mut s, mut sh)
     }
     let _ = ready(mut s, sh)
@@ -248,6 +252,8 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         break
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
+    let _ = ready(mut s, sh)
+    load_pictures_now(mut s, mut sh)
     let _ = ready(mut s, sh)
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)
