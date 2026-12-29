@@ -1,0 +1,291 @@
+/// A note as a web page: real headings, lists and tables, with everything it shows inside the one file.
+namespace export
+
+/// What the app has worked out for a block or a formula: ready parts of a page. Empty where the text will do.
+pub struct Art { blocks: Vec<str> = [], formulas: std.Map<str, str> = std.Map.new() }
+
+/// A list or a box that is open while the blocks are written.
+@derive(Copy, Eq)
+priv enum Open { List { numbered: bool, foot: bool }, Group { id: u64 } }
+
+priv struct Maker { out: str = "", open: Vec<Open> = [], called: std.Map<str, bool> = std.Map.new(), slugs: std.Map<str, u64> = std.Map.new() }
+
+priv fn Maker.put(mut m: Maker, text: str) { m.out.push(text) }
+
+/// A name for a place in the page.
+priv fn slug(text: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    // Letters of other scripts are copied in whole runs, because one of them is several bytes.
+    for i in 0..text.len() + 1 {
+        if i < text.len() && (text.byte(i) >= 128 || std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) == '_') { continue }
+        if i > from {
+            if !out.is_empty() { out.push("-") }
+            out.push(std.text.lower(text[from..i].clone()))
+        }
+        from = i + 1
+    }
+    out
+}
+
+/// Closes the innermost list or box.
+priv fn Maker.close(mut m: Maker, n: note.Note) {
+    let last = m.open[m.open.len() - 1]
+    m.open.truncate(m.open.len() - 1)
+    match last {
+        .List { numbered, .. } => m.put(if numbered { "</li></ol>\n" } else { "</li></ul>\n" })
+        .Group { id } => m.put(if n.groups[id].kind is .Quote { "</blockquote>\n" } else { "</div>\n" })
+    }
+}
+
+/// How many lists are open inside the innermost box.
+priv fn Maker.lists(m: Maker) -> u64 {
+    let n: u64 = 0
+    while n < m.open.len() && m.open[m.open.len() - 1 - n] is .List { .. } { n += 1 }
+    n
+}
+
+priv fn item(marker: note.Marker, id: str) -> str {
+    let named = if id.is_empty() { "" } else { " id=\"${escaped(id)}\"" }
+    match marker {
+        .None => "<li class=\"bare\">"
+        .Bullet => "<li$named>"
+        .Number { n } => "<li value=\"$n\"$named>"
+        .Task { done } => "<li class=\"task\"$named><input type=\"checkbox\" disabled${if done { " checked" } else { "" }}>"
+    }
+}
+
+/// Opens and closes lists until `depth` of them are open, and begins the item if there is a marker.
+priv fn Maker.go_to(mut m: Maker, n: note.Note, depth: u64, marker: note.Marker, id: str, foot: bool) {
+    while m.lists() > depth { m.close(n) }
+    let want: Open = .List { numbered: marker is .Number { .. }, foot }
+    if !(marker is .None) && depth > 0 {
+        if m.lists() == depth {
+            if m.open[m.open.len() - 1] == want {
+                m.put("</li>\n${item(marker, id)}")
+                return
+            }
+            m.close(n)
+        }
+        while m.lists() + 1 < depth { m.begin(.None, "", false) }
+        m.begin(marker, id, foot)
+    } else { while m.lists() < depth { m.begin(.None, "", false) } }
+}
+
+priv fn Maker.begin(mut m: Maker, marker: note.Marker, id: str, foot: bool) {
+    let numbered = marker is .Number { .. }
+    m.open.push(.List { numbered, foot })
+    m.put("${if numbered { "<ol" } else { "<ul" }}${if foot { " class=\"feet\"" } else { "" }}>\n${item(marker, id)}")
+}
+
+/// Goes into the boxes and lists that hold a block.
+priv fn Maker.go_into(mut m: Maker, n: note.Note, b: note.Block, id: str) {
+    let chain: Vec<u64> = []
+    let g = b.group
+    while g is .Some(i) {
+        chain.push(i)
+        g = n.groups[i].parent
+    }
+    chain.reverse()
+    let boxes: Vec<u64> = []
+    for o in m.open { if o is .Group { id: box } { boxes.push(box) } }
+    let same: u64 = 0
+    while same < boxes.len() && same < chain.len() && boxes[same] == chain[same] { same += 1 }
+    // Boxes that do not hold this block are closed, with the lists in them.
+    let left = boxes.len()
+    while left > same {
+        if m.open[m.open.len() - 1] is .Group { .. } { left -= 1 }
+        m.close(n)
+    }
+    let used = false
+    let depth: u64 = 0
+    for k in 0..chain.len() {
+        let group = n.groups[chain[k]].clone()
+        if k >= same {
+            let own = b.kind is .Title && k + 1 == chain.len()
+            m.go_to(n, group.depth - std.num.min(depth, group.depth), if own { b.marker } else { .None }, "", false)
+            if own { used = true }
+            m.open.push(.Group { id: chain[k] })
+            m.put(match group.kind {
+                .Quote => "<blockquote>\n"
+                .Callout { style, .. } => "<div class=\"callout ${escaped(style)}\">\n"
+                .Embed => "<div class=\"embed\">\n"
+                .Feet => "<div class=\"own-feet\">\n"
+            })
+        }
+        depth = group.depth
+    }
+    m.go_to(n, b.depth - std.num.min(depth, b.depth), if used { .None } else { b.marker }, id, b.is_foot())
+}
+
+priv fn plain_part(t: note.Text, from: u64, to: u64, lines: bool) -> str {
+    let part = escaped(t.plain[from..to])
+    if lines { part.replace("\n", "<br>\n") } else { part }
+}
+
+/// Text with its links and looks.
+priv fn Maker.words(mut m: Maker, t: note.Text, art: Art, lines: bool) -> str {
+    let out = ""
+    let at: u64 = 0
+    for k in t.marks {
+        if k.start > at { out.push(plain_part(t, at, k.start, lines)) }
+        let text = plain_part(t, k.start, k.end, lines)
+        let s = k.style
+        if s.math {
+            text = match art.formulas.get_cloned(t.plain[k.start..k.end].clone()) { .Some(f) => f, .None => "<code>$text</code>" }
+        }
+        if s.code { text = "<code>$text</code>" }
+        if s.strike { text = "<del>$text</del>" }
+        if s.italic { text = "<em>$text</em>" }
+        if s.bold { text = "<strong>$text</strong>" }
+        if s.mark { text = "<mark>$text</mark>" }
+        let tone = match k.tone { .Plain => "", .Keyword => "k", .Quoted => "q", .Comment => "c", .Type => "t", .Added => "a", .Removed => "r" }
+        if !tone.is_empty() { text = "<span class=\"$tone\">$text</span>" }
+        match k.link {
+            .Web { url } => { text = "<a href=\"${escaped(url)}\">$text</a>" }
+            .Note { target } => {
+                if s.sup || s.back {
+                    // `#^fn:name` leads down, and `#^ref:name` back up to the first place that calls it.
+                    let to = slug_of(target)
+                    let own = to.replace("fn-", "ref-")
+                    let first = s.sup && !m.called.contains(own)
+                    if first { m.called.insert(own.clone(), true) }
+                    text = if s.sup { "<sup${if first { " id=\"$own\"" } else { "" }}><a href=\"#$to\">${text.trim()}</a></sup>" } else { "<a class=\"back\" href=\"#$to\">$text</a>" }
+                } else if target.starts_with("#") && !target.starts_with("#^") { text = "<a href=\"#${slug(target[1..].clone())}\">$text</a>" }
+                else { text = "<span class=\"note\">$text</span>" }
+            }
+            _ => ()
+        }
+        out.push(text)
+        at = k.end
+    }
+    out.push(plain_part(t, at, t.plain.len(), lines))
+    out
+}
+
+/// `fn-name` for `#^fn:name`. Every letter that could mean something in an address becomes a number.
+priv fn slug_of(target: str) -> str {
+    let part = target.strip_prefix("#^") ?? target
+    let cut = part.find(":") ?? 0
+    let out = "${part[0..cut]}-"
+    for i in cut + 1..part.len() {
+        let c = part.byte(i)
+        if c < 128 && (std.text.is_ascii_alnum(c) || c == '_') { out.push_byte(c) } else { out.push("-$c") }
+    }
+    out
+}
+
+/// The page. `n` is the note as it is shown, with other notes in their places.
+pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
+    let m = Maker {}
+    m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}</style>\n</head>\n<body>\n<main>\n")
+    for i in 0..n.blocks.len() {
+        let b = n.blocks[i].clone()
+        let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
+        m.go_into(n, b, id)
+        let ready = art.blocks.get_cloned(i) ?? ""
+        if !ready.is_empty() {
+            m.put("<figure>$ready</figure>\n")
+            continue
+        }
+        match b.kind {
+            .Heading { level } => {
+                let l = std.num.clamp(level, 1, 6)
+                let base = slug(b.text.plain)
+                let seen = m.slugs.get_cloned(base) ?? 0
+                m.slugs.insert(base.clone(), seen + 1)
+                let words = m.words(b.text, art, true)
+                m.put("<h$l id=\"${if seen == 0 { base } else { "$base-$seen" }}\">$words</h$l>\n")
+            }
+            .Code => {
+                let words = m.words(b.text, art, false)
+                m.put("<pre><code>$words</code></pre>\n")
+            }
+            .Html => m.put("<pre class=\"html\">${escaped(b.text.plain)}</pre>\n")
+            .Rule => m.put("<hr>\n")
+            .Table { cols } => {
+                m.put("<div class=\"table\"><table>\n")
+                for c in 0..b.cells.len() {
+                    let head = c < cols
+                    let side = match b.aligns.get_cloned(c % std.num.max(cols, 1)) ?? .Left { .Left => "", .Center => " class=\"mid\"", .Right => " class=\"right\"" }
+                    if c % cols == 0 { m.put(if head { "<thead><tr>" } else if c == cols { "<tbody>\n<tr>" } else { "<tr>" }) }
+                    let words = m.words(b.cells[c], art, true)
+                    m.put(if head { "<th$side>$words</th>" } else { "<td$side>$words</td>" })
+                    if (c + 1) % cols == 0 { m.put(if head { "</tr></thead>\n" } else { "</tr>\n" }) }
+                }
+                m.put("${if b.cells.len() > cols { "</tbody>" } else { "" }}</table></div>\n")
+            }
+            .Title => {
+                let words = m.words(b.text, art, true)
+                m.put("<p class=\"title\">$words</p>\n")
+            }
+            _ => {
+                let words = m.words(b.text, art, true)
+                // In a close list a line is just the item.
+                if !words.is_empty() { m.put(if b.tight && b.depth > 0 { "<div>$words</div>\n" } else { "<p>$words</p>\n" }) }
+            }
+        }
+    }
+    while !m.open.is_empty() { m.close(n) }
+    m.put("</main>\n</body>\n</html>\n")
+    m.out
+}
+
+priv fn style(t: theme.Theme) -> str {
+    let c = t.color
+    let body = t.text.body
+    let out = ":root{color-scheme:light}*{box-sizing:border-box}\n"
+    out.push("body{margin:0;background:${hex(c.ground)};color:${hex(c.text)};font:${num(body.size)}px/${num(body.line / body.size)} Inter,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif}\n")
+    out.push("main{max-width:${num(std.num.min(t.space.note_wide, 860.0))}px;margin:0 auto;padding:56px 24px 96px;overflow-wrap:break-word}\n")
+    out.push("h1,h2,h3,h4,h5,h6{color:${hex(c.heading)};font-weight:600;line-height:1.2;margin:1.6em 0 .5em}h1{font-size:${num(t.text.title.size)}px}h2{font-size:${num(t.text.heading2.size)}px}h3,h4,h5,h6{font-size:${num(t.text.heading3.size)}px}main>:first-child{margin-top:0}\n")
+    out.push("p,ul,ol,pre,figure,blockquote,.table,.callout,.embed{margin:0 0 16px}ul,ol{padding-left:28px}li{margin:4px 0}li>ul,li>ol{margin:4px 0}li::marker{color:${hex(c.muted)}}li.task,li.bare{list-style:none}li.task>input{float:left;margin:.55em 0 0 -24px}\n")
+    out.push("a{color:${hex(c.link)};text-underline-offset:3px;text-decoration-thickness:1px}.back,sup a{text-decoration:none}sup{font-size:.68em;line-height:0}.note{color:${hex(c.link)}}mark{background:${hex(c.selection)};color:inherit;border-radius:4px;padding:0 3px}hr{border:0;border-top:1px solid ${hex(c.rule)};margin:28px 0}\n")
+    out.push("code,pre,svg .code{font-family:\"JetBrains Mono\",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}code{font-size:${num(t.text.inline_code)}em;background:${hex(c.panel)};border-radius:4px;padding:1px 4px}pre{background:${hex(c.code_ground)};border-radius:8px;padding:14px 16px;overflow-x:auto;font-size:${num(t.text.code.size)}px;line-height:1.6}pre code{font-size:inherit;background:none;padding:0}pre.html{color:${hex(c.muted)}}\n")
+    out.push(".k{color:${hex(c.code_keyword)}}.q{color:${hex(c.code_quoted)}}.c{color:${hex(c.code_comment)}}.t{color:${hex(c.code_type)}}.a{color:${hex(c.added)}}.r{color:${hex(c.removed)}}\n")
+    out.push(".table{overflow-x:auto}table{border-collapse:collapse;font-size:${num(t.text.table.size)}px}th,td{padding:8px 12px;border-bottom:1px solid ${hex(c.rule)};text-align:left;vertical-align:top}th{color:${hex(c.muted)};font-weight:600;border-color:${hex(c.strong_rule)}}.mid{text-align:center}.right{text-align:right}\n")
+    out.push("blockquote{margin-left:0;padding-left:20px;border-left:3px solid ${hex(c.rule)};color:${hex(c.muted)}}.callout{background:${hex(c.panel)};border-left:3px solid ${hex(c.blue)};border-radius:8px;padding:14px 18px}.embed{border:1px solid ${hex(c.strong_rule)};padding:14px 18px}.title{font-weight:600;margin-bottom:8px}.title+h1,.title+h2,.title+h3,.title+h4{margin-top:.5em}blockquote>:last-child,.callout>:last-child,.embed>:last-child{margin-bottom:0}\n")
+    out.push("figure svg,figure img{max-width:100%;height:auto;display:block}svg text{font-family:Inter,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif}svg .math{font-family:\"STIX Two Math\",STIXTwoMath,\"Cambria Math\",\"Latin Modern Math\",serif}\n")
+    out.push(".feet{font-size:${num(t.text.comment.size)}px;line-height:1.5;margin-top:32px;padding-top:12px;border-top:1px solid ${hex(c.rule)}}.feet+.own-feet .feet{margin-top:-12px;padding-top:0;border:0}\n")
+    out.push("@media print{body{background:none;font-size:11pt}main{max-width:none;padding:0}pre,table,figure,.callout,blockquote{break-inside:avoid}h1,h2,h3{break-after:avoid}pre{white-space:pre-wrap}a{color:inherit}}\n@page{margin:18mm}\n")
+    out
+}
+
+priv fn body_of(src: str) -> str {
+    let all = page(note.read(src), "T", Art {}, theme.Theme.plain())
+    let from = (all.find("<main>\n") ?? 0) + 7
+    all[from..all.find("</main>") ?? all.len()].clone().replace("\n", "")
+}
+
+test "blocks become the tags they are" {
+    assert body_of("# A & B\n\nOne **two** `<x>` [w](https://a.org/?a=1&b=2)  \nnext") == "<h1 id=\"a-b\">A &amp; B</h1><p>One <strong>two</strong> <code>&lt;x&gt;</code> <a href=\"https://a.org/?a=1&amp;b=2\">w</a><br>next</p>"
+    assert body_of("| a | b |\n|---|--:|\n| 1 | 2 |") == "<div class=\"table\"><table><thead><tr><th>a</th><th class=\"right\">b</th></tr></thead><tbody><tr><td>1</td><td class=\"right\">2</td></tr></tbody></table></div>"
+    assert body_of("<script>x</script>") == "<pre class=\"html\">&lt;script&gt;x&lt;/script&gt;</pre>"
+}
+
+test "headings in any script can be led to" {
+    assert body_of("# Über größe, 私は!\n\n[[#Über größe, 私は!]]").contains("<h1 id=\"über-größe-私は\">")
+    assert body_of("## Same\n\n## Same\n\n# !").contains("<h2 id=\"same-1\">")
+}
+
+test "lists and boxes open and close in order" {
+    assert body_of("- a\n  1. b\n  2. c\n- [x] d\n\nend") == "<ul><li><div>a</div><ol><li value=\"1\"><div>b</div></li><li value=\"2\"><div>c</div></li></ol></li><li class=\"task\"><input type=\"checkbox\" disabled checked><div>d</div></li></ul><p>end</p>"
+    assert body_of("> a\n> - b\n\nc") == "<blockquote><p>a</p><ul><li><div>b</div></li></ul></blockquote><p>c</p>"
+    assert body_of("> [!tip] T\n> a\n\n> q") == "<div class=\"callout tip\"><p class=\"title\">T</p><p>a</p></div><blockquote><p>q</p></blockquote>"
+}
+
+test "footnotes lead there and back" {
+    let s = body_of("a[^x] b[^x]\n\n[^x]: Text")
+    assert s.contains("<sup id=\"ref-x\"><a href=\"#fn-x\">1</a></sup> b<sup><a href=\"#fn-x\">1</a></sup>")
+    assert s.contains("<ol class=\"feet\"><li value=\"1\" id=\"fn-x\">") && s.contains("href=\"#ref-x\"")
+}
+
+priv fn count(s: str, what: str) -> u64 { s.count(what) }
+
+test "every sample note closes what it opens" {
+    provide { std.sys.Host } {
+        for name in ["Every block", "Callouts", "Deep nesting", "Footnotes", "Quote of the week", "Code"] {
+            let s = body_of(std.sys.Fs.read_text("testdata/vault/$name.md")?)
+            for tag in ["ul", "ol", "li", "div", "blockquote", "p", "pre", "table"] { assert count(s, "<$tag>") + count(s, "<$tag ") == count(s, "</$tag>") }
+        }
+    }
+}
