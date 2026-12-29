@@ -237,3 +237,25 @@ test "renaming a note follows into canvases, and canvases are made, renamed and 
         }
     }
 }
+
+test "a card never touches the draft of a note with a like name, and two cards with one id are left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/b.canvas#a.md", "note")
+            let s = board_desk()
+            s.refresh(vault.list_all("/e"))
+            s.drafts.push(Draft.new("b.canvas#a", "typed"))
+            hit(mut s, 100.0, 100.0, 2)
+            assert s.pane.canvas.writing is .Some(_) && s.draft_at("b.canvas#a") is .Some(_)
+            tell(mut s, .Edit { op: .Leave })
+            assert s.draft_at("b.canvas#a") is .Some(i) && s.drafts[i].doc.text() == "typed"
+            let twice = BOARD.replace("\"id\":\"g\"", "\"id\":\"a\"")
+            put("/e/b.canvas", twice)
+            s.heard([""])
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            hit(mut s, 100.0, 100.0, 2)
+            assert s.pane.canvas.writing is .None && s.notice.contains("same id") && on_disk("/e/b.canvas") == .Some(twice)
+        }
+    }
+}

@@ -206,6 +206,7 @@ pub struct State {
     looks: Looks = Looks {}
     graph: Graph = Graph {}
     days: Days = Days {}
+    late: Vec<LateJob> = []
     tasks: Tasks = Tasks {}
     calendar: Calendar = Calendar {}
     around: Around = Around {}

@@ -30,3 +30,8 @@ test "distances in words" {
     assert from_now(at("2025-05-07"), now) == "3 days ago" && from_now(at("2025-05-11"), now) == "in a day" && from_now(at("2025-03-10"), now) == "2 months ago"
     assert from_now(at("2023-05-10"), now) == "2 years ago" && from_now(now - 2000, now) == "a few seconds ago"
 }
+
+test "a time with endless digits is no date" {
+    for bad in ["2026-12-29T00:00:00.9999999999999999999", "2026-12-29T00:00:00.", "2026-12-29T00:00:00x999"] { assert read_date(bad) is .None }
+    assert read_date("2026-12-29T00:00:00.5") is .Some(_)
+}

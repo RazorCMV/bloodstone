@@ -28,3 +28,10 @@ test "what is not known is named" {
     assert why("price = 2") == "= is not expected here"
     assert why("\"open") == "a quote is not closed"
 }
+
+test "signs without end are refused, not followed" {
+    let src = ""
+    for _ in 0..5000 { src = "$src!" }
+    assert why("\"x\" == $src") != "" && why("${src}true").contains("too many signs")
+    assert why("${src.replace("!", "-")}1").contains("too many signs") && why("!!-+1") == ""
+}

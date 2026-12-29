@@ -308,6 +308,7 @@ pub fn settle(handle: u64) -> bool {
     let .Some(w) = std.hot.try_box_take<Web>(handle) else { return false }
     defer { std.hot.box_put<Web>(handle, move w) }
     let now = w.app.now
+    w.app.leave_boards()
     let _ = web_ready(mut w.app, w.store, now)
     provide { HeldSaves(w.store) } {
         for job in w.app.take_saves(true) { w.app.save_done(job.clone(), save.Notes.write(job.path, job.base, job.text, job.keep)) }

@@ -177,7 +177,7 @@ priv fn draw_card(s: State, p: Pane, i: u64, full: ui.Rect, w: f32, h: f32, smal
     let z = d.cam.scale
     let node = d.board.nodes.get_view(i) ?? return
     let card = d.cards.get_view(i) ?? return
-    let writing = d.writing is .Some(place) && place.ends_with("#${node.id}")
+    let writing = d.writing is .Some(place) && place == card_place(p.path(), node.id)
     // The box that is written in stays in the pane, whatever its place.
     let at = if writing { s.card_box(p) ?? full } else { full }
     let own = ink_of(node.color, look)

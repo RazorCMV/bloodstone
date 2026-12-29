@@ -115,7 +115,7 @@ priv fn Parser.sign(p: Parser) -> Option<(Sign, u64, u64)> {
 /// Reads everything that binds at least as tightly as `least`.
 priv fn Parser.any(mut p: Parser, least: u64) -> Result<Expr, str> {
     p.deep += 1
-    if p.deep > 60 { return .Err("it has too many brackets in each other") }
+    if p.deep > 120 { return .Err("it has too many brackets in each other") }
     let left = match p.one() { .Ok(e) => e, .Err(why) => return .Err(why) }
     while p.sign() is .Some((sign, binds, long)) {
         if binds < least { break }
@@ -130,6 +130,14 @@ priv fn Parser.any(mut p: Parser, least: u64) -> Result<Expr, str> {
 
 /// Reads one value, with the signs in front of it and everything asked of it.
 priv fn Parser.one(mut p: Parser) -> Result<Expr, str> {
+    p.deep += 1
+    if p.deep > 120 { return .Err("it has too many signs in front of each other") }
+    let out = p.signed()
+    p.deep -= 1
+    out
+}
+
+priv fn Parser.signed(mut p: Parser) -> Result<Expr, str> {
     if p.at < p.src.len() && p.src.byte(p.at) == '!' {
         let _ = p.take("!")
         return match p.one() { .Ok(e) => .Ok(Expr { op: .Not, kids: [e] }), .Err(why) => .Err(why) }

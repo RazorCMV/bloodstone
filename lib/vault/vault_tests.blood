@@ -76,3 +76,17 @@ test "the tree can be in another order, with folders first and all notes still i
         assert order_from("?") == .Name
     }
 }
+
+test "nothing outside the vault is read, whatever a file names" {
+    provide { std.sys.MemFs, Files.Disk } {
+        put("/v/a.md")?
+        put("/v/in/b.md")?
+        put("/secret/s.md")?
+        std.sys.Fs.symlink("/secret/s.md", "/v/out.md")?
+        std.sys.Fs.symlink("/v/a.md", "/v/in.md")?
+        for p in ["../secret/s.md", "/secret/s.md", "in/../../secret/s.md", "out.md"] {
+            assert read_note("/v", p) is .Err(_) && read_picture("/v", p) is .Err(_)
+        }
+        for p in ["a.md", "in/b.md", "in.md"] { assert read_note("/v", p) is .Ok(_) }
+    }
+}

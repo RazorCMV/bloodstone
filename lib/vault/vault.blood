@@ -136,13 +136,22 @@ pub fn real_path(root: str) -> str needs { Files } { try { Files.resolve(root)? 
 const PICTURE_BYTES: u64 = 64 * 1024 * 1024
 
 pub fn read_picture(root: str, path: str) -> Result<std.bytes.Bytes, str> needs { Files } {
-    try { .Ok(Files.read_small("$root/$path", PICTURE_BYTES)?) } catch {
+    try { .Ok(Files.read_small(real_inside(root, path)?, PICTURE_BYTES)?) } catch {
         std.sys.IoError { kind, .. } => .Err(if kind is .NotFound || kind is .Denied { say_why(kind) } else { "the file is too large or cannot be read" })
     }
 }
 
+/// The real place of a file. A canvas or a link may name anything, so what lies outside the vault is as good as missing.
+priv fn real_inside(root: str, path: str) -> str needs { Files } fails { std.sys.IoError } {
+    let home = Files.resolve(root)?
+    let real = Files.resolve("$root/$path")?
+    let steps_out = path.starts_with("/") || path.split("/").any({ p => p == ".." })
+    if steps_out || !real.starts_with(if home.ends_with("/") { home } else { "$home/" }) { fail std.sys.io(.NotFound, path) }
+    real
+}
+
 pub fn read_note(root: str, path: str) -> Result<str, ReadError> needs { Files } {
-    let bytes = try { Files.read("$root/$path")? } catch {
+    let bytes = try { Files.read(real_inside(root, path)?)? } catch {
         std.sys.IoError { kind, .. } => return .Err(.Missing { why: say_why(kind) })
     }
     try { .Ok(std.text.from_utf8(bytes)?) } catch { std.Malformed { .. } => .Err(.NotText) }

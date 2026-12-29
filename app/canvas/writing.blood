@@ -5,19 +5,27 @@ namespace bloodsidian
 /// The path under which the draft of the pane is known: the open file, or the card being written.
 fn State.writes_in(s: State) -> str { match s.pane.canvas.writing { .Some(p) => p.clone(), .None => s.path() } }
 
+/// The name of a card's draft. No file can have a name with this sign, so it never hides the draft of a note.
+fn card_place(path: str, id: str) -> str { "$path\u{0}$id" }
+
 /// Begins to write in card `n`. `fresh` cards go away again when nothing is typed.
 fn State.write_card(mut s: State, n: u64, fresh: bool) {
     let path = s.path()
     let node = s.pane.canvas.board.nodes.get_cloned(n) ?? return
     let .Text { text } = node.what else { return }
     if node.id.is_empty() || s.draft_at(path) is .None { return }
+    // What is typed is put back by this name, so it must lead to one card only.
+    if s.pane.canvas.board.nodes.any({ o => o.item != node.item && o.id == node.id }) {
+        s.notice = "Two cards in this file have the same id, so their text cannot be changed here."
+        return
+    }
     // Small text is made large enough to write.
     let cam = s.pane.canvas.cam
     let (w, _) = s.canvas_room(s.right)
     let least = std.num.min(0.8, (w - 24.0) / node.at.w)
     if cam.scale < least { s.pane.canvas.cam = Camera { x: node.at.x + node.at.w / 2.0, y: node.at.y + node.at.h / 2.0, scale: least } }
     s.reveal_area(node.at)
-    let place = "$path#${node.id}"
+    let place = card_place(path, node.id)
     s.drafts.retain() { d => d.path != place }
     let d = Draft.new(place, text)
     d.card = .Some(CardOf { canvas: path, id: node.id.clone(), said: text.clone(), fresh })
@@ -56,7 +64,7 @@ fn State.card_text_in(s: State, p: Pane) -> Option<ui.Rect> {
 /// The box around it. It never leaves the pane.
 fn State.card_box(s: State, p: Pane) -> Option<ui.Rect> {
     let place = p.canvas.writing ?? return .None
-    let n = p.canvas.board.nodes.find_index() { n => place.ends_with("#${n.id}") }?
+    let n = p.canvas.board.nodes.find_index() { n => place == card_place(p.path(), n.id) }?
     let right = if s.other is .Some(_) && s.pane.canvas.writing != p.canvas.writing { !s.right } else { s.right }
     let (w, h) = s.canvas_room(right)
     let r = p.canvas.cam.rect(p.canvas.board.nodes[n].at, w, h)

@@ -207,7 +207,8 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
         return false
     }
     // Its own links are written for the folder it was in.
-    let body = index.apply(src, m.edits(src, from, to))[note.front_end(src)..].clone()
+    let led = index.apply(src, m.edits(src, from, to))
+    let body = led[note.front_end(led)..].clone()
     let first: u64 = 0
     while first < body.len() && (body.byte(first) == '\n' || body.byte(first) == '\r') { first += 1 }
     body = body[first..].clone()
@@ -222,6 +223,15 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
                 s.notice = "Cannot merge into ${file_title(to)}: $why."
                 return false
             }
+        }
+    }
+    // The words must be in the other note on disk before the old one goes.
+    if s.draft_at(to) is .Some(i) {
+        s.drafts[i].due_ns = 1
+        if s.drafts[i].take_save(s.now, true) is .Some(job) { s.save_done(job, save.Notes.write(job.path, job.base, job.text, job.keep)) }
+        if !s.is_settled(to) {
+            s.notice = "${file_title(to)} could not be saved, so ${file_title(from)} stays where it is."
+            return false
         }
     }
     let missed: Vec<str> = []

@@ -193,3 +193,30 @@ test "writing shows the Markdown, and leaving it the board" {
         }
     }
 }
+
+test "words in a card's field are kept when another note opens, and when the app closes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/other.md", "Other")
+            let s = desk(PLAN)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            s.write_lane_card(0, .Some(0))
+            let _ = update(mut s, .Board { act: .Type { text: "won" } }, ui.Cmds.new<Msg>())
+            s.open("other.md", "", false)
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            assert s.path() == "other.md" && file("/e/n.md") == PLAN.replace("[ ] one", "[ ] won")
+            s.open("n.md", "", false)
+            for _ in 0..2 { day_step(mut s, .Noted) }
+            s.write_lane_card(0, .None)
+            let _ = update(mut s, .Board { act: .Type { text: "last" } }, ui.Cmds.new<Msg>())
+            s.leave_boards()
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            assert file("/e/n.md").contains("- [ ] last\n")
+            // The card is gone: its words become a new one.
+            s.late.push(LateJob { path: "n.md", job: .Word { lane: 0, card: 0, was: "never there", text: "saved" } })
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            assert file("/e/n.md").contains("- [ ] saved\n") && file("/e/n.md").contains("- [ ] won\n")
+        }
+    }
+}

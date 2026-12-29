@@ -51,8 +51,8 @@ pub fn read_date(text: str) -> Option<(i64, bool)> {
     if s.byte(16) != ':' || second > 59 { return .None }
     at += second * 1000
     if s.len() == 19 { return .Some((at, true)) }
-    let part = digits(s, 20, s.len() - 20) ?? return .None
     if s.byte(19) != '.' || s.len() > 23 || s.len() == 20 { return .None }
+    let part = digits(s, 20, s.len() - 20) ?? return .None
     for _ in s.len()..23 { part *= 10 }
     .Some((at + part, true))
 }

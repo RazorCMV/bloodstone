@@ -576,6 +576,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         // The user went to another window: save at once.
         for i in 0..into.len() { if into[i].kind == ui.engine.EV_BLUR { s.save_soon() } }
     }
+    s.leave_boards()
     // Keys that came together with the wish to close.
     let _ = ready(mut s, sh)
     // A change in many notes is not left half done, and no line for today's note is lost.

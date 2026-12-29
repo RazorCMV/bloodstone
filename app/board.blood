@@ -37,6 +37,9 @@ pub enum BoardJob {
     Add { lane: u64, text: str }
 }
 
+/// Something left to do to a board that is no longer on show.
+pub struct LateJob { path: str, job: BoardJob }
+
 @derive(Copy, Eq)
 priv struct LaidFor { rev: u64 = 0, width: f32 = 0.0, size: f32 = 0.0, today: i64 = 0 }
 
@@ -205,7 +208,33 @@ priv fn State.keep_card(mut s: State) {
     s.pane.board.jobs.push(match f.card { .Some(card) => .Word { lane: f.lane, card, was: f.was.clone(), text: f.text.clone() }, .None => .Add { lane: f.lane, text: f.text.clone() } })
 }
 
-priv fn State.write_lane_card(mut s: State, lane: u64, card: Option<u64>) {
+/// The board goes out of sight: what was typed in its field and what waits still comes into its note.
+fn State.leave_board(mut s: State) {
+    s.keep_card()
+    let path = s.pane.board.path.clone()
+    for job in s.pane.board.jobs { s.late.push(LateJob { path: path.clone(), job: job.clone() }) }
+    s.pane.board.jobs = []
+}
+
+/// The same for both sides, before the app closes.
+fn State.leave_boards(mut s: State) {
+    s.leave_board()
+    if s.other is .None { return }
+    s.flip()
+    s.leave_board()
+    s.flip()
+}
+
+/// Does what boards left behind. True when a note changed.
+fn State.run_late(mut s: State) -> bool needs { vault.Files } {
+    let late: Vec<LateJob> = []
+    std.mem.swap(mut late, mut s.late)
+    let changed = false
+    for l in move late { if s.draft_at(l.path) is .Some(i) && s.do_board_job(i, l.job) { changed = true } }
+    changed
+}
+
+fn State.write_lane_card(mut s: State, lane: u64, card: Option<u64>) {
     let text = match card { .Some(c) => s.pane.board.now.lanes[lane].cards[c].text.clone(), .None => "" }
     s.show_card(lane, card)
     s.pane.board.field = .Some(CardField { lane, card, was: text.clone(), text })
@@ -326,22 +355,35 @@ priv fn State.run_board_jobs(mut s: State) -> bool needs { vault.Files } {
     if s.pane.board.jobs.is_empty() { return false }
     let jobs: Vec<BoardJob> = []
     std.mem.swap(mut jobs, mut s.pane.board.jobs)
-    let i = s.open_draft() ?? return false
-    if s.drafts[i].path != s.pane.board.path || s.drafts[i].needs_care() { return false }
+    let i = s.draft_at(s.pane.board.path) ?? return false
     let changed = false
     for job in move jobs {
-        let src = s.drafts[i].doc.to_str()
-        let .Some(edits) = job_edits(note.read_board(src), src, job, s.days.today) else {
-            s.notice = "This card changed in the meantime, so it was left alone."
-            continue
-        }
-        if edits.is_empty() { continue }
-        s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
-        s.changed_draft(i)
+        if !s.do_board_job(i, job) { continue }
         changed = true
-        if job is .Add { lane, .. } { s.pane.board.lanes[lane].down = 1.0e9 }
+        if job is .Add { lane, .. } && lane < s.pane.board.lanes.len() { s.pane.board.lanes[lane].down = 1.0e9 }
     }
     changed
+}
+
+/// Does one thing to the board in draft `i`. Words that no longer have their card become a new one, so that none are lost.
+priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { vault.Files } {
+    let src = s.drafts[i].doc.to_str()
+    let b = note.read_board(src)
+    let edits: Vec<note.Patch> = []
+    match job_edits(b, src, job, s.days.today) {
+        .Some(e) => { edits = e.clone() }
+        .None => {
+            s.notice = "This card changed in the meantime, so it was left alone."
+            if job is .Word { lane, text, .. } | .Add { lane, text } && !b.lanes.is_empty() {
+                edits = b.add(src, std.num.min(lane, b.lanes.len() - 1), text)
+                s.notice = "This card changed in the meantime, so your words are in a new one."
+            }
+        }
+    }
+    if edits.is_empty() { return false }
+    s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
+    s.changed_draft(i)
+    true
 }
 
 /// Lays the board out again, if anything it shows has changed. True when it did.
@@ -410,7 +452,7 @@ priv fn State.lay_board(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.pane.board.now = move b
     s.pane.board.src = src
     s.pane.board.wide = wide
-    if s.pane.board.field is .Some(f) && f.lane >= s.pane.board.lanes.len() { s.pane.board.field = .None }
+    if s.pane.board.field is .Some(f) && f.lane >= s.pane.board.lanes.len() { s.keep_card() }
     for l in 0..s.pane.board.lanes.len() { s.scroll_board(.Some(l), 0.0, 0.0) }
     true
 }

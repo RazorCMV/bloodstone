@@ -125,7 +125,12 @@ priv fn State.hunt_on(mut s: State, mut h: Hunt) -> bool needs { vault.Files } {
         } else if h.at < s.books.docs.len() + h.boards.len() {
             let path = h.boards[h.at - s.books.docs.len()].clone()
             match read_board(s.lib.root, path) {
-                .Some(text) => {
+                .Some(raw) => {
+                    let text = plain_board(path, raw) ?? {
+                        h.odd.push(path)
+                        h.at += 1
+                        continue
+                    }
                     h.look("", std.text.ascii_lower_str(text), index.links_in(text))
                     // A canvas names a note by its path.
                     for i in 0..h.notes { if !h.linked.contains(i) && names_file(text, std.path.file_name(h.index.paths[i]) ?? "\n") { h.linked.insert(i, true) } }
@@ -137,6 +142,25 @@ priv fn State.hunt_on(mut s: State, mut h: Hunt) -> bool needs { vault.Files } {
         h.at += 1
     }
     true
+}
+
+/// All words of a canvas or the like, also those that are written with signs such as \u0041. Nothing, when they cannot be known.
+fn plain_board(path: str, raw: str) -> Option<str> {
+    if sheet_of(path) is .Canvas {
+        let .Ok(b) = canvas.read(raw) else { return .None }
+        let out = raw.clone()
+        for n in b.nodes {
+            match n.what {
+                .Text { text } => { out = "$out\n$text" }
+                .File { path: file, .. } => { out = "$out\n$file" }
+                .Group { picture, .. } => { out = "$out\n$picture" }
+                _ => ()
+            }
+        }
+        return .Some(out.replace("\\/", "/"))
+    }
+    if raw.contains("\\u") { return .None }
+    .Some(raw.replace("\\/", "/").replace("&amp;", "&"))
 }
 
 priv fn read_board(root: str, path: str) -> Option<str> needs { vault.Files } {
@@ -265,6 +289,9 @@ fn State.act_on_unused(mut s: State, act: UnusedAct) -> Option<ui.Id> {
     .None
 }
 
+/// Whether something cannot be read that may use a file. Then no file is thrown away.
+fn State.keeps_files(s: State) -> bool { !s.tools.unused.odd.is_empty() }
+
 /// Ticks a row or takes the tick away; a heading does it for all below it.
 priv fn State.tick_unused(mut s: State, row: u64) {
     let r = s.tools.unused.rows.get_cloned(row) ?? return
@@ -274,6 +301,10 @@ priv fn State.tick_unused(mut s: State, row: u64) {
         _ => match s.tools.unused.path_at(row) { .Some(p) => [p], .None => [] }
     }
     let on = !all.all({ p => s.tools.unused.ticked.contains(p) })
+    if on && s.keeps_files() && all.any({ p => save.is_attachment(p) }) {
+        s.notice = "${some_names(s.tools.unused.odd)} cannot be read and may use these files, so they stay."
+        return
+    }
     for p in all { if on { s.tools.unused.ticked.insert(p.clone(), true) } else { let _ = s.tools.unused.ticked.remove(p) } }
 }
 
@@ -293,7 +324,7 @@ fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, v
     let (gone, kept): (Vec<str>, Vec<str>) = ([], [])
     let why = ""
     for p in paths {
-        if !(s.tools.unused.files.contains(p) || s.tools.unused.notes.contains(p)) || !s.is_settled(p) {
+        if !(s.tools.unused.files.contains(p) || s.tools.unused.notes.contains(p)) || !s.is_settled(p) || (save.is_attachment(p) && s.keeps_files()) {
             kept.push(p.clone())
             continue
         }

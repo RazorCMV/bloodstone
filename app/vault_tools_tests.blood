@@ -164,3 +164,51 @@ test "two notes become one, with all links, and one step makes them two again" {
         }
     }
 }
+
+test "a merged note is whole although a link in its properties got shorter" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/B.md", "B")
+            put("/e/LongName.md", "---\nref: \"[[LongName]]\"\n---\nFIRST LINE \u{e4}")
+            let s = desk("One")
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            s.jobs.push(.Vault { job: .Merge { from: "LongName.md", to: "B.md" } })
+            settle_all(mut s)
+            assert on_disk("/e/B.md") == .Some("B\n\nFIRST LINE \u{e4}\n") && on_disk("/e/LongName.md") is .None
+        }
+    }
+}
+
+test "a note stays when the one it was added to cannot be saved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One")
+        put("/e/from.md", "Words")
+        s.refresh(vault.list_all("/e"))
+        provide { save.Notes.ReadOnly } {
+            settle_all(mut s)
+            s.jobs.push(.Vault { job: .Merge { from: "from.md", to: "n.md" } })
+            settle_all(mut s)
+        }
+        assert on_disk("/e/from.md") == .Some("Words") && on_disk("/e/n.md") == .Some("One") && s.notice.contains("stays where it is")
+    }
+}
+
+test "a file counts as used when a canvas names it with signs, or when something cannot be read" {
+    assert plain_board("a.canvas", "{\"nodes\":[{\"id\":\"1\",\"type\":\"file\",\"file\":\"ph\\u006fto.png\",\"x\":0,\"y\":0,\"width\":9,\"height\":9}]}") is .Some(t) && t.contains("photo.png")
+    assert plain_board("a.canvas", "{ broken") is .None && plain_board("a.excalidraw", "ph\\u006fto.png") is .None
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/files/lone.png", "x")
+            put("/e/bad.canvas", "{ broken")
+            let s = desk("Alone")
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            ask_and_wait(mut s, .Vault { act: .Unused { act: .Open } })
+            ask_and_wait(mut s, unused(.Tick { row: 0 }))
+            assert s.tools.unused.ticks().is_empty() && s.notice.contains("cannot be read")
+            s.throw_away(["files/lone.png"])
+            assert on_disk("/e/files/lone.png") is .Some(_)
+        }
+    }
+}

@@ -181,6 +181,7 @@ fn State.open_draft(s: State) -> Option<u64> { if s.may_edit { s.draft_at(s.pane
 
 /// The cursor leaves the note, and what was typed is saved at once.
 fn State.stop_writing(mut s: State) {
+    s.leave_board()
     if s.pane.editing { s.add_op(.Leave) }
     s.pane.editing = false
     s.pane.press = Press {}

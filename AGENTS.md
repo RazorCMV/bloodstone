@@ -92,13 +92,13 @@
 - **Changes in many notes:** `app/sweep.blood` plans, does and takes back every one of them (replacing, tags, properties, merging, a line for
   today's note), and `app/sweep_panel.blood` draws the preview. `State.change_note` changes a note only while it says what it said when the
   change was planned. `State.may_go_back` keeps the way back; `index.carry` keeps what was typed since. `lib/index/swaps.blood` and
-  `lib/note/tags.blood` find the places. `--show replace|tags|tag|key` draws it.
+  `lib/note/tags.blood` find the places. `--show replace|tagnames|tag|key` draws it.
 - **The vault itself:** `app/vault_tools.blood` has the order of the tree, today's lines, unique notes and merging; `app/unused.blood` finds
   files that nothing uses. When it is not sure, a file counts as used. `--show unused|throw|capture|merge` draws them.
 - **Bases:** `lib/base` reads `.base` files and works out their tables without a window; what it does not know becomes one message, never a
   wrong table. `app/bases/` holds the rest: `sheet.blood` reads the notes and lays the lines out, `draw.blood` draws, `act.blood` clicks and changes
   cells through the note's draft. Nothing ever changes a `.base`; `lib/save` can only make one or move it to the trash.
-  `app/shows.blood` says by file ending what a tab shows: add other kinds of file there. `--show cards|list|groups|sorted|cell` with
+  `--show cards|list|groups|sorted|cell` with
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
@@ -109,7 +109,7 @@
 - **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
   and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
-  `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|tags|templates|stars|focus|extract` draws them.
+  `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
 - **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
   or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
