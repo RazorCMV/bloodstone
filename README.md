@@ -49,7 +49,9 @@ On one Apple silicon laptop, with the 26 demo notes:
 ## Known limits
 
 - Screen readers cannot read the notes in the Mac app yet.
-- No Obsidian plugins, themes, canvas or sync.
+- No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
+- Ticking a repeating task does not make the next one. Lanes of a board cannot be added or renamed on the board itself.
+- Bases have no map view and no `html()` or `icon()`. Links and tasks inside canvas cards cannot be clicked, and search and the graph see notes only.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
@@ -75,6 +77,10 @@ On one Apple silicon laptop, with the 26 demo notes:
 - **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
 - **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them;
   the rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
+![A board, with the calendar under the notes](docs/images/board.png)
+
+![Tasks from every note](docs/images/tasks.png)
+
 - Daily and weekly notes (`Cmd+D`, `Cmd+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
@@ -82,6 +88,9 @@ On one Apple silicon laptop, with the 26 demo notes:
 - Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
   and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. The app never changes
   a `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
+
+![A base as cards](docs/images/base.png)
+
 - The vault's files stay plain Markdown. Other tools, git and Obsidian can change them while the app is open.
 
 ### Diagrams, charts and math
@@ -159,7 +168,7 @@ These are in the command palette (`Cmd+P`).
   only supposes as dashed lines.
 - Links are kept up to date when notes are renamed or moved.
 
-![The graph of all notes](docs/images/graph.png)
+![The graph of all notes, grouped by Graphify](docs/images/graph.png)
 
 ### Think on a canvas
 
@@ -168,6 +177,8 @@ These are in the command palette (`Cmd+P`).
 - Double-click the ground for a new card and a card to write in it, with the same live Markdown as in notes. Drag from a dot on
   a card's side to another card to join them, or to nothing for a new card. A group takes its cards along.
 - Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
+
+![A canvas](docs/images/canvas.png)
 
 ### Write without fighting the file
 

@@ -31,7 +31,13 @@ shot reports "Reports/Weekly throughput.md" 1440x1320 --show props
 shot scripts "Reports/Capacity planner.md" 1440x900
 shot code-changes "Reviews/Lease patch.md" 1440x900
 shot search "Architecture/Job queue.md" 1440x900 --find lease
-shot graph "Architecture/Job queue.md" 1440x900 --show graph
+# With Graphify when it is installed, which writes only below the temporary folder.
+shot graph "Architecture/Job queue.md" 1440x900 --show graphify
+shot board "Release board.md" 1440x900
+shot tasks "Release board.md" 1440x900 --show tasks
+shot base "Reading/Bookshelf.base" 1440x900 --show cards
+shot canvas "How a job runs.canvas" 1440x900
+shot links "Architecture/Job queue.md" 1440x900 --show links
 shot light "Architecture/Job queue.md" 1440x1000 --show light
 shot dark "Architecture/Job queue.md" 1440x1000 --show dark
 shot commands "Architecture/Job queue.md" 1440x900 --edit --show commands
