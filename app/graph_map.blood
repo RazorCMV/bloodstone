@@ -68,8 +68,29 @@ pub fn chart_of(move base: index.Web, map: Option<graphify.Map>, all: bool) -> C
             }
         }
     }
+    if map is .Some(_) { m.join_lonely() }
     m.sort_groups(names)
     move m.chart
+}
+
+/// Older versions of Graphify miss links that the app knows, and leave notes in a group of their own. Such a note joins the group
+/// that most of its links lead to.
+priv fn Maker.join_lonely(mut m: Maker) {
+    let count: std.Map<u64, u64> = std.Map.new()
+    for r in m.raw { if r is .Some(g) { count.insert(g, (count.get_cloned(g) ?? 0) + 1) } }
+    let was = m.raw.clone()
+    for i in 0..was.len() {
+        if was[i] is .Some(g) && (count.get_cloned(g) ?? 0) > 1 { continue }
+        let votes: Vec<(u64, u64)> = []
+        for n in m.chart.web.near[i] {
+            let .Some(g) = was[n] else { continue }
+            if (count.get_cloned(g) ?? 0) < 2 { continue }
+            match votes.find_index({ v => v.0 == g }) { .Some(at) => { votes[at].1 += 1 }, .None => votes.push((g, 1)) }
+        }
+        let best: Option<(u64, u64)> = .None
+        for v in votes { if best is .Some(b) && b.1 >= v.1 { continue }; best = .Some(v) }
+        if best is .Some(b) { m.raw[i] = .Some(b.0) }
+    }
 }
 
 priv fn Maker.add(mut m: Maker, g: graphify.Map, notes: u64, all: bool) {

@@ -1,0 +1,365 @@
+/// What stands beside the graph: the box for looking, the groups, where the lines come from, and the card about one dot.
+namespace bloodsidian
+
+/// The room for the groups, and for the card.
+const SIDE_WIDE: f32 = 236.0
+const CARD_WIDE: f32 = 292.0
+/// How many linked dots a card names.
+const CARD_ROWS: u64 = 7
+
+/// Where the keyboard goes for looking.
+pub fn graph_field() -> ui.Id { ui.key("root").child("graph").child("side").child("box").child("input").child("field") }
+
+fn State.graph_top(s: State) -> f32 { s.look.text.hit.line + 24.0 }
+
+/// The part of the window that nothing covers, where the graph is shown.
+fn State.graph_room(s: State) -> ui.Rect {
+    let top = s.graph_top()
+    if s.is_slim() { return ui.Rect { x: 0.0, y: top + 46.0, w: s.width, h: std.num.max(s.height - top - 46.0 - s.chips_high(), 60.0) } }
+    ui.Rect { x: SIDE_WIDE, y: top, w: std.num.max(s.width - SIDE_WIDE, 60.0), h: std.num.max(s.height - top, 60.0) }
+}
+
+fn State.graph_middle(s: State) -> draw.Pt {
+    let r = s.graph_room()
+    draw.Pt { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }
+}
+
+fn Graph.forget_choices(mut g: Graph) {
+    g.card = .None
+    g.only = .None
+    g.text = ""
+    g.hits = []
+}
+
+/// Makes the chart again, and shows all of it.
+fn Graph.show_anew(mut g: Graph) {
+    g.rev = .None
+    g.fit = true
+    g.over = .None
+}
+
+fn Graph.only_name(g: Graph) -> str { if g.only is .Some(i) && i < g.groups.len() { g.groups[i].name.clone() } else { "" } }
+
+/// Takes over what the chart knows about the dots that are on show.
+fn Graph.wear_chart(mut g: Graph) {
+    let only = g.only_name()
+    g.facts = g.next.facts.clone()
+    g.hows = g.next.hows.clone()
+    g.groups = g.next.groups.clone()
+    if !only.is_empty() { g.only = g.groups.find_index() { x => x.name == only } }
+}
+
+/// Finds the dots whose name has all the words. Names that begin with what was typed come first, then those with more links.
+fn Graph.look_for(mut g: Graph) {
+    g.hits = []
+    g.hit = 0
+    let text = std.text.lower(g.text).trim()
+    if text.is_empty() { return }
+    let words = text.split(" ")
+    let begins: Vec<u64> = []
+    for i in g.order {
+        let name = std.text.lower(g.facts[i].title)
+        if !words.all({ w => name.contains(w) }) { continue }
+        if name.starts_with(text) { begins.push(i) } else { g.hits.push(i) }
+    }
+    for i in g.hits { begins.push(i) }
+    g.hits = move begins
+}
+
+/// Brings a dot into the middle, unless it can be seen well.
+priv fn State.go_to_dot(mut s: State, i: u64) {
+    s.graph.card = .Some(i)
+    s.graph.over = .None
+    if !s.graph.has(i) { s.graph.only = .None }
+    if s.graph.scale < 0.6 { s.graph.scale = 0.6 }
+    let p = s.graph_point(i, 1.0)
+    let r = s.graph_room()
+    let card = if s.is_slim() { 0.0 } else { CARD_WIDE }
+    if p.x > r.x + 60.0 && p.x < r.x + r.w - 60.0 - card && p.y > r.y + 40.0 && p.y < r.y + r.h - 40.0 { return }
+    s.graph.mid = s.graph.at[i]
+    s.graph.moved = true
+}
+
+fn State.choose_in_graph(mut s: State, act: GraphAct) {
+    match act {
+        .All => {
+            if !s.graph.on { s.act_on_graph(.Open) }
+            s.graph.all = !s.graph.all
+            s.graph.show_anew()
+        }
+        .Only { group } => {
+            s.graph.only = if s.graph.only == .Some(group) { .None } else { .Some(group) }
+            s.graph.card = .None
+            s.graph.over = .None
+            s.fit_graph()
+        }
+        .Type { text } => {
+            s.graph.text = text.clone()
+            s.graph.look_for()
+            if !s.graph.hits.is_empty() { s.go_to_dot(s.graph.hits[0]) } else { s.graph.card = .None }
+        }
+        .Step { down } => {
+            let n = s.graph.hits.len()
+            if n == 0 { return }
+            s.graph.hit = (s.graph.hit + if down { 1 } else { n - 1 }) % n
+            s.go_to_dot(s.graph.hits[s.graph.hit])
+        }
+        .Go { at } => { if at < s.graph.at.len() { s.go_to_dot(at) } }
+        .Back => {
+            if !s.graph.text.is_empty() || s.graph.card is .Some(_) {
+                s.graph.text = ""
+                s.graph.hits = []
+                s.graph.card = .None
+            } else if s.graph.only is .Some(_) {
+                s.graph.only = .None
+                s.fit_graph()
+            } else { s.act_on_graph(.Close) }
+        }
+        .Get => {
+            let what = s.map_advice()
+            if what.is_empty() { return }
+            s.errands.clip = .Some(what.clone())
+            s.notice = "Copied: $what. Run it in Terminal, and open the graph again."
+        }
+        _ => ()
+    }
+}
+
+/// The colour of a group, or of what belongs to none. Small groups have pale colours, which come again and again.
+fn State.group_ink(s: State, group: Option<u64>) -> u32 {
+    let all = s.look.groups()
+    let g = group ?? return s.look.color.muted
+    if g < all.len() { all[g] } else { theme.between(all[g % all.len()], s.look.color.muted, 0.55) }
+}
+
+/// A box that lies on the graph and keeps the pointer.
+priv fn panel_style(look: theme.Theme) -> ui.Style {
+    ui.Style { pad: ui.Insets.all(look.space.quick_pad), radius: look.space.quick_corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.rule)) }
+}
+
+priv fn draw_seek(s: State, g: Graph, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.hit
+    let ink = v.style(ui.Style { bg: .Some(rgb(if s.is_slim() { c.panel } else { c.ground })), radius: look.space.row_corner, color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 8.0, right: 8.0 } })
+    let h = size.size * 1.5 + 8.0
+    v.stack("input", ui.Box { h: .Fixed(h + 6.0) }) { mut v =>
+        v.field("field", "Find in the graph", g.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .Graph { act: .Type { text } } }
+        v.on_key(.Up, ui.Mods {}, .Graph { act: .Step { down: false } })
+        v.on_key(.Down, ui.Mods {}, .Graph { act: .Step { down: true } })
+        v.on_key(.Enter, ui.Mods {}, .Graph { act: .Enter })
+        v.on_key(.Escape, ui.Mods {}, .Graph { act: .Back })
+    }
+}
+
+/// The groups with a colour of their own that have a dot on show.
+priv fn State.told_groups(s: State, most: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..std.num.min(s.graph.groups.len(), s.look.groups().len()) { if s.graph.groups[i].count > 0 && out.len() < most { out.push(i) } }
+    out
+}
+
+pub fn draw_graph_side(s: State, g: Graph, mut v: ui.View<Msg>) {
+    if s.is_slim() {
+        draw_chips(s, g, mut v)
+        return
+    }
+    let look = s.look
+    let c = look.color
+    let small = look.text.small
+    let row = theme.TextSize { size: look.text.section.size, line: look.text.section.line }
+    let inner = SIDE_WIDE - 12.0 - 2.0 * look.space.quick_pad
+    let room = s.height - s.graph_top() - 240.0
+    let told = s.told_groups(std.num.max((room / row.line).to_u64(), 2))
+    v.stack("side", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: s.graph_top() } }) { mut v =>
+        let style = v.style(panel_style(look))
+        v.col("box", ui.Box { w: .Fixed(SIDE_WIDE - 12.0), style }) { mut v =>
+            draw_seek(s, g, mut v)
+            if !told.is_empty() {
+                v.stack("title", ui.Box { h: .Fixed(small.line) }) { mut v =>
+                    let _ = v.paint_text(if s.graph.maps.map is .Some(_) { "Communities" } else { "Folders" }, mark_at(8.0, inner - 16.0, small, rgb(c.muted), .Body))
+                }
+            }
+            for i in told { draw_community(s, g, i, inner, row, mut v) }
+            let more: u64 = 0
+            for i in 0..g.groups.len() { if g.groups[i].count > 0 && !told.contains(i) { more += 1 } }
+            if more > 0 {
+                v.stack("more", ui.Box { h: .Fixed(row.line) }) { mut v =>
+                    paint_dot(s, .None, false, 8.0, row.line, mut v)
+                    let _ = v.paint_text(if more == 1 { "1 smaller group" } else { "$more smaller groups" }, mark_at(28.0, inner - 36.0, row, rgb(c.muted), .Body))
+                }
+            }
+            if s.graph.maps.map is .Some(_) { draw_all_switch(s, g, inner, row, mut v) }
+            draw_source(s, inner, mut v)
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } | .Move => .Take, _ => .Pass } }
+    }
+}
+
+priv fn paint_dot(s: State, group: Option<u64>, faint: bool, x: f32, line: f32, mut v: ui.View<Msg>) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: line / 2.0 - 5.0, w: 10.0, h: 10.0 }, fill: ui.Color.from_rgb(s.group_ink(group), if faint { 0.35 } else { 1.0 }), radius: 5.0 })
+}
+
+priv fn draw_community(s: State, g: Graph, i: u64, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let on = g.only == .Some(i)
+    let faint = g.only is .Some(_) && !on
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+    v.stack("g$i", ui.Box { h: .Fixed(row.line), style }) { mut v =>
+        paint_dot(s, .Some(i), faint, 8.0, row.line, mut v)
+        let _ = v.paint_text(s.kind.kit.cut(g.groups[i].name, row.size, .Body, w - 74.0), mark_at(28.0, w - 72.0, row, rgb(if faint { c.muted } else { c.text }), .Body))
+        let _ = v.paint_text("${g.groups[i].count}", mark_to(w - 48.0, 40.0, row, rgb(c.muted), .Body, .Right))
+        v.on_click(.Graph { act: .Only { group: i } })
+    }
+}
+
+/// Whether there are too many headings to show.
+priv fn State.too_many_parts(s: State) -> bool { s.graph.maps.map is .Some(m) && m.dots.len() > MOST_PARTS }
+
+priv fn draw_all_switch(s: State, g: Graph, w: f32, row: theme.TextSize, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let ideas = s.graph.maps.map is .Some(m) && m.dots.any({ d => d.kind is .Idea })
+    v.stack("rule", ui.Box { h: .Fixed(13.0) }) { mut v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 6.0, w, h: look.space.rule }, fill: rgb(c.rule) }) }
+    let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+    v.stack("all", ui.Box { h: .Fixed(row.line), style }) { mut v =>
+        let y = row.line / 2.0 - 6.5
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 7.0, y, w: 13.0, h: 13.0 }, fill: if g.all { rgb(c.blue) } else { ui.Color.clear() }, radius: 3.5, border_w: 1.5, border_color: rgb(if g.all { c.blue } else { c.strong_rule }) })
+        let _ = v.paint_text(if s.too_many_parts() { if ideas { "Ideas" } else { "Headings (too many)" } } else if ideas { "Headings and ideas" } else { "Headings" }, mark_at(28.0, w - 60.0, row, rgb(c.text), .Body))
+        let _ = v.paint_text("H", mark_to(w - 48.0, 40.0, row, rgb(c.muted), .Body, .Right))
+        v.on_click(.Graph { act: .All })
+    }
+}
+
+/// Where the lines come from, and how to get Graphify.
+priv fn draw_source(s: State, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let small = look.text.small
+    v.stack("source", ui.Box { h: .Fixed(small.line + 6.0) }) { mut v =>
+        let _ = v.paint_text(s.kind.kit.cut(s.map_source(), small.size, .Body, w - 16.0), mark_at(8.0, w - 12.0, theme.TextSize { size: small.size, line: small.line + 8.0 }, rgb(c.muted), .Body))
+    }
+    let what = s.map_advice()
+    if what.is_empty() { return }
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(c.chosen)), border_w: look.space.rule, border: .Some(rgb(c.rule)), hover_bg: .Some(rgb(c.selection)) })
+    let line = small.line * 2.0 + 10.0
+    v.stack("get", ui.Box { h: .Fixed(line), style }) { mut v =>
+        let one = theme.TextSize { size: small.size, line: small.line + 6.0 }
+        let _ = v.paint_text(if s.graph.maps.says is .Missing { "Get Graphify (click to copy)" } else { "Update it (click to copy)" }, mark_at(8.0, w - 12.0, one, rgb(c.text), .Body))
+        let code = mark_at(8.0, w - 12.0, one, rgb(c.link), .Code)
+        code.at.y += small.line
+        code.font = font(.Code, small.size - 1.0)
+        let _ = v.paint_text(what, code)
+        v.on_click(.Graph { act: .Get })
+    }
+}
+
+/// How high the groups are in a small window, where they lie at the bottom.
+fn State.chips_high(s: State) -> f32 { 2.0 * s.look.space.slim_row + s.look.text.small.line + 24.0 }
+
+/// In a small window: the box for looking under the head, and four groups at the bottom.
+priv fn draw_chips(s: State, g: Graph, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let row = theme.TextSize { size: look.text.section.size, line: look.space.slim_row - 6.0 }
+    v.stack("side", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: s.graph_top() - 4.0 } }) { mut v =>
+        v.col("box", ui.Box { w: .Fixed(s.width - 24.0) }) { mut v => draw_seek(s, g, mut v) }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    let told = s.told_groups(4)
+    let wide = (s.width - 24.0 - 8.0) / 2.0
+    v.col("chips", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, right: 12.0, top: s.height - s.chips_high() + 8.0 } }) { mut v =>
+        for half in 0u64..2 {
+            v.row("h$half", ui.Box { h: .Fixed(look.space.slim_row), gap: 8.0 }) { mut v =>
+                for n in half * 2..std.num.min(half * 2 + 2, told.len()) { v.stack("c$n", ui.Box { w: .Fixed(wide), h: .Fixed(row.line) }) { mut v => draw_community(s, g, told[n], wide, row, mut v) } }
+            }
+        }
+        v.stack("source", ui.Box { h: .Fixed(look.text.small.line) }) { mut v =>
+            let _ = v.paint_text(s.map_source(), mark_at(8.0, s.width - 40.0, look.text.small, rgb(c.muted), .Body))
+        }
+    }
+}
+
+/// What a dot is, in a few words.
+priv fn Fact.about(f: Fact) -> str {
+    let note = file_title(f.path)
+    match f.kind {
+        .Page => if f.path.is_empty() { "A file that is no note" } else { std.path.parent(f.path) ?? "" }
+        .Part => if note.is_empty() { "Heading" } else { "Heading in $note" }
+        .Idea => if note.is_empty() { "Idea" } else { "Idea from $note" }
+    }
+}
+
+/// The card about the dot under the pointer, or the one that was found.
+pub fn draw_graph_card(s: State, g: Graph, mut v: ui.View<Msg>) {
+    let i = g.over ?? g.card ?? return
+    if i >= g.facts.len() || !g.has(i) { return }
+    let look = s.look
+    let c = look.color
+    let small = look.text.small
+    let row = look.text.section
+    let slim = s.is_slim()
+    let most: u64 = if slim { 3 } else { CARD_ROWS }
+    // Sure lines first, and of those the dots with the most links.
+    let ties: Vec<(u64, u64)> = []
+    for t in 0..g.web.ties.len() {
+        let tie = g.web.ties[t]
+        if tie.a == i { ties.push((tie.b, t)) } else if tie.b == i { ties.push((tie.a, t)) }
+    }
+    ties.sort_by() { a, b =>
+        let (x, y) = (g.hows[a.1].sure, g.hows[b.1].sure)
+        if x != y { if x { std.Ordering.Less } else { std.Ordering.Greater } } else { std.Ord.cmp(g.web.near[b.0].len(), g.web.near[a.0].len()) }
+    }
+    let rows = std.num.min(ties.len(), most)
+    let name = theme.TextSize { size: look.text.hit.size, line: look.text.hit.line - 8.0 }
+    let about = g.facts[i].about()
+    let group = if g.facts[i].group is .Some(n) { g.groups[n].name.clone() } else { "" }
+    let pad = look.space.quick_pad
+    let high = 2.0 * pad + name.line + small.line * (if about.is_empty() { 1.0 } else { 2.0 }) + 13.0 + rows.to_f32() * row.line + (if ties.len() > rows { small.line } else { 0.0 })
+    let wide = if slim { s.width - 24.0 } else { CARD_WIDE }
+    let top = s.height - high - if slim { s.chips_high() } else { 12.0 }
+    let inner = wide - 2.0 * pad
+    v.stack("card", ui.Box { h: .Fill, pad: ui.Insets { left: s.width - wide - 12.0, top: std.num.max(top, s.graph_top()) } }) { mut v =>
+        let style = v.style(panel_style(look))
+        v.col("box", ui.Box { w: .Fixed(wide), h: .Fixed(high), style }) { mut v =>
+            v.stack("name", ui.Box { h: .Fixed(name.line) }) { mut v =>
+                let ink = rgb(if g.facts[i].kind is .Page && g.facts[i].path.is_empty() { c.text } else { c.link })
+                let _ = v.paint_text(s.kind.kit.cut(g.facts[i].title, name.size, .Bold, inner - 20.0), mark_at(8.0, inner - 12.0, name, ink, .Bold))
+                v.on_click(.Graph { act: .Enter })
+            }
+            if !about.is_empty() {
+                v.stack("about", ui.Box { h: .Fixed(small.line) }) { mut v =>
+                    let _ = v.paint_text(s.kind.kit.cut(about, small.size, .Body, inner - 20.0), mark_at(8.0, inner - 12.0, small, rgb(c.muted), .Body))
+                }
+            }
+            v.stack("group", ui.Box { h: .Fixed(small.line) }) { mut v =>
+                let linked = "${ties.len()} linked"
+                if group.is_empty() { let _ = v.paint_text(linked, mark_at(8.0, inner - 12.0, small, rgb(c.muted), .Body)) } else {
+                    paint_dot(s, g.facts[i].group, false, 8.0, small.line, mut v)
+                    let _ = v.paint_text(s.kind.kit.cut("$group, $linked", small.size, .Body, inner - 40.0), mark_at(26.0, inner - 32.0, small, rgb(c.muted), .Body))
+                }
+            }
+            v.stack("rule", ui.Box { h: .Fixed(13.0) }) { mut v => if rows > 0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 6.0, w: inner, h: look.space.rule }, fill: rgb(c.rule) }) } }
+            for n in 0..rows {
+                let (to, t) = ties[n]
+                let how = g.hows[t].clone()
+                let word = if how.sure { how.word.clone() } else { "${how.word}?" }
+                let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+                v.stack("n$n", ui.Box { h: .Fixed(row.line), style }) { mut v =>
+                    paint_dot(s, g.facts[to].group, false, 8.0, row.line, mut v)
+                    let side = std.num.min(s.kind.kit.width(word, small.size, .Body) + 2.0, inner * 0.45)
+                    let _ = v.paint_text(s.kind.kit.cut(g.facts[to].title, row.size, .Body, inner - side - 48.0), mark_at(26.0, inner - side - 44.0, row, rgb(c.text), .Body))
+                    let _ = v.paint_text(s.kind.kit.cut(word, small.size, .Body, side), mark_to(inner - side - 10.0, side + 2.0, theme.TextSize { size: small.size, line: row.line }, rgb(c.muted), .Body, .Right))
+                    v.on_click(.Graph { act: .Go { at: to } })
+                }
+            }
+            if ties.len() > rows {
+                v.stack("rest", ui.Box { h: .Fixed(small.line) }) { mut v =>
+                    let _ = v.paint_text("and ${ties.len() - rows} more", mark_at(26.0, inner - 40.0, small, rgb(c.muted), .Body))
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } | .Move => .Take, _ => .Pass } }
+    }
+}

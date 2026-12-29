@@ -25,8 +25,8 @@ test "the map adds to the app's links, and never takes one away" {
     assert c.web.ties[0] == index.Tie { a: 0, b: 1, count: 2 } && c.hows[0].sure
     // The idea was found in One, and is tied to a heading of Three.
     assert c.web.ties[1] == index.Tie { a: 0, b: 2, count: 1 } && !c.hows[1].sure && c.hows[1].word == "about"
-    assert c.groups == [Group { name: "One", count: 2 }]
-    assert c.facts[0].group == .Some(0) && c.facts[1].group is .None && c.facts[2].group == .Some(0)
+    assert c.groups == [Group { name: "One", count: 3 }]
+    assert c.facts[0].group == .Some(0) && c.facts[1].group == .Some(0) && c.facts[2].group == .Some(0)
 }
 
 test "headings, ideas and other files show when they are asked for" {
@@ -40,4 +40,96 @@ test "headings, ideas and other files show when they are asked for" {
 test "without a map, folders are the groups" {
     let c = chart_of(two_links(), .None, true)
     assert c.groups == [Group { name: "a", count: 2 }] && c.web == two_links()
+}
+
+/// Graphify's answer for the notes of `moving_desk` and two more.
+priv fn answer() -> graphify.News {
+    .Done { map: graphify.Map {
+        version: "0.9.137"
+        dots: [graphify.Dot { title: "one.md", kind: .Page, path: "one.md", group: .Some(0) }, graphify.Dot { title: "two.md", kind: .Page, path: "two.md", group: .Some(0) }, graphify.Dot { title: "Deep part", kind: .Part, path: "two.md", line: 3, group: .Some(0) }]
+        ties: [graphify.Tie { a: 0, b: 1, sure: false, how: "about" }, graphify.Tie { a: 1, b: 2, how: "contains" }]
+        names: [(0, "one.md")]
+    } }
+}
+
+/// The notes, with the graph open and a Graphify to ask.
+priv fn asked_desk() -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = moving_desk()
+    put("/m/one.md", "alone")
+    put("/m/two.md", "words\n\n# Deep part")
+    s.refresh(vault.list_all("/m"))
+    s.graph.maps.place = .Some(graphify.Place { home: "/h", out: "/o" })
+    s.now = 5_000_000_000
+    let _ = update(mut s, .Graph { act: .Open }, ui.Cmds.new<Msg>())
+    settle_asked(mut s)
+    s
+}
+
+priv fn settle_asked(mut s: State) needs { vault.Files } {
+    while s.run_graph() {}
+    for job in std.mem.take(mut s.graph.jobs) { s.hear_graph(place_job(job)) }
+}
+
+priv fn press_in_graph(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn) needs { vault.Files } {
+    let shell = ui.FakeShell {}
+    w.input_with(mut s, .Key { key }, draw, update)
+    settle_asked(mut s)
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "Graphify is asked when the graph opens, and again a while after a note changed" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = asked_desk()
+        assert s.graph.maps.jobs.len() == 1 && s.graph.maps.jobs[0].root == "/m" && s.graph.maps.says is .Asking
+        s.graph.maps.jobs.clear()
+        let ties = s.graph.web.ties.len()
+        s.hear_map(answer())
+        settle_asked(mut s)
+        assert s.graph.web.ties.len() == ties + 1 && s.map_source() == "Graphify 0.9.137" && s.map_advice().is_empty()
+        put("/m/one.md", "changed")
+        s.heard(["one.md"])
+        settle_asked(mut s)
+        assert s.graph.maps.jobs.is_empty()
+        s.now += 3_000_000_000
+        settle_asked(mut s)
+        assert s.graph.maps.jobs.len() == 1
+        // Without Graphify the app's own links stay, and the way to get it is told.
+        s.hear_map(.Missing)
+        settle_asked(mut s)
+        assert s.graph.web.ties.len() == ties && s.map_advice() == graphify.GET
+    }
+}
+
+test "in the graph, keys look for dots, show headings and go back one step at a time" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = asked_desk()
+        s.hear_map(answer())
+        settle_asked(mut s)
+        let w = ui.Scene.new<Msg>(1400.0, 1000.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let n = s.graph.at.len()
+        press_in_graph(mut w, mut s, .Char { ch: 'h' })
+        assert s.graph.all && s.graph.at.len() == n + 1
+        // In the box, letters are letters.
+        press_in_graph(mut w, mut s, .Char { ch: '/' })
+        s.graph.text = ""
+        w.input_with(mut s, .Commit { text: "deep h" }, draw, update)
+        settle_asked(mut s)
+        assert s.graph.all && s.graph.hits.is_empty() && s.graph.text == "deep h"
+        let _ = update(mut s, .Graph { act: .Type { text: "deep" } }, ui.Cmds.new<Msg>())
+        assert s.graph.hits.len() == 1 && s.graph.card == .Some(s.graph.hits[0])
+        let _ = update(mut s, .Graph { act: .Only { group: 0 } }, ui.Cmds.new<Msg>())
+        for left in ["text", "only", "open"] {
+            let _ = update(mut s, .Graph { act: .Back }, ui.Cmds.new<Msg>())
+            assert s.graph.on == (left != "open") && s.graph.text.is_empty()
+        }
+        // A heading opens its note there.
+        let _ = update(mut s, .Graph { act: .Open }, ui.Cmds.new<Msg>())
+        settle_asked(mut s)
+        let _ = update(mut s, .Graph { act: .Type { text: "deep" } }, ui.Cmds.new<Msg>())
+        let _ = update(mut s, .Graph { act: .Enter }, ui.Cmds.new<Msg>())
+        assert !s.graph.on && s.path() == "two.md"
+    }
 }

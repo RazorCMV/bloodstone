@@ -715,7 +715,9 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Graph { act } => {
             let was = s.graph.on
+            let seeks = act is .Seek
             s.act_on_graph(act)
+            if seeks { cmds.focus(graph_field()) }
             if s.graph.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.graph.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
@@ -947,7 +949,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.graph.on {
         v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Close })
-        v.key(.Escape, plain, .Graph { act: .Close })
+        v.key(.Escape, plain, .Graph { act: .Back })
+        v.key(.Char { ch: 'f' }, ctrl, .Graph { act: .Seek })
+        v.key(.Char { ch: '/' }, plain, .Graph { act: .Seek })
+        v.key(.Char { ch: 'h' }, plain, .Graph { act: .All })
         v.key(.Enter, plain, .Graph { act: .Enter })
         v.key(.Tab, plain, .Graph { act: .Near })
         v.key(.Char { ch: '0' }, plain, .Graph { act: .Fit })

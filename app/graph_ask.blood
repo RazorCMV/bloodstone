@@ -1,0 +1,127 @@
+/// Asks Graphify for a map while the graph is open. It works on a thread of its own.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum MapSays {
+    /// Nobody can be asked, as in a web page.
+    Alone
+    Asking
+    Here
+    /// Graphify is not installed.
+    Missing
+    Trouble { why: str }
+}
+
+pub struct Mapping {
+    /// Where Graphify is and may write. Without it only the app's own links are shown.
+    place: Option<graphify.Place> = .None
+    map: Option<graphify.Map> = .None
+    says: MapSays = .Alone
+    busy: bool = false
+    /// When to ask again, because notes changed.
+    due: Option<u64> = .None
+    /// The books that the last question was about.
+    rev: u64 = 0
+    jobs: Vec<graphify.Job> = []
+}
+
+/// Wait this long after the last change of a note, so that typing does not start it again and again.
+const ASK_AFTER_NS: u64 = 2_500_000_000
+
+/// Wishes for a map at this time.
+fn State.ask_for_map(mut s: State, when: u64) {
+    if s.graph.maps.place is .None { return }
+    s.graph.maps.due = .Some(when)
+    if s.graph.maps.map is .None { s.graph.maps.says = .Asking }
+}
+
+/// Asks when it is time. While an answer is on its way nothing else is asked.
+fn State.tend_map(mut s: State) {
+    let m = s.graph.maps.rev
+    if m != s.books.rev {
+        s.graph.maps.rev = s.books.rev
+        // The first books are those that the graph was opened with.
+        if m != 0 { s.ask_for_map(s.now + ASK_AFTER_NS) }
+    }
+    let due = s.graph.maps.due ?? return
+    if s.graph.maps.busy || s.now < due { return }
+    let place = s.graph.maps.place ?? return
+    s.graph.maps.due = .None
+    s.graph.maps.busy = true
+    s.graph.maps.jobs.push(graphify.Job { root: s.lib.root.clone(), place: place.clone() })
+}
+
+/// The answer. A map that is there stays when a newer one could not be made.
+fn State.hear_map(mut s: State, move n: graphify.News) {
+    s.graph.maps.busy = false
+    s.graph.rev = .None
+    match move n {
+        .Done { map } => {
+            s.graph.maps.says = .Here
+            s.graph.maps.map = .Some(map)
+        }
+        .Missing => {
+            s.graph.maps.says = .Missing
+            s.graph.maps.map = .None
+        }
+        .Trouble { why } => { s.graph.maps.says = .Trouble { why } }
+    }
+}
+
+/// Forgets the map once nobody has looked at the graph for a while.
+fn State.forget_map(mut s: State) {
+    s.graph.maps.map = .None
+    s.graph.maps.rev = 0
+    s.graph.next = Chart {}
+    s.graph.id = 0
+}
+
+/// What the line under the groups says about where the lines come from.
+fn State.map_source(s: State) -> str {
+    match s.graph.maps.says {
+        .Alone | .Missing => "Bloodstone's own links"
+        .Asking => "Graphify is reading the vault…"
+        .Trouble { why } => why.clone()
+        .Here => {
+            let m = s.graph.maps.map ?? return "Graphify"
+            let name = if m.version.is_empty() { "Graphify" } else { "Graphify ${m.version}" }
+            if m.own { "$name, from the vault" } else { name }
+        }
+    }
+}
+
+/// The command that would make the graph better, or nothing. Early versions of Graphify miss many links.
+fn State.map_advice(s: State) -> str {
+    match s.graph.maps.says {
+        .Missing => graphify.GET.clone()
+        .Here => if s.graph.maps.map is .Some(m) && m.old && !m.own { graphify.RENEW.clone() } else { "" }
+        _ => ""
+    }
+}
+
+/// Does at once what the threads beside the window do. For pictures.
+fn State.settle_graph_now(mut s: State) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, vault.Files } {
+    for _ in 0..3 {
+        while s.run_graph() {}
+        for job in std.mem.take(mut s.graph.maps.jobs) {
+            let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+            s.hear_map(graphify.make_map(job, ends))
+            ends.release()
+        }
+        for job in std.mem.take(mut s.graph.jobs) { s.hear_graph(place_job(job)) }
+    }
+}
+
+/// Brings up the graph for a picture: `graph` and `near` with the app's own links, the others with Graphify. `community` shows one
+/// group, `dot` what was looked for, `headings` everything, and `no-graphify` how to get it.
+fn show_graph(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
+    if name != "graph" && name != "near" && name != "no-graphify" { s.graph.maps.place = graphify_place(s.lib.root) }
+    s.act_on_graph(.Open)
+    if name == "near" { s.act_on_graph(.Near) }
+    if name == "headings" { s.act_on_graph(.All) }
+    if name == "no-graphify" { s.graph.maps.says = .Missing }
+    s.settle_graph_now()
+    if name == "community" { s.act_on_graph(.Only { group: 0 }) }
+    if name == "dot" { s.act_on_graph(.Type { text: "queue" }) }
+    s.now += 1_000_000_000
+}
