@@ -21,21 +21,29 @@ priv fn random_text(mut d: Dice, max: u64) -> str {
     s
 }
 
+const NOTED: [str; 14] = ["[^1]", "[^1]: d\n", "^[in]", "[^2]: ", "word", " ", "\n", "\n\n", "    ", "é", "`", "# ", "- item\n", "]"]
+
+priv fn random_noted(mut d: Dice, max: u64) -> str {
+    let s: str = ""
+    for _ in 0..d.below(max + 1) { s.push(NOTED[d.below(14)]) }
+    s
+}
+
 priv fn boundary(s: str, at: u64) -> u64 {
     let i = std.num.min(at, s.len())
     while !s.is_char_boundary(i) { i -= 1 }
     i
 }
 
-priv fn check_edits(mut d: Dice, start: str, edits: u64) {
+priv fn check_edits(mut d: Dice, start: str, edits: u64, noted: bool) {
     let src = start.clone()
     let n = read(src)
     for _ in 0..edits {
         let from = boundary(src, d.below(src.len() + 1))
         let to = std.num.max(boundary(src, from + d.below(9)), from)
-        let words = random_text(mut d, 3)
+        let words = if noted { random_noted(mut d, 3) } else { random_text(mut d, 3) }
         let next = "${src[0..from]}$words${src[to..src.len()]}"
-        n.reread(next, Change { at: from, deleted: to - from, inserted: words.len() }, src.contains("]:"))
+        n.reread(next, Change { at: from, deleted: to - from, inserted: words.len() }, may_define(src))
         assert n == read(next)
         src = next
     }
@@ -45,7 +53,16 @@ test "after any change, reading only the surroundings gives the same as reading 
     let d = Dice { state: seed }
     for round in 0..400 {
         let start = random_text(mut d, 2 + round / 20)
-        check_edits(mut d, start, 4)
+        check_edits(mut d, start, 4, false)
+    }
+}
+
+test "footnotes are numbered the same after any change, and their letters keep their places" (seed: u64) {
+    let d = Dice { state: seed + 77 }
+    for round in 0..300 {
+        let start = random_noted(mut d, 4 + round / 20)
+        check_edits(mut d, start, 4, true)
+        check_trace(start)
     }
 }
 

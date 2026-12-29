@@ -1,0 +1,39 @@
+/// Footnotes: numbers, places, and the way there and back.
+namespace note
+
+priv fn call(label: str) -> Link { .Note { target: "#^fn:$label" } }
+
+test "footnotes get numbers in the order they are called" {
+    let n = read("One[^b] two[^a][^b] and `[^a]`, [^no].\n\n[^a]: word\n[^b]: Two *words*\n[^c]: Never called\n")
+    assert n.blocks.len() == 4
+    assert n.blocks[0].text.plain == "One1 two2\u{2009}1 and [^a], [^no]."
+    assert n.blocks[0].text.marks[0].link == call("b") && n.blocks[0].text.marks[0].style.sup
+    assert n.blocks[1].text.plain == "word ↩" && n.blocks[1].marker == (Marker.Number { n: 2 }) && n.blocks[1].is_foot()
+    assert n.blocks[2].text.plain == "Two words ↩" && n.blocks[2].marker == (Marker.Number { n: 1 })
+    assert n.blocks[3].text.plain == "Never called" && n.blocks[3].marker == (Marker.Number { n: 3 })
+    assert n.find_part("^fn:b") == .Some((2, 3)) && n.find_part("^ref:a") == .Some((0, 1)) && n.find_part("^ref:c") is .None
+}
+
+test "a footnote written in place goes to the end" {
+    let n = read("A^[see [[b]] and **more**] and[^x].\n\n[^x]: Text")
+    assert n.blocks[0].text.plain == "A1 and2."
+    assert n.feet.len() == 1 && n.feet[0].text.plain == "see b and more" && n.feet[0].text.marks.len() == 2
+    assert n.feet[0].block(0).text.plain == "see b and more ↩"
+}
+
+test "a definition with more paragraphs, and one in code" {
+    let n = read("A[^x].\n\n[^x]: First\n\n    Second [web](https://a.org)\n\nAfter.\n\n```\n[^x]: code\n```\n\n    [^x]: indented")
+    let all = [b.text.plain.clone() for b in n.blocks]
+    assert all == ["A1.", "First ↩", "Second web", "After.", "[^x]: code", "[^x]: indented"]
+    assert n.blocks[2].depth == 1 && n.blocks[2].marker is .None && n.blocks[3].depth == 0
+}
+
+test "the places of letters around a footnote stay right" {
+    let src = "Long[^name]5 x^[in *it*] end\n\n[^name]: Tail words"
+    let n = read(src)
+    let places = n.blocks[0].trace(src, 0)
+    assert n.blocks[0].text.plain == "Long15 x2 end"
+    assert places[4] == 4 && places[5] == 11 && places[8] == 14 && places[9] == 24
+    assert n.blocks[1].trace(src, 0)[0] == (src.find("Tail") ?? 0)
+    assert n.pieces.len() == 2
+}

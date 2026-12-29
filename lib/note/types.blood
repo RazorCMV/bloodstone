@@ -3,7 +3,11 @@ namespace note
 
 /// How a stretch of text looks. `math` is a formula: the text is its TeX source.
 @derive(Copy, Eq, Show)
-pub struct Style { bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false, mark: bool = false, math: bool = false }
+pub struct Style {
+    bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false, mark: bool = false, math: bool = false
+    /// The small number that calls a footnote, and the arrow that leads back from it.
+    sup: bool = false, back: bool = false
+}
 
 /// What a stretch of code is, for its colour.
 @derive(Copy, Eq, Show)
@@ -79,6 +83,8 @@ pub enum GroupKind {
     Callout { style: str, folds: bool, open: bool }
     /// Blocks that come from another note. Their byte ranges belong to that note.
     Embed
+    /// The footnotes that are written in place, at the end of the page. They belong to no place of their own.
+    Feet
 }
 
 /// Something that holds blocks. `depth` counts the lists around it.
@@ -93,4 +99,4 @@ pub struct Piece { start: u64, end: u64, block: u64, group: u64 }
 
 /// `front` is the end of the frontmatter in bytes, or 0 without one.
 @derive(Eq, Show)
-pub struct Note { blocks: Vec<Block> = [], groups: Vec<Group> = [], pieces: Vec<Piece> = [], front: u64 = 0 }
+pub struct Note { blocks: Vec<Block> = [], groups: Vec<Group> = [], pieces: Vec<Piece> = [], front: u64 = 0, feet: Vec<Foot> = [] }

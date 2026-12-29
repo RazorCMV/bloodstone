@@ -2,7 +2,7 @@
 namespace note
 
 /// Collects text piece by piece, with the styles that are open at the moment.
-priv struct Builder {
+struct Builder {
     out: std.bytes.Bytes = std.bytes.Bytes.new()
     marks: Vec<Inline> = []
     bold: u64 = 0
@@ -18,7 +18,7 @@ priv fn Builder.add(mut b: Builder, text: [u8], code: bool) {
     b.add_as(text, style, b.link.clone())
 }
 
-priv fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
+fn Builder.add_as(mut b: Builder, text: [u8], given: Style, move link: Link) {
     if text.len == 0 { return }
     let style = given
     if b.mark { style.mark = true }
@@ -166,7 +166,7 @@ priv fn in_code(t: Text, at: u64) -> bool {
 }
 
 /// Copies `t.plain[from..to]` with its marks.
-priv fn copy_part(mut b: Builder, t: Text, from: u64, to: u64) {
+fn copy_part(mut b: Builder, t: Text, from: u64, to: u64) {
     let at = from
     for m in t.marks {
         if m.end <= at || m.start >= to { continue }
