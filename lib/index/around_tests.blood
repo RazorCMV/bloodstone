@@ -1,0 +1,58 @@
+namespace index
+
+priv fn crossing() -> (Books, Index) {
+    let l = Books {}
+    let all: Vec<(str, str, Vec<str>)> = [
+        ("Garden plan.md", "---\naliases: [beds]\n---\n# Garden plan\nSee [[Kiln notes]], [[Kiln notes#Firing|the kiln]] and [[Nowhere]].\n![[pic.png]]", ["garden", "work/plan"])
+        ("Kiln notes.md", "Back to the [[garden plan]].\nAnd again: [x](Garden%20plan.md), [[Garden plan]].\n", ["work/plan", "work"])
+        ("Log.md", "The garden plan is late. The Beds are dry, the bedsheet is not.\n`garden plan` and [[Other|garden plan]] https://x.org/beds #beds\n", ["work/log"])
+        ("Sub/Garden plan.md", "Another one", [])
+    ]
+    for (path, text, tags) in all { l.put(path, text, tags) }
+    (move l, Index.new(["Garden plan.md", "Kiln notes.md", "Log.md", "Sub/Garden plan.md", "pic.png"]))
+}
+
+test "links to a note are found with the lines around them" {
+    let (l, x) = crossing()
+    let back = l.links_to(x, "Garden plan.md")
+    assert back.len() == 1 && back[0].path == "Kiln notes.md" && back[0].total == 3
+    // Two links in one line share it.
+    assert back[0].lines.len() == 2 && back[0].lines[1].marks.len() == 2 && back[0].lines[1].line == 2
+    assert back[0].lines[0].text == "Back to the [[garden plan]]." && back[0].lines[0].at == 14
+    assert l.links_to(x, "Sub/Garden plan.md").is_empty()
+}
+
+test "a name in plain text is found, but not in links, code, addresses, tags or longer words" {
+    let (l, _) = crossing()
+    let said = l.mentions("Garden plan.md", ["beds"])
+    assert said.len() == 1 && said[0].path == "Log.md" && said[0].total == 2
+    assert said[0].lines.len() == 1 && said[0].lines[0].marks == [(4, 15), (29, 33)]
+    assert l.mentions("Garden plan.md", []).len() == 1 && l.mentions("Garden plan.md", [])[0].total == 1
+}
+
+test "other scripts have no spaces between words" {
+    let l = Books {}
+    l.put("a.md", "这是花园计划的笔记。 cafés café", [])
+    assert l.mentions("花园计划.md", []).len() == 1
+    assert l.mentions("Café.md", [])[0].total == 1
+}
+
+test "the ways out of a note are told once, also those that lead nowhere" {
+    let (l, x) = crossing()
+    let out = l.ways_from(x, 4, "Garden plan.md")
+    assert out == [Way { name: "Kiln notes", path: .Some("Kiln notes.md"), count: 2 }, Way { name: "Nowhere", path: .None, count: 1 }]
+}
+
+priv fn parts(text: str) -> Vec<str> { [text[p.0..p.1].clone() for p in closed_parts(text)] }
+
+test "closed parts end where they should" {
+    assert parts("a [b] [c](d) [[e]] <br> `f` g") == ["[c](d)", "[[e]]", "<br>", "`f`"]
+    assert parts("---\nx: 1\n---\ny\n```\nz\n```\nw") == ["---\nx: 1\n---", "```\nz\n```\n"]
+    assert parts("[open and `lone") == ["`"] && parts("# Head\n#tag 3 < 4") == ["#tag"]
+}
+
+test "tags are a tree, and a parent counts the notes of those below it once" {
+    let (l, _) = crossing()
+    let t = [(r.name.clone(), r.depth, r.count, r.parent) for r in l.tag_tree()]
+    assert t == [("work", 0, 3, true), ("work/plan", 1, 2, false), ("work/log", 1, 1, false), ("garden", 0, 1, false)]
+}

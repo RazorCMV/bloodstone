@@ -2,14 +2,14 @@
 namespace index
 
 /// The end of the line that byte `at` is in.
-priv fn line_end(text: str, at: u64) -> u64 {
+fn line_end(text: str, at: u64) -> u64 {
     let i = at
     while i < text.len() && text.byte(i) != '\n' { i += 1 }
     i
 }
 
 /// How many of the byte `what` stand at `at`.
-priv fn run_of(text: str, at: u64, what: u8) -> u64 {
+pub fn run_of(text: str, at: u64, what: u8) -> u64 {
     let n: u64 = 0
     while at + n < text.len() && text.byte(at + n) == what { n += 1 }
     n

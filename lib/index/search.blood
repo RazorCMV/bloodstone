@@ -139,7 +139,7 @@ pub fn Books.close(mut l: Books) {
     l.docs = []
 }
 
-priv fn next_match(low: str, what: str, from: u64) -> Option<u64> { try { .Some(low.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
+fn next_match(low: str, what: str, from: u64) -> Option<u64> { try { .Some(low.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
 
 /// A tag also stands for those below it: `work` finds `work/plan`.
 priv fn has_tag(d: Doc, want: str) -> bool {
@@ -147,16 +147,20 @@ priv fn has_tag(d: Doc, want: str) -> bool {
     false
 }
 
-/// The part of the line around `at` that is shown, with every word marked in it.
-priv fn line_at(d: Doc, at: u64, q: Query) -> HitLine {
+/// The part of a line that is shown: bytes `from` to `to` of the note, with `…` where something was cut off.
+@derive(Copy)
+struct Cut { from: u64, to: u64, line: u64, front: bool, end: bool }
+
+/// Cuts the line around `at` to what is shown.
+fn Doc.cut(d: Doc, at: u64) -> Cut {
     let from = at
     while from > 0 && d.low.byte(from - 1) != '\n' { from -= 1 }
     let to = at
     while to < d.low.len() && d.low.byte(to) != '\n' { to += 1 }
     let number: u64 = 1 + d.low[0..from].count("\n")
     while from < at && d.low.byte(from) <= 32 { from += 1 }
-    let (cut_front, cut_end) = (at - from > WIDTH / 2, to - from > WIDTH)
-    if cut_front {
+    let (front, end) = (at - from > WIDTH / 2, to - from > WIDTH)
+    if front {
         from = at - WIDTH / 3
         while !d.low.is_char_boundary(from) { from += 1 }
     }
@@ -164,26 +168,36 @@ priv fn line_at(d: Doc, at: u64, q: Query) -> HitLine {
         to = from + WIDTH
         while !d.low.is_char_boundary(to) { to -= 1 }
     }
-    let lead: str = if cut_front { "…" } else { "" }
-    let marks: Vec<(u64, u64)> = []
-    for w in q.words {
-        let i = from
-        while next_match(d.low, w, i) is .Some(m) && m + w.len() <= to {
-            marks.push((m - from + lead.len(), m - from + w.len() + lead.len()))
-            i = m + w.len()
-        }
-    }
+    Cut { from, to, line: number, front, end: end && to < d.low.len() && d.low.byte(to) != '\n' }
+}
+
+/// The cut line as it is shown. `marks` are places in the note; what lies outside the cut is left out.
+fn Doc.shown(d: Doc, c: Cut, at: u64, move marks: Vec<(u64, u64)>) -> HitLine {
+    let lead: str = if c.front { "…" } else { "" }
     marks.sort()
     let clean: Vec<(u64, u64)> = []
     for m in marks {
-        if !clean.is_empty() && m.0 < clean[clean.len() - 1].1 {
-            clean[clean.len() - 1].1 = std.num.max(clean[clean.len() - 1].1, m.1)
-        } else { clean.push(m) }
+        if m.0 < c.from || m.1 > c.to { continue }
+        let (a, b) = (m.0 - c.from + lead.len(), m.1 - c.from + lead.len())
+        if !clean.is_empty() && a < clean[clean.len() - 1].1 { clean[clean.len() - 1].1 = std.num.max(clean[clean.len() - 1].1, b) } else { clean.push((a, b)) }
     }
-    let shown = d.part(from, to)
-    if shown.contains("\t") || shown.contains("\r") { shown = shown.replace("\t", " ").replace("\r", " ") }
-    let more = cut_end && to < d.low.len() && d.low.byte(to) != '\n'
-    HitLine { at, line: number, text: "$lead$shown${if more { "…" } else { "" }}", marks: clean }
+    let text = d.part(c.from, c.to)
+    if text.contains("\t") || text.contains("\r") { text = text.replace("\t", " ").replace("\r", " ") }
+    HitLine { at, line: c.line, text: "$lead$text${if c.end { "…" } else { "" }}", marks: clean }
+}
+
+/// The part of the line around `at` that is shown, with every word marked in it.
+priv fn line_at(d: Doc, at: u64, q: Query) -> HitLine {
+    let c = d.cut(at)
+    let marks: Vec<(u64, u64)> = []
+    for w in q.words {
+        let i = c.from
+        while next_match(d.low, w, i) is .Some(m) && m + w.len() <= c.to {
+            marks.push((m, m + w.len()))
+            i = m + w.len()
+        }
+    }
+    d.shown(c, at, move marks)
 }
 
 /// Whether `q` matches the note: if so, how often, and whether all words are in its name.
