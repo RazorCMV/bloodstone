@@ -68,11 +68,8 @@ fn State.look_at_pictures(mut s: State) {
 
 /// Adds the pictures and PDFs with these words below the notes.
 fn State.add_sight_hits(mut s: State, q: index.Query) {
-    let n: u64 = 0
-    for h in s.sight.books.search(q) {
-        // Only words in them count: names of pictures say little.
-        if n == SIGHT_HITS || h.total == 0 || h.lines.is_empty() { continue }
-        n += 1
+    // Only words in them count: names of pictures say little.
+    for h in s.sight.books.search_words(q, SIGHT_HITS) {
         let hit = h.clone()
         for l in mut hit.lines { l.line = if vault.is_pdf(h.path) { s.sight.books.page_at(h.path, l.at) } else { 0 } }
         s.find.hits.push(move hit)
@@ -220,6 +217,29 @@ fn State.sight_target(s: State) -> Option<str> {
     first
 }
 
+/// The picture at a place of the reader. `x` starts at the text's side.
+fn State.picture_under(s: State, p: Pane, x: f32, y: f32) -> Option<str> {
+    if !p.reader.message.is_empty() { return .None }
+    let row = p.reader.row_under(y) ?? return .None
+    let line = p.reader.rows.get_view(row) ?? return .None
+    let b = p.reader.page.note.blocks.get_view(line.block) ?? return .None
+    if !line.laid || !(b.kind is .Embed) || !has_sight(b.target) { return .None }
+    let .Some(.Ready { w: pw, h: ph, .. }) = s.pics.items.get_view(b.target) else { return .None }
+    let (left, right) = p.reader.sides(b, s.look)
+    let (w, h) = picture_size((pw, ph), b.info, p.reader.width - left - right)
+    let down = y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset()) - line.above - line.pad_top
+    if x >= left && x < left + w && down >= 0.0 && down < h { .Some(b.target.clone()) } else { .None }
+}
+
+/// Which picture the pointer is over, before the text gets the event. The picture has no node that takes events of its own,
+/// so clicks and the wheel go to the note as they always did.
+fn sight_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
+    if !s.sight.on || p.press.held || !(e.kind is .Move | .Leave) { return .None }
+    // Going on to the button is a leaving as well, but the pointer is still over the picture.
+    let now = s.picture_under(p, e.x - gap, e.y) ?? ""
+    if now == s.sight.pointed { .None } else if now.is_empty() { .Some(.Sight { act: .Unpoint }) } else { .Some(.Sight { act: .Point { path: now } }) }
+}
+
 /// The button over a picture while the pointer is there. It is drawn inside the picture's own node.
 fn draw_copy_words(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
     if !s.sight.on || s.sight.pointed != path || !has_sight(path) || w < 100.0 || h < 40.0 { return }
@@ -228,10 +248,16 @@ fn draw_copy_words(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
     let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(look.color.ground)), hover_bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)) })
     let size = theme.TextSize { size: look.text.small.size, line: at.h }
     let target = path.clone()
-    v.stack("words", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { left: at.x, top: at.y }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
-        v.stack("on", within(at, style)) { mut v =>
-            let _ = v.paint_text("Copy text", mark_to(0.0, at.w, size, rgb(look.color.text), .Body, .Center))
-            v.on_click(.Sight { act: .CopyWords { path: target } })
+    v.stack("words", around(at)) { mut v =>
+        v.stack("on", within(at, style)) { mut v => let _ = v.paint_text("Copy text", mark_to(0.0, at.w, size, rgb(look.color.text), .Body, .Center)) }
+        // This belongs to the box that was just closed.
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Sight { act: .CopyWords { path: target } }) } else { .Take }
+                .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+                _ => .Pass
+            }
         }
     }
 }
@@ -303,32 +329,40 @@ priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool,
     match vault.read_picture(place.root, path) { .Ok(b) => e.read(b.view_of(), vault.is_pdf(path), urgent, ends), .Err(_) => .Unreadable }
 }
 
+/// What was asked and not done yet. Only the last picture is still waited for.
+priv struct SightNext { all: bool = false, one: str = "" }
+
+priv fn SightNext.waits(n: SightNext) -> bool { n.all || !n.one.is_empty() }
+
+priv fn SightNext.add(mut n: SightNext, ask: SightAsk) { match ask { .All => { n.all = true }, .One { path } => { n.one = path.clone() } } }
+
 /// Reads until the channel closes, and stops at once when `ends` closes.
 pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<SightSaid>, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let e = eyes.open(place.reader)
     let work: Option<SightWork> = .None
+    let next = SightNext {}
     while !ends.is_closed() {
-        // While there is work, it only looks whether something else was asked.
-        let ask: Option<SightAsk> = if work is .Some(_) { match asks.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None } } else {
+        if work is .None && !next.waits() {
             e.rest()
-            try { .Some(asks.recv()?) } catch { std.sync.ChannelClosed { .. } => break }
+            next.add(try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => break })
         }
-        match move ask {
-            .Some(.One { path }) => {
-                let text = match read_words(mut e, place, path, true, ends) { .Text { text } => Option<str>.Some(text), .Stopped => break, _ => Option<str>.None }
-                let _ = said.send(.Copied { path, text })
-                continue
+        // Everything that was asked until now, so that many changes at once are one look.
+        while asks.try_recv() is .Ok(a) { next.add(a) }
+        if !next.one.is_empty() {
+            let path = std.mem.replace(mut next.one, "")
+            let text = match read_words(mut e, place, path, true, ends) { .Text { text } => Option<str>.Some(text), .Stopped => break, _ => Option<str>.None }
+            let _ = said.send(.Copied { path, text })
+            continue
+        }
+        if next.all {
+            next.all = false
+            if work is .Some(old) {
+                let last = old.clone()
+                last.save(place)
             }
-            .Some(.All) => {
-                if work is .Some(old) {
-                    let last = old.clone()
-                    last.save(place)
-                }
-                let w = SightWork.survey(place)
-                let _ = said.send(.Known { texts: [SightText { path: k.path.clone(), text: k.text.clone() } for k in w.known.seen], left: w.paths.len() })
-                work = .Some(move w)
-            }
-            .None => ()
+            let w = SightWork.survey(place)
+            let _ = said.send(.Known { texts: [SightText { path: k.path.clone(), text: k.text.clone() } for k in w.known.seen], left: w.paths.len() })
+            work = .Some(move w)
         }
         let taken: Option<SightWork> = .None
         std.mem.swap(mut taken, mut work)

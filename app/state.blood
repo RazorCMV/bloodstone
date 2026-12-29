@@ -918,7 +918,11 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
         .Vault { act } => { if s.act_on_vault(act) is .Some(id) { cmds.focus(id) } }
-        .Sight { act } => s.act_on_sight(act)
+        .Sight { act } => {
+            s.act_on_sight(act)
+            // The button took the keyboard.
+            if act is .CopyWords { .. } && s.pane.editing { cmds.focus(s.note_field()) }
+        }
         .Spot { act } => { if s.act_on_spotlight(act) { cmds.focus(ui.Id.none()) } }
         .FindPick { row } => s.pick_found(row)
         .FindEnter => {

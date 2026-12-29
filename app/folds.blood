@@ -228,7 +228,7 @@ priv fn Reader.arrow_at(r: Reader, row: u64, gap: f32, look: theme.Theme) -> Opt
 }
 
 /// The row at a height of the view.
-priv fn Reader.row_under(r: Reader, y: f32) -> Option<u64> {
+fn Reader.row_under(r: Reader, y: f32) -> Option<u64> {
     let at = r.list.shown()
     let down = r.list.offset() + ui.engine.units(y)
     for i in at.first..std.num.min(at.end, r.rows.len()) {

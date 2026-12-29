@@ -190,3 +190,37 @@ test "the thread answers while it reads, and quitting does not wait for it" {
         }
     }
 }
+
+test "names of pictures do not hide the one with the word in it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = sight_desk()
+        let texts = [SightText { path: "files/needle$i.png", text: "other words" } for i in 0..70]
+        texts.push(SightText { path: "files/scan.png", text: "a needle here" })
+        s.hear_sight(.Known { texts, left: 0 })
+        s.find.on = true
+        s.find.text = "needle"
+        s.find.stale = true
+        while s.run_find() {}
+        assert found_paths(s) == ["files/scan.png"]
+    }
+}
+
+test "pointing at a picture beside the note leaves the keyboard where it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = sight_desk()
+        s.may_edit = true
+        s.open("Plain.md", "", false)
+        beat(mut s)
+        ask_for(mut s, .Split)
+        s.open("Kiln.md", "", false)
+        beat(mut s)
+        ask_for(mut s, .Side { right: false })
+        ask_for(mut s, .Edit { op: .Begin })
+        assert !s.right && s.pane.editing
+        for act in [SightAct.Point { path: "receipt.png" }, SightAct.CopyWords { path: "receipt.png" }, SightAct.Unpoint] {
+            ask_for(mut s, .At { right: true, msg: std.Box.new(.Sight { act: act.clone() }) })
+            assert !s.right && s.pane.editing && s.path() == "Plain.md"
+        }
+        assert s.sight.pointed.is_empty() && s.sight.copying == "receipt.png"
+    }
+}

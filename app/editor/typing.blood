@@ -93,6 +93,7 @@ pub struct Press { held: bool = false, x: f32 = 0.0, y: f32 = 0.0, moved: bool =
 fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     // Until the user has chosen a version, nothing more is typed.
     if s.clash_in(p) is .Some(_) { return .Pass }
+    if sight_input(s, p, e, gap) is .Some(m) { return .Send(m.clone()) }
     if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollNote { dy })
