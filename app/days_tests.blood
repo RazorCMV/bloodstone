@@ -302,3 +302,32 @@ test "words in a board's field survive when another program takes the file away"
         }
     }
 }
+
+test "a click on a task's box ticks it, and one on its words opens the note there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("Nothing\n")
+            put("/e/todo.md", "Other\n\n- [ ] first\n- [ ] second\n")
+            s.refresh(vault.list_all("/e"))
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            day_step(mut s, .Tasks { act: .Open })
+            for _ in 0..4 { day_step(mut s, .Noted) }
+            s.now += 1_000_000_000
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let (sp, line) = (s.look.space.clone(), s.look.text.hit.line)
+            let x = (1200.0 - s.tasks_width()) / 2.0 + sp.quick_pad
+            let y = 800.0 * 0.07 + sp.quick_pad + s.look.text.field.line + line * 1.5
+            for (dx, down) in [(22.0f32, true), (22.0f32, false)] { w.input_with(mut s, if down { .Down { x: x + dx, y } } else { .Up { x: x + dx, y } }, draw, update) }
+            for _ in 0..4 { day_step(mut s, .Noted) }
+            assert s.tasks.on && file("/e/todo.md") == "Other\n\n- [x] first\n- [ ] second\n"
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Down { x: x + 90.0, y }, draw, update)
+            w.input_with(mut s, .Up { x: x + 90.0, y }, draw, update)
+            assert !s.tasks.on && s.path() == "todo.md"
+        }
+    }
+}

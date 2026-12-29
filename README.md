@@ -37,14 +37,15 @@ You need a Mac with Apple silicon and macOS 15 or later.
 
 ## Measured
 
-On one Apple silicon laptop, with the 26 demo notes:
+On one Apple silicon laptop, with the 39 demo notes:
 
 | | |
 |---|---|
-| App on disk | 15 MB (8 MB to download) |
+| App on disk | 17 MB (9 MB to download) |
 | First frame | about 0.09 s after start, measured without a window |
-| Memory when idle | 42 MB (peak while starting: 213 MB) |
-| Stress test | 50 s of the app and a script changing the same notes: 463 and 127 words written, none lost |
+| Memory when idle | 43 MB (peak while starting: 206 MB) |
+| Stress test | 60 s of the app and a script changing the same notes, with 25 renames and 12 changes across many notes: 421 and 158 words written, none lost |
+| Random use | 2000 sessions of random clicks, drags and keys on the sample notes: no crash |
 
 ## Known limits
 

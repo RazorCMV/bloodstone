@@ -437,6 +437,8 @@ priv fn draw_task(s: State, t: Tasks, i: u64, one: Listed, w: f32, mut v: ui.Vie
     let g = one.task.signs
     let style = v.style(ui.Style { radius: look.space.row_corner, bg: if i == t.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
     v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+        // Before the box, or it would belong to that.
+        v.on_click(.Tasks { act: .Pick { row: i } })
         let small = theme.TextSize { size: look.text.small.size, line: first }
         if t.placed.get_cloned(i) is .Some(q) && q is .Some(p) {
             let top = (first - p.line) / 2.0
@@ -466,7 +468,6 @@ priv fn draw_task(s: State, t: Tasks, i: u64, one: Listed, w: f32, mut v: ui.Vie
             paint_box(ui.Rect { x: 14.0, y: (first - side) / 2.0, w: side, h: side }, done, look, mut v)
             v.on_click(.Tasks { act: .Turn { row: i } })
         }
-        v.on_click(.Tasks { act: .Pick { row: i } })
     }
 }
 
