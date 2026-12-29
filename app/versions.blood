@@ -8,7 +8,7 @@ pub enum PastPart { One, Gone }
 /// One version: a file called `name` in the backup folder, or what `file` said in a commit of git. `at` is in seconds on the
 /// clock in the room. `words` is how many were added and removed since the version before.
 @derive(Eq, Show)
-pub struct PastRow { at: i64, name: str = "", id: str = "", file: str = "", title: str = "", words: Option<(u64, u64)> = .None, oldest: bool = false }
+pub struct PastRow { at: i64, utc: i64 = 0, name: str = "", id: str = "", file: str = "", title: str = "", words: Option<(u64, u64)> = .None, oldest: bool = false }
 
 /// `turn` counts what was asked, so that a late answer to an old question is not heard. `now` is what the note says, or nothing
 /// when the file has to be read for it.
@@ -26,12 +26,13 @@ pub enum PastSaid {
     Gone { list: Vec<save.Gone>, turn: u64 }
 }
 
+/// `undoes` is false when bringing it back is more than undo can hold.
 /// What a version says, and what was changed since. Without `change` it is too long to be compared.
-pub struct Compared { text: Option<str> = .None, trouble: str = "", change: Option<diff_note.Change> = .None, added: u64 = 0, removed: u64 = 0, same: bool = false, cut: bool = false }
+pub struct Compared { text: Option<str> = .None, trouble: str = "", change: Option<diff_note.Change> = .None, added: u64 = 0, removed: u64 = 0, same: bool = false, cut: bool = false, undoes: bool = true }
 
 /// A version to bring back before the next frame.
 @derive(Eq, Show)
-pub struct Return { path: str, text: str, label: str, gone: bool }
+pub struct Return { path: str, text: str, label: str, gone: bool, undoes: bool = true }
 
 pub struct Past {
     on: bool = false
@@ -96,7 +97,7 @@ fn do_past(job: PastJob) -> PastSaid needs { std.sys.Process, std.sys.Fs, std.sy
             // Without a repository git is not even started.
             if !has_repo(root) { return .Git { rows: [], trouble: "", turn } }
             match repo.past(root, path, MOST_COMMITS) {
-                .Ok(all) => .Git { rows: [PastRow { at: save.local(std.time.Timestamp { ns: std.num.clamp(p.seconds, 0, 9_000_000_000) * 1_000_000_000 }), id: p.id.clone(), file: p.file.clone(), title: p.title.clone() } for p in all], trouble: "", turn }
+                .Ok(all) => .Git { rows: [PastRow { at: save.local(std.time.Timestamp { ns: std.num.clamp(p.seconds, 0, 9_000_000_000) * 1_000_000_000 }), utc: p.seconds, id: p.id.clone(), file: p.file.clone(), title: p.title.clone() } for p in all], trouble: "", turn }
                 .Err(why) => .Git { rows: [], trouble: why, turn }
             }
         }
@@ -130,18 +131,21 @@ fn list_past(backup: str, path: str) -> Vec<PastRow> needs { std.sys.Fs, std.sys
         let text: Option<str> = .None
         if v.bytes <= room {
             room -= v.bytes
-            if save.version_text(backup, path, v.name) is .Ok(t) { text = .Some(t) }
+            if save.version_text(backup, path, v.name) is .Ok(t) { text = .Some(in_words(path, t)) }
         }
         if later is .Some(b) && text is .Some(a) {
-            if a == b { continue }
+            if a == b && sheet_of(path) is .Note { continue }
             out[out.len() - 1].words = .Some(changed_count(a, b))
         }
-        out.push(PastRow { at: v.seconds, name: v.name.clone() })
+        out.push(PastRow { at: v.seconds, utc: v.utc, name: v.name.clone() })
         later = move text
     }
     if !out.is_empty() { out[out.len() - 1].oldest = true }
     out
 }
+
+/// What a person reads in a file: of a canvas or a drawing only its words and shapes.
+priv fn in_words(path: str, text: str) -> str { match sheet_of(path) { .Canvas => canvas_in_words(text), .Sketch => drawing_in_words(path, text), _ => text.clone() } }
 
 /// How many words `b` has that `a` has not, and the other way round. Words that only moved do not count.
 fn changed_count(a: str, b: str) -> (u64, u64) {
@@ -174,14 +178,14 @@ fn all_words(text: str) -> Vec<str> {
 
 /// What a version says beside `now`. Of a note that is gone, the version alone is shown.
 fn compared(path: str, text: str, now: str, gone: bool) -> Compared {
-    let out = Compared { text: .Some(text.clone()), same: !gone && text == now }
+    let out = Compared { text: .Some(text.clone()), same: !gone && text == now, undoes: gone || undo_holds(now, as_in(now, text)) }
     if text.len() > COMPARE_BYTES || now.len() > COMPARE_BYTES { return out }
+    let (a, b) = (in_words(path, text), in_words(path, now))
     if !gone {
-        let (more, less) = changed_count(text, now)
+        let (more, less) = changed_count(a, b)
         out.added = more
         out.removed = less
     }
-    let (a, b) = if sheet_of(path) is .Canvas { (canvas_in_words(text), canvas_in_words(now)) } else { (text.clone(), now.clone()) }
     // Line endings are no words, and would mark every line.
     a = a.replace("\r\n", "\n")
     b = if gone { a.clone() } else { b.replace("\r\n", "\n") }
@@ -347,8 +351,11 @@ priv fn State.choose_past(mut s: State, to: u64) {
     s.read_past()
 }
 
-/// What the note at `path` says now, as far as the app holds it.
-priv fn State.says_now(s: State, path: str) -> Option<str> { match s.draft_at(path) { .Some(i) => .Some(s.drafts[i].doc.to_str()), .None => .None } }
+/// What the note at `path` says now, as far as the app holds it. A drawing's draft may be behind its file.
+priv fn State.says_now(s: State, path: str) -> Option<str> {
+    let i = s.draft_at(path)?
+    if sheet_of(path) is .Sketch && !s.drafts[i].is_dirty() { .None } else { .Some(s.drafts[i].doc.to_str()) }
+}
 
 /// Asks for the chosen version, unless it is there or another one is still on its way.
 priv fn State.read_past(mut s: State) {
@@ -400,7 +407,7 @@ pub fn State.hear_past(mut s: State, move said: PastSaid) {
 priv fn Past.merge(mut p: Past, move rows: Vec<PastRow>) {
     let was: Option<PastRow> = if p.chosen > 0 { p.rows.get_cloned(p.chosen) } else { .None }
     for r in move rows { p.rows.push(move r) }
-    p.rows.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
+    p.rows.sort_by { a, b => std.Ord.cmp(b.utc, a.utc) }
     p.chosen = match was { .Some(w) => p.rows.find_index() { r => is_row(r, w) } ?? 0, .None => 0 }
 }
 
@@ -439,7 +446,9 @@ priv fn State.want_return(mut s: State) {
     if !s.may_edit { s.more.past.said = "Bloodstone was opened for reading only."; return }
     let .Some(text) = s.more.past.got.text.clone() else { return }
     if s.more.past.got.same { s.more.past.said = "The note says this already."; return }
-    s.more.past.wish = .Some(Return { path: s.more.past.path.clone(), text, label: past_time(row.at, s.days.today), gone: s.more.past.gone })
+    s.more.past.wish = .Some(Return { path: s.more.past.path.clone(), text, label: past_time(row.at, s.days.today), gone: s.more.past.gone, undoes: s.more.past.got.undoes })
+    // Closing now gives the keyboard back to the note. What goes wrong later is said there.
+    s.more.past.shut()
 }
 
 /// Another program replaced, or took away, what this draft says. The text is kept when some of it is lost, or now and then.
@@ -487,44 +496,61 @@ fn State.run_past(mut s: State) -> bool needs { save.Notes, vault.Files } {
         s.more.past.wish = .Some(move r)
         return false
     }
-    let i = match s.draft_at(r.path) {
-        .Some(i) => i
-        .None => {
-            s.more.past.said = "The note is not open any more, so nothing was changed."
+    // A drawing has no draft until it is changed, and one from before may be behind its file.
+    let known = s.draft_at(r.path)
+    if known is .None || sheet_of(r.path) is .Sketch { known = s.fresh_draft(r.path) }
+    let i = match known {
+        .Some(i) if s.drafts[i].clash is .None => i
+        _ => {
+            s.notice = if s.draft_at(r.path) is .Some(_) { "Choose between the two versions of this note first." } else { "The file cannot be read any more, so nothing was changed." }
             return false
         }
     }
-    if s.drafts[i].clash is .Some(_) {
-        s.more.past.shut()
-        s.notice = "Choose between the two versions of this note first."
+    let was = s.drafts[i].doc.to_str()
+    let text = as_in(was, r.text)
+    let holds = undo_holds(was, text)
+    if !holds && r.undoes {
+        s.notice = "The note changed meanwhile, and undo could not take this back. Nothing was changed."
         return false
     }
-    let was = s.drafts[i].doc.to_str()
-    let text = if was.contains("\r\n") && !r.text.contains("\r\n") { r.text.replace("\n", "\r\n") } else { r.text.clone() }
     if save.Notes.keep(r.path, was) is .Failed { why } {
-        s.more.past.said = "The present text could not be kept, so nothing was changed: $why."
+        s.notice = "The present text could not be kept, so nothing was changed: $why."
         return false
     }
     s.drafts[i].return_to(text)
     s.changed_draft(i)
-    s.more.past.shut()
-    s.notice = keys("Restored the version of ${in_a_line(r.label)}. Ctrl+Z takes it back.")
+    s.notice = if holds { keys("Restored the version of ${in_a_line(r.label)}. Ctrl+Z takes it back.") } else { "Restored the version of ${in_a_line(r.label)}. The text from before is among the versions." }
     false
 }
 
 /// Puts a whole text in place of this one, as one step for undo. Only what differs is replaced, so that the cursor stays.
 fn Draft.return_to(mut d: Draft, text: str) {
     let was = d.doc.to_str()
+    let (head, tail) = around_change(was, text)
+    if head + tail == was.len() && was.len() == text.len() { return }
+    d.swap(head, was.len() - tail, text[head..text.len() - tail].clone())
+    // The cursor never stands in the properties.
+    if d.sel.caret < d.note.front || d.sel.anchor < d.note.front { d.go(d.sel.caret, false) }
+}
+
+/// A text with the line endings of `was`.
+priv fn as_in(was: str, text: str) -> str { if was.contains("\r\n") && !text.contains("\r\n") { text.replace("\n", "\r\n") } else { text.clone() } }
+
+/// Whether undo can take back the change from `was` to `text`. A larger one would make it forget everything.
+fn undo_holds(was: str, text: str) -> bool {
+    let (head, tail) = around_change(was, text)
+    was.len() + text.len() - 2 * (head + tail) <= UNDO.bytes
+}
+
+/// How much two texts have in common where they begin and where they end, in whole letters.
+priv fn around_change(was: str, text: str) -> (u64, u64) {
     let least = std.num.min(was.len(), text.len())
     let (head, tail) = (0u64, 0u64)
     while head < least && was.byte(head) == text.byte(head) { head += 1 }
     while !was.is_char_boundary(head) || !text.is_char_boundary(head) { head -= 1 }
     while tail < least - head && was.byte(was.len() - 1 - tail) == text.byte(text.len() - 1 - tail) { tail += 1 }
     while !was.is_char_boundary(was.len() - tail) || !text.is_char_boundary(text.len() - tail) { tail -= 1 }
-    if head + tail == was.len() && was.len() == text.len() { return }
-    d.swap(head, was.len() - tail, text[head..text.len() - tail].clone())
-    // The cursor never stands in the properties.
-    if d.sel.caret < d.note.front || d.sel.anchor < d.note.front { d.go(d.sel.caret, false) }
+    (head, tail)
 }
 
 /// Makes the file of a note again that is gone. One that is there is never replaced.
@@ -533,14 +559,13 @@ priv fn State.bring_back(mut s: State, r: Return) -> bool needs { save.Notes, va
     if outcome is .Done { outcome = save.Notes.create(r.path, r.text) }
     match outcome {
         .Done => {
-            s.more.past.shut()
             s.refresh(vault.list_all(s.lib.root))
             s.open(r.path, "", false)
             s.notice = "${file_title(r.path)} is back, as it was ${in_a_line(r.label)}."
             true
         }
         .Failed { why } => {
-            s.more.past.said = if why.contains("exists") { "There is a file with this name again, so nothing was changed." } else { "It cannot be brought back: $why." }
+            s.notice = if why.contains("exists") { "There is a file with this name again, so nothing was changed." } else { "It cannot be brought back: $why." }
             false
         }
         .Changed { .. } => false

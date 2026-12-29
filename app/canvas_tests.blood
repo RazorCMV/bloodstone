@@ -147,6 +147,21 @@ test "lines are pulled from card to card, or to a new card" {
     }
 }
 
+test "a canvas that another program cuts down while a card is open stays in its versions" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            hit(mut s, 100.0, 100.0, 2)
+            assert s.pane.canvas.writing is .Some(_)
+            put("/e/b.canvas", "{}")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            tell(mut s, .Noted)
+            assert save.versions("/b", "b.canvas").any({ v => save.version_text("/b", "b.canvas", v.name) == .Ok(BOARD) })
+        }
+    }
+}
+
 test "what another program writes is taken over, or asked about, and never lost" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {

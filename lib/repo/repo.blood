@@ -36,10 +36,13 @@ priv fn git_bytes(root: str, args: Vec<str>) -> Result<Vec<u8>, str> needs { std
     .Err(if why.is_empty() { "git did not work" } else { why.split("\n")[0].clone() })
 }
 
+/// A path git printed, without the end of its line. Spaces belong to the path.
+priv fn line_of(text: str) -> str { if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text.clone() } }
+
 /// The files under `root` that differ from the last commit. `root` may be a folder inside a repository.
 pub fn status(root: str) -> Result<Vec<Item>, str> needs { std.sys.Process } {
     let text = match git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]) { .Ok(t) => t, .Err(why) => return .Err(why) }
-    let lead = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => t.trim(), .Err(why) => return .Err(why) }
+    let lead = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => line_of(t), .Err(why) => return .Err(why) }
     let out: Vec<Item> = []
     for one in text.split("\u{0}") {
         if one.len() < 4 { continue }
@@ -76,16 +79,24 @@ pub struct Past { id: str, seconds: i64, title: str, file: str }
 pub fn past(root: str, path: str, most: u64) -> Result<Vec<Past>, str> needs { std.sys.Process } {
     let text = match git(root, ["log", "-n", "$most", "--follow", "--no-merges", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--format=%x01%H%x00%ct%x00%s", "--", path.clone()]) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let out: Vec<Past> = []
-    for one in text.split("\u{1}") {
-        let p = one.split("\u{0}")
-        if p.len() < 4 || !is_id(p[0]) { continue }
-        let seconds = try { std.num.parse_i64(p[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => continue }
-        for f in p[3..] {
-            let file = f.trim()
-            if file.is_empty() { continue }
-            out.push(Past { id: p[0].clone(), seconds, title: p[2].clone(), file })
-            break
+    let p = text.split("\u{0}")
+    let i: u64 = 0
+    while i + 3 < p.len() {
+        let id = if p[i].starts_with("\u{1}") { p[i][1..].clone() } else { "" }
+        if !is_id(id) {
+            i += 1
+            continue
         }
+        let seconds = try { std.num.parse_i64(p[i + 1])? } catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+        let title = p[i + 2].clone()
+        i += 3
+        while i < p.len() && p[i].is_empty() { i += 1 }
+        if i >= p.len() || p[i].starts_with("\u{1}") { continue }
+        // Git puts a line end before the name. Everything after it belongs to the name, spaces too.
+        let file = if p[i].starts_with("\n") { p[i][1..].clone() } else { p[i].clone() }
+        i += 1
+        // A name that is not valid text could be taken for another file's.
+        if !file.contains("\u{fffd}") { out.push(Past { id, seconds, title, file }) }
     }
     .Ok(out)
 }
@@ -102,7 +113,7 @@ pub fn text_at(root: str, id: str, file: str) -> Result<str, str> needs { std.sy
 pub fn files(root: str, id: str) -> Result<Vec<str>, str> needs { std.sys.Process } {
     if !is_id(id) { return .Err("this is not a commit") }
     match git(root, ["show", "--format=", "--name-only", "--no-renames", "-z", id.clone()]) {
-        .Ok(t) => .Ok([f.trim() for f in t.split("\u{0}") if !f.trim().is_empty()])
+        .Ok(t) => .Ok([f.clone() for f in t.split("\u{0}") if !f.is_empty()])
         .Err(why) => .Err(why)
     }
 }
@@ -113,7 +124,7 @@ pub fn patch(root: str, id: str, file: str) -> Result<str, str> needs { std.sys.
     let args: Vec<str> = ["show", "--format=", "--no-ext-diff", "--no-textconv", "--no-renames", id.clone()]
     if !file.is_empty() {
         // Paths of a commit start at the top of the repository.
-        let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => t.trim(), .Err(why) => return .Err(why) }
+        let top = match git(root, ["rev-parse", "--show-toplevel"]) { .Ok(t) => line_of(t), .Err(why) => return .Err(why) }
         args.push("--")
         args.push("$top/$file")
     }

@@ -89,6 +89,11 @@ fn draw_more_keys(s: State, mut v: ui.View<Msg>) {
     if s.path().is_empty() { return }
     v.key(.Char { ch: 's' }, ctrl_shift, .More { act: .Star })
     v.key(.Char { ch: 'S' }, ctrl_shift, .More { act: .Star })
+    // Undo works on a drawing that is not being drawn on as well: an older version may have been restored.
+    if s.pane.sheet() is .Sketch && !s.pane.easel.edit && s.may_edit && s.renamed is .None && s.open_clash() is .None && s.draft_at(s.path()) is .Some(i) {
+        if s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ui.Mods { cmd: true }, .Sketch { act: .Undo }) }
+        if s.drafts[i].may_redo() { for ch in [0x7au32, 0x5a] { v.key(.Char { ch }, ctrl_shift, .Sketch { act: .Redo }) } }
+    }
     if !(s.pane.sheet() is .Note) { return }
     v.key(.Char { ch: '[' }, ctrl_alt, .More { act: .FoldHere })
     v.key(.Char { ch: ']' }, ctrl_alt, .More { act: .FoldAll { shut: s.pane.reader.shut.is_empty() } })
