@@ -31,5 +31,12 @@ test "the folders and formats of Obsidian are taken over" {
         assert read_settings("/v").picture_folder("a/b.md") == "a/img" && read_settings("/v").picture_folder("b.md") == "img"
         set("app.json", "{\"attachmentFolderPath\": \"./\"}")?
         assert read_settings("/v").picture_folder("a/b.md") == "a"
+        // Where a note goes that a link makes: only `folder` uses the folder that is named beside it.
+        set("app.json", "{\"newFileLocation\": \"folder\", \"newFileFolderPath\": \"in/box\"}")?
+        assert read_settings("/v").note_folder("a/b.md") == "in/box"
+        set("app.json", "{\"newFileLocation\": \"current\", \"newFileFolderPath\": \"in/box\"}")?
+        assert read_settings("/v").note_folder("a/b.md") == "a"
+        set("app.json", "{\"newFileLocation\": \"root\", \"newFileFolderPath\": \"in/box\"}")?
+        assert read_settings("/v").note_folder("a/b.md").is_empty()
     }
 }
