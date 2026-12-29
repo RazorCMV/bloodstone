@@ -7,6 +7,8 @@ pub struct Style {
     bold: bool = false, italic: bool = false, strike: bool = false, code: bool = false, mark: bool = false, math: bool = false
     /// The small number that calls a footnote, and the arrow that leads back from it.
     sup: bool = false, back: bool = false
+    /// It stands for a piece of code: the answer to a query between words.
+    given: bool = false
 }
 
 /// What a stretch of code is, for its colour.
@@ -85,6 +87,8 @@ pub enum GroupKind {
     Embed
     /// The footnotes that are written in place, at the end of the page. They belong to no place of their own.
     Feet
+    /// What stands in the place of a query. It has no frame.
+    Found
 }
 
 /// Something that holds blocks. `depth` counts the lists around it.

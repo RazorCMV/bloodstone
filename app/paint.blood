@@ -146,7 +146,7 @@ fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.The
             if span.first != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: 0.0, w, h: s.corner }, fill }) }
             if span.last != at { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y: height - s.corner, w, h: s.corner }, fill }) }
         }
-        .Feet => ()
+        .Feet | .Found => ()
         .Embed => {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: span.left + w - s.rule, y, w: s.rule, h: bottom - y }, fill: rgb(c.strong_rule) })
@@ -326,6 +326,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
             v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.Tick { start }) }
         }
     }
+    if s.may_edit && b.marker is .Task { .. } && r.page.tick_at(row.block) is .Some(t) { draw_found_tick(t, ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent, h: look.text.body.line }, mut v) }
 }
 
 /// The button in the corner of a code block.

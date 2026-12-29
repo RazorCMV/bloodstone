@@ -24,6 +24,7 @@ Package {
         Dep { name: "runner", caps: [.Clock, .Process] },
         Dep { name: "script", caps: [.Clock] },
         Dep { name: "base", allow_ffi: true },
+        Dep { name: "dataview", allow_ffi: true },
         Dep { name: "note" },
         Dep { name: "rich" },
         Dep { name: "theme" },

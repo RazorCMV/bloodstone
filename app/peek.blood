@@ -142,7 +142,7 @@ fn State.peek_for_picture(mut s: State) {
 /// How high the note in the card is, without the line above it.
 priv fn State.peek_view(s: State) -> f32 { std.num.max(s.peek.at.h - s.look.text.section.line - s.look.space.tight, 10.0) }
 
-priv fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
+fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
     let sp = s.look.space
     let path = s.peek.path.clone()
     // What was typed and is not saved yet is shown as well.

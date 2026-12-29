@@ -218,6 +218,7 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
         }
         if s.run_days() { news = true }
         if s.run_bases() { news = true }
+        if s.run_queries() { news = true }
         s.count_note()
         if s.run_offers() { news = true }
         if s.run_find() { news = true }

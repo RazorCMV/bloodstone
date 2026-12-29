@@ -23,7 +23,7 @@ pub struct Hit { path: str, lines: Vec<HitLine>, total: u64, named: bool }
 pub const COUNT_MAX: u64 = 100
 /// How many lines of one note are shown, and how many notes.
 const LINES_MAX: u64 = 4
-const NOTES_MAX: u64 = 60
+pub const NOTES_MAX: u64 = 60
 /// How many bytes of a line are shown.
 const WIDTH: u64 = 120
 

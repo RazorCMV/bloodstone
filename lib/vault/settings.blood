@@ -90,3 +90,9 @@ pub fn Settings.picture_folder(s: Settings, path: str) -> str {
     let home = std.path.parent(path) ?? ""
     if s.pictures.is_empty() { home } else { join(home, s.pictures) }
 }
+
+/// The word that makes an item a task for the Tasks plugin, and the lines it adds to every query.
+pub fn read_task_settings(root: str) -> (str, str) needs { Files } {
+    let w = words(root, "plugins/obsidian-tasks-plugin/data.json", "", ["globalFilter", "globalQuery"])
+    (w[0].trim(), w[1].trim())
+}

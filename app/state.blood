@@ -212,6 +212,7 @@ pub struct State {
     around: Around = Around {}
     peek: Peek = Peek {}
     bases: Bases = Bases {}
+    queries: Queries = Queries {}
     /// The folders whose code notes may show.
     folders: Vec<coderef.Folder> = []
     /// What the user agreed to run, until the app closes.
@@ -506,7 +507,8 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     let top = s.tree.list.offset()
     let at = if s.tree.cursor < s.tree.rows.len() { s.tree.entries[s.tree.rows[s.tree.cursor]].path.clone() } else { "" }
     let hint = hint_for(s.lib.root, all)
-    s.lib = Library.new(s.lib.root, all)
+    let answers = s.lib.answers.clone()
+    s.lib = Library { answers, ..Library.new(s.lib.root, all) }
     s.inside = std.Map.new()
     s.find.check = true
     s.calendar.stale = true
