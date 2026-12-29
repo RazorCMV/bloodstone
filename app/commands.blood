@@ -35,6 +35,10 @@ pub fn State.commands(s: State) -> Vec<Command> {
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("Today's note", "", .Diary { week: false }))
     out.push(command("This week's note", "Ctrl+Shift+D", .Diary { week: true }))
+    out.push(command("Replace in all notes", "Ctrl+Shift+H", .Sweep { act: .Open { kind: .Words } }))
+    out.push(command("Rename or merge a tag", "", .Sweep { act: .Open { kind: .Tag } }))
+    out.push(command("Rename a property in all notes", "", .Sweep { act: .Open { kind: .Key } }))
+    if s.sweep.last is .Some(_) { out.push(command("Take back the last change in many notes", "", .Sweep { act: .Back })) }
     let here = s.path()
     if here.is_empty() || s.pane.reader.page.path != here { return out }
     out.push(command("Find and replace in this note", if mac { "Ctrl+Alt+F" } else { "Ctrl+H" }, .Here { act: .Open { replace: true } }))

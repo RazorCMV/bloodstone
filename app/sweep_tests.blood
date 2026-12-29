@@ -1,0 +1,179 @@
+/// Changes in many notes, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+/// Goes through what the window loop does, and lets everything come to rest.
+priv fn settle_all(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..6 {
+        turn(mut s)
+        while s.run_find() {}
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        let _ = s.run_jobs()
+        s.now += 1000
+    }
+}
+
+priv fn ask_and_wait(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    settle_all(mut s)
+}
+
+priv fn sweep(mut s: State, kind: SweepKind, text: str, with: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    ask_and_wait(mut s, .Sweep { act: .Open { kind } })
+    ask_and_wait(mut s, .Sweep { act: .Type { text: text.clone() } })
+    ask_and_wait(mut s, .Sweep { act: .With { text: with.clone() } })
+}
+
+test "words change in the open note, in unsaved text and on disk, and one step takes it all back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "---\nt: bean\n---\nBean soup, bean stew.\r\nGrüne beanbean\r\n")
+            put("/e/deep/b.md", "[[bean list]] no\n")
+            put("/e/c.md", "nothing here")
+            let s = desk("One bean")
+            settle_all(mut s)
+            ask_and_wait(mut s, .Begin)
+            ask_and_wait(mut s, .Edit { op: .Type { text: "My bean " } })
+            sweep(mut s, .Words, "bean", "pea")
+            assert s.sweep.rows.len() == 3 + 4 + 1 + 2 && s.sweep.ticked() == (6, 2)
+            assert s.sweep_says().0.contains("names of links")
+            // Nothing happens before it is asked for.
+            assert on_disk("/e/a.md") is .Some(t) && t.contains("beanbean")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert !s.find.on && s.notice.starts_with("Changed 6 places in 2 notes.")
+            assert on_disk("/e/a.md") is .Some(t) && t == "---\nt: bean\n---\npea soup, pea stew.\r\nGrüne peapea\r\n"
+            assert on_disk("/e/n.md") is .Some(t) && t == "My pea One pea"
+            assert on_disk("/e/deep/b.md") is .Some(t) && t.starts_with("[[bean list]]")
+            ask_and_wait(mut s, .Edit { op: .Undo })
+            assert on_disk("/e/a.md") is .Some(t) && t == "---\nt: bean\n---\nBean soup, bean stew.\r\nGrüne beanbean\r\n"
+            assert on_disk("/e/n.md") is .Some(t) && t == "My bean One bean"
+            assert s.notice.contains("taken back") && s.renamed is .None
+        }
+    }
+}
+
+test "what is left out stays, and stays left out while the new words are typed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "one two one")
+            put("/e/b.md", "one")
+            let s = desk("zip")
+            settle_all(mut s)
+            sweep(mut s, .Words, "one", "x")
+            // Rows: a.md, its two places, b.md, its place.
+            ask_and_wait(mut s, .Sweep { act: .Tick { row: 1 } })
+            ask_and_wait(mut s, .Sweep { act: .Tick { row: 3 } })
+            ask_and_wait(mut s, .Sweep { act: .With { text: "xy" } })
+            assert s.sweep.ticked() == (1, 1)
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/a.md") is .Some(t) && t == "one two xy"
+            assert on_disk("/e/b.md") is .Some(t) && t == "one"
+        }
+    }
+}
+
+test "a note that changed after the preview is left alone and named" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "one")
+            put("/e/b.md", "one")
+            let s = desk("zip")
+            settle_all(mut s)
+            sweep(mut s, .Words, "one", "two")
+            put("/e/a.md", "someone else wrote one")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/a.md") is .Some(t) && t == "someone else wrote one"
+            assert on_disk("/e/b.md") is .Some(t) && t == "two"
+            assert s.notice.contains("Left alone") && s.notice.contains(": a.")
+        }
+    }
+}
+
+test "a note with a conflict is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "one")
+            let s = desk("one")
+            settle_all(mut s)
+            ask_and_wait(mut s, .Begin)
+            let _ = update(mut s, .Edit { op: .Type { text: "Mine " } }, ui.Cmds.new<Msg>())
+            turn(mut s)
+            put("/e/n.md", "Theirs one")
+            s.save_soon()
+            settle_all(mut s)
+            assert s.open_clash() is .Some(_)
+            sweep(mut s, .Words, "one", "two")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/n.md") is .Some(t) && t == "Theirs one"
+            assert draft_text(s) == "Mine one" && s.open_clash() is .Some(_)
+            assert on_disk("/e/a.md") is .Some(t) && t == "two"
+            assert s.notice.contains("Left alone") && s.notice.contains(": n.")
+        }
+    }
+}
+
+test "it can be taken back after more was typed, around the new words" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "one and one")
+            let s = desk("one")
+            settle_all(mut s)
+            sweep(mut s, .Words, "one", "two")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            ask_and_wait(mut s, .Begin)
+            ask_and_wait(mut s, .Edit { op: .Type { text: "New words, " } })
+            put("/e/a.md", "two and my own two")
+            s.heard([""])
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            // The key now belongs to what was typed; the palette still knows the other.
+            assert s.renamed is .None
+            assert s.commands().any({ c => c.msg == .Sweep { act: .Back } })
+            ask_and_wait(mut s, .Sweep { act: .Back })
+            assert on_disk("/e/n.md") is .Some(t) && t == "New words, one"
+            assert on_disk("/e/a.md") is .Some(t) && t == "one and my own one"
+            assert s.sweep.last is .None
+        }
+    }
+}
+
+test "a tag is chosen, renamed everywhere and merged, and a property as well" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.md", "---\ntags: [work, job]\nstatus: x\n---\n#Work/plan `#work`")
+            put("/e/b.md", "---\nstatus: y\nstate: z\n---\n#worker #work")
+            let s = desk("zip")
+            settle_all(mut s)
+            sweep(mut s, .Tag, "wor", "")
+            assert s.sweep.names.len() == 3 && s.sweep.names[0] == ("work", 2)
+            ask_and_wait(mut s, .Sweep { act: .Next })
+            assert s.sweep.text == "work" && s.sweep.names.is_empty()
+            ask_and_wait(mut s, .Sweep { act: .With { text: "a b" } })
+            assert !s.sweep.trouble.is_empty() && !s.may_sweep()
+            ask_and_wait(mut s, .Sweep { act: .With { text: "#job" } })
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/a.md") is .Some(t) && t == "---\ntags: [job]\nstatus: x\n---\n#job/plan `#work`"
+            assert on_disk("/e/b.md") is .Some(t) && t.ends_with("#worker #job")
+            sweep(mut s, .Key, "status", "state")
+            assert s.sweep.odd == ["b.md"]
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/a.md") is .Some(t) && t.contains("\nstate: x\n")
+            assert on_disk("/e/b.md") is .Some(t) && t.contains("status: y\nstate: z")
+            ask_and_wait(mut s, .Unrename)
+            assert on_disk("/e/a.md") is .Some(t) && t.contains("\nstatus: x\n")
+        }
+    }
+}
+
+test "without the right to write there is no way to change notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.ReadOnly } {
+        let s = desk("one")
+        s.may_edit = false
+        settle_all(mut s)
+        sweep(mut s, .Words, "one", "two")
+        assert !s.sweep.on && !s.may_sweep()
+        assert !s.commands().any({ c => c.msg is .Sweep { .. } })
+    }
+}

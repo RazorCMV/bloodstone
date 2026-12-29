@@ -36,6 +36,8 @@ pub enum FileJob {
     Create { path: str, template: str }
     /// With `undo`, a renaming is taken back.
     Rename { from: str, to: str, undo: Vec<Followed> }
+    /// Goes on with a change in many notes.
+    Sweep
     /// Opens the note of this day or week, and makes it if there is none.
     Diary { week: bool }
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
@@ -241,6 +243,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
+            .Sweep => { if s.run_work() { changed = true } }
             .Diary { week } => { if s.open_diary(week) { changed = true } }
             .Picture { path, right, bytes } => { if s.add_picture(path, right, bytes) { changed = true } }
             .Trash { path } => {
@@ -332,6 +335,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     for p in mut s.recent { if p == from { p = to.clone() } }
     if s.readings.get_cloned(from) is .Some(spot) { s.readings.insert(to.clone(), spot) }
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
+    s.sweep.moved(from, to)
     for w in mut s.ops { if w.path == from { w.path = to.clone() } }
     s.touched = true
 }

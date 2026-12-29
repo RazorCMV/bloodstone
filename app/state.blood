@@ -83,6 +83,8 @@ pub enum Msg {
     FindPick { row: u64 }
     FindEnter
     FindClose
+    /// Changes in many notes at once.
+    Sweep { act: SweepAct }
     /// Shows or hides the properties of notes.
     Props
     /// Something done to the text. It waits until the next frame, because it may need to know where letters are.
@@ -148,6 +150,7 @@ pub struct State {
     may_switch: bool = false
     quick: Quick = Quick {}
     find: Find = Find {}
+    sweep: Sweep = Sweep {}
     /// The picture that fills the window.
     large: Option<draw.Drawing> = .None
     /// The text of all notes, once something was searched.
@@ -799,6 +802,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.quick.on = false
             s.graph.on = false
             s.looks.on = false
+            s.sweep.on = false
             s.find.on = true
             s.find.check = true
             cmds.focus(find_field())
@@ -815,6 +819,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let n = s.find_rows()
             s.find.scroll(dy, n)
         }
+        .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
         .FindPick { row } => s.pick_found(row)
         .FindEnter => {
             let row = s.find.chosen
@@ -922,6 +927,14 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'F' }, ctrl_shift, .FindOpen)
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
+        return
+    }
+    if s.may_edit {
+        v.key(.Char { ch: 'h' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
+        v.key(.Char { ch: 'H' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
+    }
+    if s.find.on && s.sweep.on {
+        v.key(.Escape, plain, .FindClose)
         return
     }
     if s.find.on {

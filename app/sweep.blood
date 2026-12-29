@@ -1,0 +1,511 @@
+/// Changes in many notes at once: they are shown first, can be left out one by one, and one step takes them all back.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SweepKind { Words, Tag, Key }
+
+/// What is planned for one note. `print` tells whether it still says what it said then.
+pub struct Planned { path: str, print: (u64, u32), edits: Vec<index.Edit>, ticked: Vec<bool>, linked: u64 = 0 }
+
+/// A row: a note, or one change in it.
+@derive(Copy, Eq, Show)
+pub struct SweepRow { note: u64, at: Option<u64> = .None }
+
+/// A change as it is shown.
+struct SweepLine { text: note.Text, placed: rich.Placed }
+
+/// What was done, so that it can be taken back. `remake` is a note that went away with it.
+@derive(Eq, Show)
+pub struct Swept { notes: Vec<Followed> = [], remake: Option<(str, str)> = .None }
+
+/// What is being done, a few notes at a time.
+pub struct SweepWork {
+    plans: Vec<Planned> = []
+    /// With notes in it, a change is taken back.
+    undo: Option<Swept> = .None
+    at: u64 = 0
+    done: Vec<Followed> = []
+    count: u64 = 0
+    /// Notes that were left alone, and how many places in others.
+    missed: Vec<str> = []
+    lost: u64 = 0
+}
+
+pub struct Sweep {
+    on: bool = false
+    kind: SweepKind = .Words
+    text: str = ""
+    with: str = ""
+    case: bool = false
+    whole: bool = false
+    notes: Vec<Planned> = []
+    rows: Vec<SweepRow> = []
+    lines: Vec<Option<SweepLine>> = []
+    /// Tags or properties to choose from, and in how many notes each one is.
+    names: Vec<(str, u64)> = []
+    known: Vec<(str, u64)> = []
+    known_rev: Option<u64> = .None
+    known_kind: SweepKind = .Words
+    /// The tag or property to rename is written in full.
+    exact: bool = false
+    /// What the plan was made for.
+    planned: str = ""
+    chosen: u64 = 0
+    top: u64 = 0
+    stale: bool = false
+    /// Notes with properties that cannot be changed safely.
+    odd: Vec<str> = []
+    /// Why the new name cannot be used.
+    trouble: str = ""
+    work: Option<SweepWork> = .None
+    last: Option<Swept> = .None
+}
+
+@derive(Eq, Show)
+pub enum SweepAct { Open { kind: SweepKind }, Search, Type { text: str }, With { text: str }, Case, Whole, Tick { row: u64 }, TickHere, Step { down: bool }, Scroll { dy: f32 }, Next, Go, Back }
+
+/// The field for the new words.
+priv fn with_field() -> ui.Id { ui.key("root").child("find").child("box").child("with").child("field") }
+
+fn print_all(text: str) -> (u64, u32) { (text.len(), state.print_of(text)) }
+
+/// How many changes are ticked, and in how many notes.
+fn Sweep.ticked(w: Sweep) -> (u64, u64) {
+    let (all, notes) = (0u64, 0u64)
+    for n in w.notes {
+        let here: u64 = 0
+        for t in n.ticked { if t { here += 1 } }
+        all += here
+        if here > 0 { notes += 1 }
+    }
+    (all, notes)
+}
+
+/// How many rows of the list fit into the window.
+fn State.sweep_rows(s: State) -> u64 {
+    let used = (if s.sweep.kind is .Words { 3.0 } else { 2.0 }) * s.look.text.field.line + s.look.text.hit.line + 2.0 * s.look.space.quick_pad
+    std.num.max((std.num.max(s.height * 0.82 - used, 0.0) / s.look.text.found.line).to_u64(), 3)
+}
+
+fn Sweep.len(w: Sweep) -> u64 { if w.names.is_empty() { w.rows.len() } else { w.names.len() } }
+
+/// Returns where the keyboard goes, if it moves.
+fn State.act_on_sweep(mut s: State, act: SweepAct) -> Option<ui.Id> {
+    let shown = s.sweep_rows()
+    match act {
+        .Open { kind } => {
+            if !s.may_edit { return .None }
+            s.quick.on = false
+            s.graph.on = false
+            s.looks.on = false
+            s.git.on = false
+            if kind is .Words && !(s.sweep.on && s.sweep.kind is .Words) && !s.find.text.is_empty() { s.sweep.text = s.find.text.clone() }
+            else if s.sweep.kind != kind { s.sweep.text = "" }
+            if s.sweep.kind != kind { s.sweep.with = "" }
+            s.sweep.kind = kind
+            s.sweep.on = true
+            s.sweep.stale = true
+            s.find.on = true
+            s.find.check = true
+            return .Some(find_field())
+        }
+        .Search => {
+            if s.sweep.kind is .Words { s.find.text = s.sweep.text.clone() }
+            s.sweep.on = false
+            s.find.stale = true
+            return .Some(find_field())
+        }
+        .Type { text } => {
+            s.sweep.text = text.clone()
+            s.sweep.stale = true
+        }
+        .With { text } => {
+            s.sweep.with = text.clone()
+            s.sweep.stale = true
+        }
+        .Case => {
+            s.sweep.case = !s.sweep.case
+            s.sweep.stale = true
+        }
+        .Whole => {
+            s.sweep.whole = !s.sweep.whole
+            s.sweep.stale = true
+        }
+        .Tick { row } => {
+            if !s.sweep.names.is_empty() {
+                s.sweep.text = (s.sweep.names.get_cloned(row) ?? return .None).0
+                s.sweep.stale = true
+                return .Some(with_field())
+            }
+            s.sweep.chosen = row
+            s.sweep.tick(row)
+        }
+        .TickHere => {
+            if s.sweep.names.is_empty() {
+                let row = s.sweep.chosen
+                s.sweep.tick(row)
+            }
+        }
+        .Step { down } => {
+            let n = s.sweep.len()
+            if n == 0 { return .None }
+            s.sweep.chosen = if down { std.num.min(s.sweep.chosen + 1, n - 1) } else { s.sweep.chosen - std.num.min(s.sweep.chosen, 1) }
+            if s.sweep.chosen < s.sweep.top { s.sweep.top = s.sweep.chosen }
+            if s.sweep.chosen >= s.sweep.top + shown { s.sweep.top = s.sweep.chosen + 1 - shown }
+        }
+        .Scroll { dy } => {
+            let last = s.sweep.len() - std.num.min(shown, s.sweep.len())
+            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
+            s.sweep.top = if dy > 0.0 { std.num.min(s.sweep.top + by, last) } else { s.sweep.top - std.num.min(by, s.sweep.top) }
+        }
+        .Next => {
+            // A tag or property that is not written in full yet is the chosen one.
+            if !s.sweep.names.is_empty() { return s.act_on_sweep(.Tick { row: s.sweep.chosen }) }
+            return .Some(with_field())
+        }
+        .Go => s.start_sweep()
+        .Back => { let _ = s.undo_sweep() }
+    }
+    .None
+}
+
+/// Leaves a change out, or takes it in again. On a note's own row, all of its changes.
+priv fn Sweep.tick(mut w: Sweep, row: u64) {
+    let r = w.rows.get_cloned(row) ?? return
+    match r.at {
+        .Some(at) => { w.notes[r.note].ticked[at] = !w.notes[r.note].ticked[at] }
+        .None => {
+            let on = !w.notes[r.note].ticked.all({ t => t })
+            w.notes[r.note].ticked = [on for _ in w.notes[r.note].ticked]
+        }
+    }
+}
+
+/// Finds what would change, before a frame. True when there is more to do.
+fn State.run_sweep(mut s: State) -> bool needs { vault.Files, Ruler } {
+    let more = s.read_books()
+    if s.find.stale {
+        s.find.stale = false
+        s.sweep.stale = true
+    }
+    // Half of the notes would make a list that jumps.
+    if s.sweep.stale && !more {
+        s.sweep.stale = false
+        s.sync_books()
+        s.plan_sweep()
+    }
+    if s.sweep.names.is_empty() {
+        let room = s.find_width() - 2.0 * s.look.space.quick_pad - SWEEP_LEFT - 12.0
+        for i in s.sweep.top..std.num.min(s.sweep.top + s.sweep_rows(), s.sweep.rows.len()) {
+            if s.sweep.lines[i] is .Some(_) { continue }
+            let r = s.sweep.rows[i]
+            let at = r.at ?? continue
+            let path = s.sweep.notes[r.note].path.clone()
+            let src = s.source_of(path) ?? continue
+            let e = s.sweep.notes[r.note].edits[at].clone()
+            if print_all(src) != s.sweep.notes[r.note].print { continue }
+            let text = change_text(src, e, (room / 8.0).to_u64())
+            s.sweep.lines[i] = .Some(SweepLine { placed: place(text, found_setting(s.look), room, s.kind), text })
+        }
+    }
+    more
+}
+
+/// The line of a change: what goes away, and right behind it what comes.
+priv fn change_text(src: str, e: index.Edit, room: u64) -> note.Text {
+    let a = index.around(src, e.from, e.to, 200)
+    let before = a.before
+    // The words themselves have to be in view.
+    let most = std.num.max(room / 3, 8)
+    if before.len() > most {
+        let cut = before.len() - most
+        while !before.is_char_boundary(cut) { cut += 1 }
+        before = "…${before[cut..]}"
+    }
+    let new = e.text.replace("\n", " ").replace("\r", "")
+    let (one, two) = (before.len(), before.len() + a.words.len())
+    let marks: Vec<note.Inline> = [note.Inline { start: one, end: two, style: note.Style { strike: true }, tone: .Removed }]
+    if !new.is_empty() { marks.push(note.Inline { start: two, end: two + new.len(), style: note.Style { bold: true }, tone: .Added }) }
+    note.Text { plain: "$before${a.words}$new${a.after}", marks }
+}
+
+priv fn as_edits(all: Vec<note.Patch>) -> Vec<index.Edit> { [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in all] }
+
+/// All tags or properties of the vault, those in most notes first.
+priv fn State.count_names(mut s: State) {
+    if s.sweep.known_rev == .Some(s.books.rev) && s.sweep.known_kind == s.sweep.kind { return }
+    s.sweep.known_rev = .Some(s.books.rev)
+    s.sweep.known_kind = s.sweep.kind
+    let count: std.Map<str, u64> = std.Map.new()
+    for d in s.books.docs {
+        let here: Vec<str> = if s.sweep.kind is .Tag { d.tags.clone() } else if d.low.starts_with("---") || d.low.starts_with("\u{feff}---") { note.keys_of(d.text()) } else { [] }
+        here.sort()
+        for i in 0..here.len() { if i == 0 || here[i] != here[i - 1] { count.insert(here[i].clone(), (count.get_cloned(here[i]) ?? 0) + 1) } }
+    }
+    let all = [(k.clone(), count.get_cloned(k) ?? 0) for k in count.keys()]
+    all.sort_by { a, b => if a.1 == b.1 { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(b.1, a.1) } }
+    s.sweep.known = move all
+}
+
+fn State.plan_sweep(mut s: State) {
+    let was: Vec<Planned> = []
+    std.mem.swap(mut was, mut s.sweep.notes)
+    let old: std.Map<str, u64> = std.Map.new()
+    for i in 0..was.len() { old.insert(was[i].path.clone(), i) }
+    let kind = s.sweep.kind
+    let made_for = "${if kind is .Words { "w" } else if kind is .Tag { "t" } else { "k" }} ${s.sweep.case} ${s.sweep.whole} ${s.sweep.text}"
+    let same = made_for == s.sweep.planned
+    s.sweep.planned = made_for
+    s.sweep.names = []
+    s.sweep.odd = []
+    s.sweep.trouble = ""
+    let text = if kind is .Tag { let t = s.sweep.text.trim(); t.strip_prefix("#") ?? t.clone() } else if kind is .Key { s.sweep.text.trim() } else { s.sweep.text.clone() }
+    let with = s.sweep.with.clone()
+    let ready = true
+    if !(kind is .Words) {
+        s.count_names()
+        let low = std.text.lower(text)
+        let exact = !text.is_empty() && s.sweep.known.any({ k => if kind is .Tag { k.0 == low || k.0.starts_with("$low/") } else { k.0 == text } })
+        s.sweep.exact = exact
+        if !exact {
+            s.sweep.names = [k.clone() for k in s.sweep.known if std.text.lower(k.0).contains(low)]
+            ready = false
+        } else {
+            let name = if kind is .Tag { note.tag_from(with) } else { note.key_from(with) }
+            match name {
+                .Ok(n) => { with = n }
+                .Err(why) => {
+                    if !with.is_empty() { s.sweep.trouble = why }
+                    // The places are shown with the old name until there is a new one.
+                    with = text.clone()
+                    ready = false
+                }
+            }
+        }
+    }
+    let swap = if kind is .Words { index.read_swap(text, with, s.sweep.case, s.sweep.whole) } else { index.Swap {} }
+    let plans: Vec<Planned> = []
+    for d in s.books.docs {
+        let src = ""
+        let (edits, linked): (Vec<index.Edit>, Vec<bool>) = ([], [])
+        match kind {
+            .Words => {
+                if !d.may_hold(swap) { continue }
+                src = d.text()
+                for p in swap.places(src, note.front_end(src)) {
+                    edits.push(index.Edit { from: p.from, to: p.to, text: swap.with.clone() })
+                    linked.push(p.linked)
+                }
+            }
+            .Tag => {
+                if !ready || !d.tags.any({ t => t == std.text.lower(text) || t.starts_with("${std.text.lower(text)}/") }) { continue }
+                src = d.text()
+                let (all, clean) = note.rename_tag(src, text, with)
+                if !clean { s.sweep.odd.push(d.path.clone()) }
+                edits = as_edits(all)
+            }
+            .Key => {
+                if !ready || !d.low.contains(std.text.ascii_lower_str(text)) { continue }
+                src = d.text()
+                match note.rename_key(src, text, with) {
+                    .Ok(.Some(p)) => { edits = as_edits([p.clone()]) }
+                    .Ok(.None) => ()
+                    .Err(_) => s.sweep.odd.push(d.path.clone())
+                }
+            }
+        }
+        if edits.is_empty() { continue }
+        let ticked = [i >= linked.len() || !linked[i] for i in 0..edits.len()]
+        let print = print_all(src)
+        // What was left out stays left out while the new words are typed.
+        if same && old.get_cloned(d.path) is .Some(i) && was[i].print == print && was[i].ticked.len() == ticked.len() { ticked = was[i].ticked.clone() }
+        let in_links: u64 = 0
+        for l in linked { if l { in_links += 1 } }
+        plans.push(Planned { path: d.path.clone(), print, edits, ticked, linked: in_links })
+    }
+    plans.sort_by { a, b => std.Ord.cmp(std.text.lower(a.path), std.text.lower(b.path)) }
+    s.sweep.notes = move plans
+    let rows: Vec<SweepRow> = []
+    for n in 0..s.sweep.notes.len() {
+        rows.push(SweepRow { note: n })
+        for i in 0..s.sweep.notes[n].edits.len() { rows.push(SweepRow { note: n, at: .Some(i) }) }
+    }
+    s.sweep.lines = [.None for _ in rows]
+    if !same || s.sweep.chosen >= std.num.max(s.sweep.names.len(), rows.len()) {
+        s.sweep.chosen = 0
+        s.sweep.top = 0
+    }
+    s.sweep.rows = move rows
+}
+
+/// Whether there is something to do, and it can be done.
+fn State.may_sweep(s: State) -> bool { s.may_edit && s.sweep.work is .None && !s.sweep.stale && s.find.unread.is_empty() && s.sweep.trouble.is_empty() && s.sweep.names.is_empty() && s.sweep.ticked().0 > 0 }
+
+priv fn State.start_sweep(mut s: State) {
+    if !s.may_sweep() { return }
+    let plans: Vec<Planned> = []
+    let all: Vec<Planned> = []
+    std.mem.swap(mut all, mut s.sweep.notes)
+    for p in move all {
+        let edits = [p.edits[i].clone() for i in 0..p.edits.len() if p.ticked[i]]
+        if !edits.is_empty() { plans.push(Planned { path: p.path.clone(), print: p.print, edits, ticked: [] }) }
+    }
+    s.sweep.rows = []
+    s.sweep.lines = []
+    s.sweep.planned = ""
+    s.sweep.on = false
+    s.find.on = false
+    s.find.stale = true
+    s.begin_sweep(SweepWork { plans: move plans })
+}
+
+fn State.begin_sweep(mut s: State, move w: SweepWork) {
+    s.sweep.work = .Some(move w)
+    s.jobs.push(.Sweep)
+}
+
+/// How long to work on it between two frames.
+const SWEEP_NS: u64 = 40_000_000
+
+/// Changes some of the notes. True when files changed.
+fn State.run_work(mut s: State) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    let taken: Option<SweepWork> = .None
+    std.mem.swap(mut taken, mut s.sweep.work)
+    let .Some(w) = move taken else { return false }
+    let from = std.sys.Clock.now()
+    let total = match w.undo { .Some(u) => u.notes.len(), .None => w.plans.len() }
+    while w.at < total && std.sys.Clock.now() < from + SWEEP_NS {
+        let i = w.at
+        w.at += 1
+        if w.undo is .Some(u) {
+            let f = u.notes[i].clone()
+            match s.unchange(f) {
+                .Ok((n, lost)) => {
+                    w.count += n
+                    w.lost += lost
+                    if n > 0 { w.done.push(f) }
+                }
+                .Err(_) => w.missed.push(f.path.clone())
+            }
+        } else {
+            let p = w.plans[i].path.clone()
+            match s.change_note(p, w.plans[i].print, w.plans[i].edits) {
+                .Ok(f) => {
+                    w.count += f.back.len()
+                    w.done.push(f)
+                }
+                .Err(_) => w.missed.push(p)
+            }
+        }
+    }
+    if w.at < total {
+        s.notice = "Changing the notes: ${w.at} of $total."
+        s.sweep.work = .Some(move w)
+        s.jobs.push(.Sweep)
+        return true
+    }
+    s.end_work(move w)
+    true
+}
+
+/// Names for a message, the first few of them.
+fn some_names(paths: Vec<str>) -> str {
+    let few = [file_title(p) for p in paths[0..std.num.min(paths.len(), 4)]]
+    let text = std.text.join(few, ", ")
+    if paths.len() > few.len() { "$text and ${paths.len() - few.len()} more" } else { text }
+}
+
+priv fn State.end_work(mut s: State, move w: SweepWork) needs { save.Notes, vault.Files } {
+    let undone = w.undo is .Some(_)
+    let told = ""
+    if w.undo is .Some(u) {
+        told = "The last change in all notes is taken back."
+        if u.remake is .Some((path, text)) {
+            let outcome = save.Notes.create(path, text)
+            told = if outcome is .Done { "${file_title(path)} is a note of its own again." } else { "${file_title(path)} could not be made again. It is in the folder .trash." }
+        }
+        if w.lost > 0 { told = "$told ${count_of(w.lost, "place")} changed since, and stayed as they are." }
+    } else {
+        told = keys("Changed ${count_of(w.count, "place")} in ${count_of(w.done.len(), "note")}. Ctrl+Z takes it back.")
+        if w.done.is_empty() { told = "Nothing was changed." }
+    }
+    if !w.missed.is_empty() { told = "$told Left alone, because they changed meanwhile or cannot be written: ${some_names(w.missed)}." }
+    let touched = [f.path.clone() for f in w.done]
+    if undone { s.sweep.last = .None; s.renamed = .None } else if !w.done.is_empty() { s.may_go_back(Swept { notes: w.done.clone() }) }
+    s.heard(touched)
+    s.refresh(vault.list_all(s.lib.root))
+    s.notice = told
+}
+
+/// Keeps what was done, so that Ctrl+Z takes it back until something else is changed, and the palette after that.
+fn State.may_go_back(mut s: State, move done: Swept) {
+    s.sweep.last = .Some(move done)
+    s.renamed = .Some(Renamed { from: "", to: "", notes: [] })
+}
+
+/// False when there is nothing to take back.
+fn State.undo_sweep(mut s: State) -> bool {
+    if s.sweep.work is .Some(_) { return false }
+    let taken: Option<Swept> = .None
+    std.mem.swap(mut taken, mut s.sweep.last)
+    if taken is .None { return false }
+    s.renamed = .None
+    s.begin_sweep(SweepWork { undo: move taken })
+    true
+}
+
+/// Changes one note, in its draft if it has one, or in the file, and only while it says what it said when the change was planned.
+fn State.change_note(mut s: State, path: str, print: (u64, u32), edits: Vec<index.Edit>) -> Result<Followed, str> needs { save.Notes, vault.Files } {
+    if s.draft_at(path) is .Some(i) {
+        if s.drafts[i].needs_care() { return .Err("it has a conflict") }
+        let text = s.drafts[i].doc.to_str()
+        if print_all(text) != print { return .Err("it changed") }
+        s.put_in_draft(i, edits)
+        return .Ok(Followed { path: path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(text, edits) })
+    }
+    let text = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => return .Err("it cannot be read") }
+    if print_all(text) != print { return .Err("it changed") }
+    let after = index.apply(text, edits)
+    match save.Notes.write(path, text, after, true) {
+        .Done => .Ok(Followed { path: path.clone(), after, back: index.back(text, edits) })
+        .Changed { .. } => .Err("it changed")
+        .Failed { why } => .Err(why)
+    }
+}
+
+priv fn State.put_in_draft(mut s: State, i: u64, edits: Vec<index.Edit>) {
+    s.drafts[i].change(edits)
+    s.drafts[i].touch(s.now)
+    s.drafts[i].due_ns = 1
+    s.touched = true
+}
+
+/// Takes back what was changed in one note, but for places that were changed again. Returns how many went back and how many not.
+priv fn State.unchange(mut s: State, f: Followed) -> Result<(u64, u64), str> needs { save.Notes, vault.Files } {
+    if s.draft_at(f.path) is .Some(i) {
+        if s.drafts[i].needs_care() { return .Err("it has a conflict") }
+        let (edits, lost) = index.carry(f.after, s.drafts[i].doc.to_str(), f.back)
+        if !edits.is_empty() { s.put_in_draft(i, edits) }
+        return .Ok((edits.len(), lost))
+    }
+    for _ in 0..TRIES {
+        let text = match vault.read_note(s.lib.root, f.path) { .Ok(t) => t, .Err(_) => return .Err("it cannot be read") }
+        let (edits, lost) = index.carry(f.after, text, f.back)
+        if edits.is_empty() { return .Ok((0, lost)) }
+        match save.Notes.write(f.path, text, index.apply(text, edits), true) {
+            .Done => return .Ok((edits.len(), lost))
+            .Changed { .. } => ()
+            .Failed { why } => return .Err(why)
+        }
+    }
+    .Err("it changes all the time")
+}
+
+/// A note got another name: what can be taken back goes along.
+fn Sweep.moved(mut w: Sweep, from: str, to: str) {
+    let taken: Option<Swept> = .None
+    std.mem.swap(mut taken, mut w.last)
+    let .Some(l) = move taken else { return }
+    for f in mut l.notes { if f.path == from { f.path = to.clone() } }
+    w.last = .Some(move l)
+}
