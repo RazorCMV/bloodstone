@@ -114,6 +114,9 @@ priv fn State.show_view(mut s: State, i: u64, at: u64) {
     s.bases.sheets[i].folded = []
     s.bases.sheets[i].x = 0.0
     s.bases.sheets[i].all = false
+    // The rows still have the columns of the last view, and may be drawn once more before the new ones are there.
+    s.bases.sheets[i].lines = []
+    s.bases.sheets[i].cols = []
     let _ = s.bases.sheets[i].list.scroll_to(0)
     s.bases.sheets[i].age(.Table)
 }
@@ -135,12 +138,12 @@ fn State.cell_name(s: State, v: base.View, col: u64) -> Option<str> {
 priv fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.Id> {
     let v = s.bases.sheets[i].look() ?? return .None
     let name = s.cell_name(v, col) ?? return .None
-    if row >= s.bases.sheets[i].table.rows.len() { return .None }
+    if s.bases.sheets[i].old.rank() > 2 || row >= s.bases.sheets[i].table.rows.len() || col >= s.bases.sheets[i].table.rows[row].cells.len() { return .None }
     let file = s.bases.sheets[i].table.rows[row].file
     if file >= s.lib.notes || file >= s.bases.world.files.len() { return .None }
     let path = s.bases.world.files[file].path.clone()
     if s.bases.sheets[i].table.rows[row].cells[col] is .Yes { on } {
-        s.bases.edits.push(CellEdit { path, name, text: if on { "false" } else { "true" } })
+        s.bases.edits.push(CellEdit { path, name, was: .Some(if on { "true" } else { "false" }), text: if on { "false" } else { "true" } })
         return .None
     }
     s.bases.asked = .Some((path.clone(), name.clone()))
@@ -184,6 +187,7 @@ priv fn Draft.prop_at(d: Draft, name: str) -> Option<(u64, note.Prop)> {
 fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
     if s.bases.asked.clone() is .Some((path, name)) {
         s.bases.asked = .None
+        s.bases.was = .None
         let i = s.draft_for(path) ?? {
             s.ask.on = .None
             return true
@@ -195,6 +199,7 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
                 return true
             }
             s.ask.text = p.value.shown()
+            s.bases.was = .Some(s.ask.text.clone())
         }
         return true
     }
@@ -203,6 +208,12 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
     std.mem.swap(mut all, mut s.bases.edits)
     for e in all {
         let i = s.draft_for(e.path) ?? continue
+        let now: Option<str> = match s.drafts[i].prop_at(e.name) { .Some((_, p)) => .Some(p.value.shown()), .None => .None }
+        let may = match s.drafts[i].prop_at(e.name) { .Some((_, p)) => p.value.may_change(), .None => true }
+        if now != e.was || !may {
+            s.notice = "${e.name} changed in ${file_title(e.path)} in the meantime, so “${e.text}” was not written over it."
+            continue
+        }
         let was = s.drafts[i].doc.rev()
         let op = match s.drafts[i].prop_at(e.name) {
             .Some((at, p)) => Op.SetProp { at, name: p.name.clone(), text: e.text.clone() }
@@ -230,7 +241,7 @@ fn State.answer_cell(mut s: State, path: str, name: str) -> Option<str> {
             if note.add_prop(s.drafts[i].doc.to_str(), s.drafts[i].note.front, name, text) is .Err(why) { return .Some(why.clone()) }
         }
     }
-    s.bases.edits.push(CellEdit { path: path.clone(), name: name.clone(), text })
+    s.bases.edits.push(CellEdit { path: path.clone(), name: name.clone(), was: s.bases.was.clone(), text })
     .None
 }
 

@@ -129,6 +129,25 @@ test "a cell hears first what another program wrote" {
             s.refresh(vault.list_all("/v"))
             settle_base(mut s)
             assert s.bases.sheets[0].table.rows[1].cells[2] == base.Value.Num { n: 1.0 }
+            // What the field started with is gone, so nothing is written over the new value.
+            do_base(mut s, .Base { block: .None, act: .Cell { row: 1, col: 2 } })
+            assert s.ask.text == "1"
+            put("/v/B.md", "---\ndone: true\nsize: [\"a,b\", c]\n---\n")
+            do_base(mut s, .AskType { text: "5" })
+            do_base(mut s, .AskEnter)
+            assert file_text("/v/B.md") == "---\ndone: true\nsize: [\"a,b\", c]\n---\n" && s.notice.contains("“5”")
+            put("/v/B.md", "---\ndone: true\nsize: 1\n---\n")
+            s.heard(["B.md"])
+            s.refresh(vault.list_all("/v"))
+            settle_base(mut s)
+            // Views with other columns, one after another, are drawn before they are worked out.
+            for at in 0..s.bases.sheets[0].base.views.len() {
+                let _ = update(mut s, .Base { block: .None, act: .View { at } }, ui.Cmds.new<Msg>())
+                assert at == 0 || s.bases.sheets[0].lines.is_empty()
+                let _ = update(mut s, .Base { block: .None, act: .Cell { row: 0, col: 9 } }, ui.Cmds.new<Msg>())
+            }
+            let _ = update(mut s, .Base { block: .None, act: .View { at: 0 } }, ui.Cmds.new<Msg>())
+            settle_base(mut s)
             // Nobody may write without `--edit`.
             s.may_edit = false
             do_base(mut s, .Base { block: .None, act: .Cell { row: 1, col: 1 } })

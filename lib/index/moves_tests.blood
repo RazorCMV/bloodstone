@@ -53,3 +53,12 @@ test "whatever moves, every link leads to the same file as before" {
         }
     }
 }
+
+test "one change lies between two texts, and never cuts a letter" {
+    let texts = ["", "a", "- [ ] ä", "- [ ] ö", "- [x] ö ✅ 2026-12-29", "🌱🌿", "🌱🌱", "aaa", "aa"]
+    for a in texts { for b in texts {
+        let e = between(a, b)
+        assert "${a[0..e.from]}${e.text}${a[e.to..]}" == b
+    } }
+    assert between("one two", "one 2 two") == Edit { from: 4, to: 4, text: "2 " }
+}

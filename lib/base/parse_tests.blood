@@ -45,3 +45,5 @@ test "a formula of endless parts is refused" {
     }
     assert why(sum).contains("too many parts") && why(dots).contains("too many parts")
 }
+
+test "an unfinished object is a message" { for t in ["{", "{\"a\":1", "{\"a\":1,", "{\"a\":1, ", "{\"a\"", "{\"a\":"] { assert read_expr(t, [], false) is .Err(_) } }

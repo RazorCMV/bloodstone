@@ -245,6 +245,8 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
             }
         }
         .Err(_) => {
+            // The words in a board's field are all that is left of it.
+            if s.leaves_field(path) { let _ = s.run_late() }
             if !s.drafts[i].is_dirty() && !s.pane.editing { return false }
             let _ = s.drafts[i].hear(.None)
         }

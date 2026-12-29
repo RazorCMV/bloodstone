@@ -261,6 +261,8 @@ pub fn Placed.point_of(p: Placed, text: str, at: u64, width: |str, f32, Face| ->
     let .Some(i) = found else { return (0.0, 0) }
     let r = p.runs[i]
     let to = std.num.min(at, r.end.to_u64())
+    // A place that was found in an older text may lie inside a letter of this one.
+    while to > r.start.to_u64() && !text.is_char_boundary(to) { to -= 1 }
     let before = text[r.start.to_u64()..to].clone()
     (r.x + if to == r.end.to_u64() { r.w } else if before.is_empty() { 0.0 } else { width(before, r.size, r.face) }, r.line.to_u64())
 }

@@ -5,6 +5,18 @@ namespace index
 @derive(Eq, Show)
 pub struct Edit { from: u64, to: u64, text: str }
 
+/// The one change that makes `new` out of `old`, as short as whole letters allow.
+pub fn between(old: str, new: str) -> Edit {
+    let least = std.num.min(old.len(), new.len())
+    let from: u64 = 0
+    while from < least && old.byte(from) == new.byte(from) { from += 1 }
+    while !old.is_char_boundary(from) || !new.is_char_boundary(from) { from -= 1 }
+    let tail: u64 = 0
+    while tail < least - from && old.byte(old.len() - 1 - tail) == new.byte(new.len() - 1 - tail) { tail += 1 }
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) { tail -= 1 }
+    Edit { from, to: old.len() - tail, text: new[from..new.len() - tail].clone() }
+}
+
 /// A note that moves. `old` knows the files as they were, and `new` as they will be; a file has the same place in both.
 pub struct Move { old: Index, new: Index, from: str, to: str }
 

@@ -338,6 +338,7 @@ priv fn Parser.object(mut p: Parser) -> Result<Expr, str> {
     while !p.take("}") {
         if p.at >= p.src.len() { return .Err("a } is missing") }
         if !all.is_empty() && !p.take(",") { return .Err("a comma or a } is missing before ${p.next_sign()}") }
+        if p.at >= p.src.len() { return .Err("a } is missing") }
         let c = p.src.byte(p.at)
         let key = if c == '"' || c == '\'' { match p.quoted_text(c) { .Ok(e) => if e.op is .Text { text } { text.clone() } else { "" }, .Err(why) => return .Err(why) } } else { p.name() }
         if !p.take(":") { return .Err("a colon is missing behind $key") }

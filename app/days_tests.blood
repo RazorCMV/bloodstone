@@ -266,3 +266,39 @@ test "taking back ticks never takes back what was written between them" {
         }
     }
 }
+
+test "a tick is not taken back when the note was read anew since" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/n.md", "- [ ] a\n")
+            let s = desk("- [ ] a\n")
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            s.tasks.jobs.push(Turning { path: "n.md", nth: 0, raw: "- [ ] a", start: 0, when: .Someday, day: .None })
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            put("/e/n.md", "- [x] a\nFrom elsewhere\n")
+            s.refresh(vault.list_all("/e"))
+            let i = s.draft_at("n.md") ?? 99
+            s.drafts[i].change([index.Edit { from: 0, to: 0, text: "Pasted\n" }])
+            s.tasks.undo = true
+            day_step(mut s, .Noted)
+            assert draft_text(s) == "Pasted\n- [x] a\nFrom elsewhere\n"
+        }
+    }
+}
+
+test "words in a board's field survive when another program takes the file away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(PLAN)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            s.write_lane_card(0, .None)
+            let _ = update(mut s, .Board { act: .Type { text: "keep me" } }, ui.Cmds.new<Msg>())
+            try { std.sys.Fs.remove("/e/n.md")? } catch { std.sys.IoError { .. } => assert false }
+            s.refresh(vault.list_all("/e"))
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            assert s.drafts.any({ d => d.path == "n.md" && d.doc.to_str().contains("keep me") })
+        }
+    }
+}

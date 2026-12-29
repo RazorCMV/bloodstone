@@ -54,8 +54,8 @@ pub enum Line {
     More { n: u64 }
 }
 
-/// A new value for a property, from a cell.
-pub struct CellEdit { path: str, name: str, text: str }
+/// A new value for a property, from a cell that showed `was`.
+pub struct CellEdit { path: str, name: str, was: Option<str>, text: str }
 
 pub struct Bases {
     world: base.World = base.World {}
@@ -76,6 +76,8 @@ pub struct Bases {
     edits: Vec<CellEdit> = []
     /// The property whose value the open question still needs.
     asked: Option<(str, str)> = .None
+    /// The value that question started with.
+    was: Option<str> = .None
     /// The notes that cells changed, and their text after it.
     undo: Vec<(str, str)> = []
     covers: Vec<str> = []

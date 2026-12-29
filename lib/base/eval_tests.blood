@@ -79,3 +79,8 @@ test "names are sorted like people do it" {
     all.sort_by() { a, b => by_name(a, b) }
     assert all == ["a", "b", "C", "note 2", "Note 10"]
 }
+
+test "a length of time that is too long is a message" {
+    for t in ["number(duration(\"1 month\") * 10000000000)", "duration(\"1 week\") * 100000000000000", "duration(\"9999999 weeks\") * 9999999999", "duration(\"1d\") / 0.0000000000000000001"] { assert run(t, 0).contains("too long") }
+    assert run("number(duration(\"1 day\") * 2)", 0) == "number 172800000"
+}

@@ -61,6 +61,16 @@ pub fn read_date(text: str) -> Option<(i64, bool)> {
 @derive(Copy, Eq, Show)
 pub struct Span { months: i64 = 0, ms: i64 = 0 }
 
+/// Longer than any calendar, and short enough that no sum of two leaves the numbers there are.
+const MOST_MS: i64 = 10000000000000000
+const MOST_MONTHS: i64 = 1000000000
+
+/// A length of time that was worked out, unless it is too long to go on with.
+priv fn span_of(months: f64, ms: f64) -> Value {
+    if !(std.f64.abs(months) <= MOST_MONTHS.to_f64() && std.f64.abs(ms) <= MOST_MS.to_f64()) { return broken("this length of time is too long") }
+    .Span { span: Span { months: months.to_i64(), ms: ms.to_i64() } }
+}
+
 /// Reads `1 week`, `-2h` or `1d 12h`.
 pub fn read_span(text: str) -> Option<Span> {
     let out = Span {}
@@ -95,6 +105,7 @@ pub fn read_span(text: str) -> Option<Span> {
         }
         if std.f64.abs(n) > 1.0e7 { return .None }
         if unit == 0.0 { out.months += std.f64.round(if text.byte(start) == 'y' { n * 12.0 } else { n }).to_i64() } else { out.ms += std.f64.round(n * unit).to_i64() }
+        if std.i64.abs(out.ms) > MOST_MS || std.i64.abs(out.months) > MOST_MONTHS { return .None }
         any = true
     }
     if any { .Some(out) } else { .None }

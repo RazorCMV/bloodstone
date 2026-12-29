@@ -237,7 +237,10 @@ fn State.run_late(mut s: State) -> bool needs { vault.Files } {
     let late: Vec<LateJob> = []
     std.mem.swap(mut late, mut s.late)
     let changed = false
-    for l in move late { if s.draft_at(l.path) is .Some(i) && s.do_board_job(i, l.job) { changed = true } }
+    for l in move late {
+        let at: Option<u64> = match s.draft_at(l.path) { .Some(i) => .Some(i), .None => s.fresh_draft(l.path) }
+        if at is .Some(i) && s.do_board_job(i, l.job) { changed = true }
+    }
     changed
 }
 
