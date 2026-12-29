@@ -54,7 +54,7 @@ priv fn try_it(name: str, script: str) -> (News, str) needs { std.sys.Process, s
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     let said = make_map(Job { root: "$top/v", place: Place { home: top.clone(), path: "$top/bin", out: "$top/out" } }, ends)
     ends.release()
-    let told: Option<str> = try { std.sys.Fs.read_text("$top/out/told")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+    let told: Option<str> = try { .Some(std.sys.Fs.read_text("$top/out/told")?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
     std.sys.Fs.remove_tree(top)?
     (move said, told ?? "")
 }
