@@ -1,0 +1,81 @@
+/// For pictures and checks of bases: brings one into a state worth looking at, and times them.
+namespace bloodsidian
+
+/// Whether files are still read for a base on show.
+fn State.reads_facts(s: State) -> bool { !s.needs_of(s.pane, s.right).is_empty() && !(s.bases.unread.is_empty() && !s.bases.check) }
+
+/// The states that `--show` can draw. False when `name` is none of them.
+fn State.show_base(mut s: State, name: str) -> bool {
+    let block: Option<u64> = if s.pane.sheet() is .Base { .None } else { s.pane.reader.page.note.blocks.find_index() { b => is_base(b) } }
+    let i = s.sheet_of(block) ?? return false
+    let views = s.bases.sheets[i].base.views.clone()
+    match name {
+        "cards" => { if views.find_index({ v => v.look is .Cards }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
+        "list" => { if views.find_index({ v => v.look is .List }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
+        "groups" => { if views.find_index({ v => v.group is .Some(_) }) is .Some(at) { let _ = s.act_on_base(block, .View { at }) } }
+        "sorted" => {
+            let _ = s.act_on_base(block, .Sort { col: 0 })
+            let _ = s.act_on_base(block, .Sort { col: 0 })
+            let _ = s.act_on_base(block, .Find { text: "ea" })
+        }
+        "cell" => {
+            let v = s.bases.sheets[i].look() ?? return true
+            // The first property that asks for a text, and no box that is ticked at once.
+            for col in 0..v.order.len() {
+                if s.cell_name(v, col) is .None || s.bases.sheets[i].table.rows.is_empty() || s.bases.sheets[i].table.rows[0].cells[col] is .Yes { .. } { continue }
+                let _ = s.act_on_base(block, .Cell { row: 0, col })
+                break
+            }
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn draw_once(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files } {
+    let _ = ready(mut s, sh)
+    w.invalidate()
+    let kind = w.step_host_with(s, mut sh, draw)
+    let _ = sh.present_offscreen(mut w, kind, false)
+}
+
+/// Opens every base, each of its views, and scrolls and searches the first one. Says how long that takes.
+fn time_bases(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files, std.sys.Stdio } {
+    let all = [p.clone() for p in s.openable() if sheet_of(p) is .Base]
+    for path in all {
+        s.open(path, "", true)
+        let from = std.perf.now_ns()
+        draw_once(mut s, mut sh, mut w)
+        while s.reads_facts() { let _ = ready(mut s, sh) }
+        draw_once(mut s, mut sh, mut w)
+        let i = s.sheet_of(.None) ?? continue
+        std.sys.Stdio.eprintln("base $path: ${s.bases.sheets[i].base.views.len()} views, open after ${(std.perf.now_ns() - from) / 1000} µs, with ${s.bases.world.files.len()} files read")
+        if !s.bases.sheets[i].trouble.is_empty() { std.sys.Stdio.eprintln("  ${s.bases.sheets[i].trouble}") }
+        for k in 0..s.bases.sheets[i].base.views.len() {
+            let _ = s.act_on_base(.None, .View { at: k })
+            s.bases.sheets[i].age(.Table)
+            let a = std.perf.now_ns()
+            let _ = ready(mut s, sh)
+            let b = std.perf.now_ns()
+            draw_once(mut s, mut sh, mut w)
+            let slow: u64 = 0
+            let sum: u64 = 0
+            for f in 0..200 {
+                let _ = update(mut s, .ScrollNote { dy: if f < 100 { 40.0 } else { 900.0 } }, ui.Cmds.new<Msg>())
+                let c = std.perf.now_ns()
+                draw_once(mut s, mut sh, mut w)
+                let took = std.perf.now_ns() - c
+                slow = std.num.max(slow, took)
+                sum += took
+            }
+            let c = std.perf.now_ns()
+            let _ = s.act_on_base(.None, .Find { text: "1" })
+            let _ = ready(mut s, sh)
+            let d = std.perf.now_ns()
+            let _ = s.act_on_base(.None, .FindClose)
+            let v = s.bases.sheets[i].base.views[k]
+            std.sys.Stdio.eprintln("  ${v.name}: ${s.bases.sheets[i].table.rows.len()} rows worked out in ${(b - a) / 1000} µs, searched in ${(d - c) / 1000} µs, a scrolled frame ${sum / 200000} µs, worst ${slow / 1000} µs")
+        }
+        s.close_tab()
+    }
+}

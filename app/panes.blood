@@ -25,6 +25,8 @@ pub struct Pane {
     board: BoardView = BoardView {}
     /// The canvas, when the tab shows one.
     canvas: Desk = Desk {}
+    /// The side it was on in the last frame.
+    right: bool = false
 }
 
 /// The path of the open note, or nothing.
@@ -74,6 +76,7 @@ fn State.close_side(mut s: State) {
     s.stop_writing()
     // Of what was still to be done there, only what was typed counts.
     let gone = s.right
+    s.bases.close_side(gone)
     s.ops.retain() { w => w.right != gone || w.op.is_writing() }
     for w in mut s.ops { w.right = false }
     s.flip()
@@ -95,6 +98,7 @@ pub fn State.pictures(s: State) -> Vec<str> {
     let out = s.pane.pictures()
     if s.peek.on { for p in s.peek.pane.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     if s.unused_picture() is .Some(p) { out.push(p) }
+    for p in s.bases.covers { if !out.contains(p) { out.push(p.clone()) } }
     if s.other is .Some(o) { for p in o.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     out
 }
@@ -121,7 +125,7 @@ fn State.divide(mut s: State, x: f32) {
 /// A message that came from one side. Scrolling with the wheel works without moving the keyboard there.
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.other is .None || s.right == right { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } | .Base { act: .Scroll { .. }, .. } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()
@@ -142,6 +146,10 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     v.scope(side_key(right), { move msg => Msg.At { right, msg: std.Box.new(move msg) } }) { mut v =>
         v.col("pane", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
             draw_tabs(s, p, right, mut v)
+            if p.sheet() is .Base {
+                draw_base_tab(s, p, right, mut v)
+                return
+            }
             if s.on_board(p) {
                 draw_board(s, p, w, mut v)
                 return
@@ -151,10 +159,10 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
                 v.col("reader", ui.Box { h: .Fill, pad: ui.Insets { left: gap, right: gap } }) { mut v =>
                     draw_agent_marks(s, p, gap, mut v)
                     if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else {
-                        match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), .Note => draw_reader(s, p, mut v) }
+                        match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), _ => draw_reader(s, p, mut v) }
                     }
                 }
-                v.on_input() { move e => match p.sheet() { .Canvas => canvas_input(s, p, e), .Note => note_input(s, p, e, gap) } }
+                v.on_input() { move e => match p.sheet() { .Canvas => canvas_input(s, p, e), _ => note_input(s, p, e, gap) } }
                 if s.shows_sections() { draw_around(s, s.look.space.sections, mut v) }
             }
         }

@@ -160,6 +160,10 @@ pub struct Spaces {
     track: f32 = 320.0
     track_line: f32 = 4.0
     knob: f32 = 16.0
+    /// Bases: a row of a table, the least width of a card, and the room for the title of a base in a tab of its own.
+    base_row: f32 = 36.0
+    card: f32 = 230.0
+    base_top: f32 = 74.0
     /// How far quick open moves while it appears.
     quick_drop: f32 = 6.0
     corner: f32 = 8.0

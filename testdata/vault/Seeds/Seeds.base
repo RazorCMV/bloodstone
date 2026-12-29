@@ -1,0 +1,66 @@
+# The seed box. Every note in this folder with the tag seed is a row.
+filters:
+  and:
+    - file.inFolder("Seeds")
+    - file.hasTag("seed")
+formulas:
+  ready: sow + (days + " days")
+  worth: packets * price
+properties:
+  file.name:
+    displayName: Seed
+  formula.ready:
+    displayName: Ready
+  formula.worth:
+    displayName: Worth
+views:
+  - type: table
+    name: All seeds
+    order:
+      - file.name
+      - kind
+      - sown
+      - sow
+      - formula.ready
+      - packets
+      - formula.worth
+      - beside
+      - tags
+    sort:
+      - property: sow
+        direction: ASC
+    summaries:
+      packets: Sum
+      formula.worth: Sum
+      sown: Checked
+  - type: cards
+    name: Gallery
+    image: cover
+    order:
+      - file.name
+      - latin
+      - sow
+      - days
+      - sown
+  - type: table
+    name: By kind
+    groupBy:
+      property: kind
+      direction: ASC
+    order:
+      - file.name
+      - latin
+      - days
+      - packets
+    summaries:
+      packets: Sum
+      days: Average
+  - type: list
+    name: Still to sow
+    filters:
+      not:
+        - sown
+    order:
+      - file.name
+      - sow
+      - kind

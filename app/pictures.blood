@@ -18,6 +18,8 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
     /// What plays in steps, and the timeline that is held.
     plays: Vec<Play> = []
     held: Option<PlayKey> = .None
+    /// How high the bases in notes are.
+    tall: std.Map<str, f32> = std.Map.new()
     /// Nothing moves.
     still: bool = false
     seen: Vec<Seen> = []

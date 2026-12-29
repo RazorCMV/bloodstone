@@ -94,7 +94,7 @@ priv fn hex(rgb: u32) -> str {
     out
 }
 
-priv fn color_from(text: str) -> Option<u32> {
+pub fn color_from(text: str) -> Option<u32> {
     if text.len() != 7 || text.byte(0) != '#' { return .None }
     let n: u32 = 0
     for i in 1..7 {

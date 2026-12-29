@@ -1,6 +1,10 @@
 /// The only door to the disk. The app gets this service and not `std.sys.Fs`, so it cannot write.
 namespace vault
 
+/// What the disk says about a file without reading it. `changed` is in milliseconds since 1970.
+@derive(Copy, Eq, Show)
+pub struct About { size: u64, changed: i64 }
+
 pub shareable service Files {
     fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError }
     fn read(path: str) -> Vec<u8> fails { std.sys.IoError }
@@ -10,6 +14,7 @@ pub shareable service Files {
     fn resolve(path: str) -> str fails { std.sys.IoError }
     /// When the file was changed last, in nanoseconds since 1970.
     fn changed(path: str) -> i64 fails { std.sys.IoError }
+    fn about(path: str) -> About fails { std.sys.IoError }
 }
 
 pub layer Files.Disk: Files needs { std.sys.Fs } {
@@ -18,4 +23,8 @@ pub layer Files.Disk: Files needs { std.sys.Fs } {
     fn read_small(path: str, most: u64) -> std.bytes.Bytes fails { std.sys.IoError } { std.sys.Fs.read_regular_bounded(path, most)? }
     fn resolve(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.resolve(path)? }
     fn changed(path: str) -> i64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.modified.ns }
+    fn about(path: str) -> About fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        About { size: st.len, changed: st.modified.ns / 1_000_000 }
+    }
 }

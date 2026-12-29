@@ -1,0 +1,244 @@
+/// Fills a view with the files that belong in it.
+namespace base
+
+pub struct Row {
+    file: u64
+    cells: Vec<Value>
+    cover: Value = .Nothing
+    /// Its place in `Table.parts`.
+    part: u64 = 0
+}
+
+/// Rows that belong together. `from` and `to` count in the rows as they are shown.
+pub struct Group { name: str, from: u64, to: u64, sums: Vec<str> = [] }
+
+/// The files of a view, sorted, and what is worked out for each of them.
+pub struct Table {
+    rows: Vec<Row> = []
+    /// The value of each group, in order. One stands for everything when the view has no groups.
+    parts: Vec<Value> = []
+    /// How many files there were before the limit of the view.
+    found: u64 = 0
+    /// How many files are missing because a filter could not be worked out for them, and why for the first of them.
+    unsure: u64 = 0
+    why: str = ""
+}
+
+/// What of a table is shown: the order of its rows after sorting and searching, and the groups.
+pub struct Shown { order: Vec<u64> = [], groups: Vec<Group> = [], sums: Vec<str> = [] }
+
+/// Whether a file passes. An error only matters when nothing else decides.
+priv fn World.passes(w: World, all: Formulas, f: Filter, row: u64, this: u64) -> Result<bool, str> {
+    match f {
+        .Test { e } => {
+            let s = Spot { row, this }
+            let v = w.eval(all, mut s, [], e)
+            if v is .Broken { why } { .Err(why.clone()) } else { .Ok(v.truthy()) }
+        }
+        .All { of } => {
+            let trouble: Option<str> = .None
+            for one in of { match w.passes(all, one, row, this) { .Ok(on) => if !on { return .Ok(false) }, .Err(why) => trouble = .Some(why) } }
+            if trouble is .Some(why) { .Err(why.clone()) } else { .Ok(true) }
+        }
+        .Any { of } => {
+            let trouble: Option<str> = .None
+            for one in of { match w.passes(all, one, row, this) { .Ok(on) => if on { return .Ok(true) }, .Err(why) => trouble = .Some(why) } }
+            if trouble is .Some(why) { .Err(why.clone()) } else { .Ok(false) }
+        }
+        .None { of } => {
+            let trouble: Option<str> = .None
+            for one in of { match w.passes(all, one, row, this) { .Ok(on) => if on { return .Ok(false) }, .Err(why) => trouble = .Some(why) } }
+            if trouble is .Some(why) { .Err(why.clone()) } else { .Ok(true) }
+        }
+    }
+}
+
+/// Works out a view. `this` is the file that shows the base.
+pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
+    let t = Table {}
+    let keyed: Vec<(Row, Value, Vec<Value>)> = []
+    for i in 0..w.files.len() {
+        let ok = w.lets(mut t, b, b.filter, i, this) && w.lets(mut t, b, v.filter, i, this)
+        if !ok { continue }
+        let row = Row { file: i, cells: [w.cell(b, c, i, this) for c in v.order] }
+        if v.cover is .Some(c) { row.cover = w.cell(b, c, i, this) }
+        let value: Value = if v.group is .Some(c) { w.cell(b, c, i, this) } else { .Nothing }
+        if value.is_empty() { value = .Nothing }
+        if v.groups is .Some(wanted) && v.group is .Some(_) {
+            let place = w.place(wanted, value) ?? continue
+            row.part = place
+        }
+        keyed.push((row, value, [w.cell(b, c, i, this) for (c, _) in v.sort]))
+    }
+    keyed.sort_by() { x, y =>
+        if x.0.part != y.0.part { return if x.0.part < y.0.part { .Less } else { .Greater } }
+        let first = w.sorted(x.1, y.1, v.group_down)
+        if first != .Equal { return first }
+        for i in 0..v.sort.len() {
+            let o = w.sorted(x.2[i], y.2[i], v.sort[i].1)
+            if o != .Equal { return o }
+        }
+        let o = by_name(bare_name(w.files[x.0.file].path), bare_name(w.files[y.0.file].path))
+        if o != .Equal { o } else { std.text.cmp(w.files[x.0.file].path, w.files[y.0.file].path) }
+    }
+    t.found = keyed.len()
+    let most = std.num.min(v.limit ?? t.found, t.found)
+    if v.groups is .Some(wanted) && v.group is .Some(_) { t.parts = wanted.clone() }
+    let known = !t.parts.is_empty()
+    for i in 0..most {
+        let (_, value, _) = keyed[i]
+        if !known && (t.parts.is_empty() || !w.same(t.parts[t.parts.len() - 1], value)) { t.parts.push(value.clone()) }
+        if !known { keyed[i].0.part = t.parts.len() - 1 }
+    }
+    let at: u64 = 0
+    for (row, _, _) in move keyed {
+        if at >= most { break }
+        t.rows.push(row)
+        at += 1
+    }
+    t
+}
+
+priv fn World.place(w: World, wanted: Vec<Value>, value: Value) -> Option<u64> {
+    for i in 0..wanted.len() { if w.same(wanted[i], value) { return .Some(i) } }
+    .None
+}
+
+/// Whether a filter lets a file through. Files it fails for are counted.
+priv fn World.lets(w: World, mut t: Table, b: Base, f: Option<Filter>, row: u64, this: u64) -> bool {
+    let .Some(one) = f else { return true }
+    match w.passes(b.formulas, one, row, this) {
+        .Ok(on) => on
+        .Err(why) => {
+            t.unsure += 1
+            if t.why.is_empty() { t.why = "${last_part(w.files[row].path)}: $why" }
+            false
+        }
+    }
+}
+
+priv fn World.cell(w: World, b: Base, c: Column, row: u64, this: u64) -> Value {
+    let s = Spot { row, this }
+    w.eval(b.formulas, mut s, [], c.e)
+}
+
+/// The rows that hold every word of `search`, sorted by a column if one was clicked, in their groups.
+pub fn World.shown(w: World, b: Base, v: View, t: Table, sort: Option<(u64, bool)>, search: str, this: u64) -> Shown {
+    let words = [one.clone() for one in std.text.lower(search).split(" ") if !one.is_empty()]
+    let out = Shown {}
+    for i in 0..t.rows.len() { if words.is_empty() || w.row_holds(v, t.rows[i], words) { out.order.push(i) } }
+    if sort is .Some((c, down)) && c < v.order.len() {
+        out.order.sort_by() { x, y =>
+            let (p, q) = (t.rows[x].part, t.rows[y].part)
+            if p != q { return if p < q { .Less } else { .Greater } }
+            let o = w.sorted(t.rows[x].cells[c], t.rows[y].cells[c], down)
+            if o != .Equal { o } else if x < y { .Less } else { .Greater }
+        }
+    }
+    if v.group is .Some(_) {
+        let at: u64 = 0
+        for part in 0..t.parts.len() {
+            let from = at
+            while at < out.order.len() && t.rows[out.order[at]].part == part { at += 1 }
+            if at == from && !words.is_empty() { continue }
+            let name = w.cell_text(t.parts[part])
+            out.groups.push(Group { name: if t.parts[part].is_empty() { "Nothing" } else { name }, from, to: at, sums: w.sums(b, v, t, out.order, from, at, this) })
+        }
+    }
+    out.sums = w.sums(b, v, t, out.order, 0, out.order.len(), this)
+    out
+}
+
+/// A value as a cell shows it: files by their name.
+pub fn World.cell_text(w: World, v: Value) -> str {
+    match v {
+        .File { at } => if at < w.files.len() { bare_name(w.files[at].path) } else { "" }
+        .Yes { on } => if on { "Yes" } else { "No" }
+        .List { all } => std.text.join([w.cell_text(one) for one in all], ", ")
+        _ => w.text(v)
+    }
+}
+
+priv fn World.row_holds(w: World, v: View, row: Row, words: Vec<str>) -> bool {
+    let all: str = ""
+    for c in row.cells {
+        all.push(std.text.lower(w.cell_text(c)))
+        all.push("\n")
+    }
+    for one in words { if !all.contains(one) { return false } }
+    true
+}
+
+/// The summaries below some rows, one for each column. Empty where a column has none.
+priv fn World.sums(w: World, b: Base, v: View, t: Table, order: Vec<u64>, from: u64, to: u64, this: u64) -> Vec<str> {
+    if v.sums.is_empty() { return [] }
+    let out: Vec<str> = []
+    for c in 0..v.order.len() {
+        let text: str = ""
+        for (id, name) in v.sums {
+            if id != v.order[c].id { continue }
+            text = w.cell_text(w.sum(b, name, [t.rows[order[i]].cells[c].clone() for i in from..to], this))
+        }
+        out.push(text)
+    }
+    out
+}
+
+/// One summary of a column. Values of other kinds are left out, as Obsidian does.
+fn World.sum(w: World, b: Base, name: str, values: Vec<Value>, this: u64) -> Value {
+    for (own, e) in b.sums {
+        if own != name { continue }
+        let s = Spot { row: this, this, left: 5000000 }
+        return w.eval(b.formulas, mut s, values, e)
+    }
+    let numbers = [n for one in values if one is .Num { n }]
+    let dates = [at for one in values if one is .Date { at, .. }]
+    match name {
+        "Checked" => return count([on for one in values if one is .Yes { on } && on].len())
+        "Unchecked" => return count([on for one in values if one is .Yes { on } && !on].len())
+        "Empty" => return count([true for one in values if one.is_empty()].len())
+        "Filled" => return count([true for one in values if !one.is_empty()].len())
+        "Count" => return count(values.len())
+        "Unique" => return count(w.unique([one.clone() for one in values if !one.is_empty()]).len())
+        _ => {}
+    }
+    if name == "Earliest" || name == "Latest" || (name == "Range" && numbers.is_empty()) {
+        if dates.is_empty() { return .Nothing }
+        let (low, high) = (dates[0], dates[0])
+        for d in dates {
+            low = std.num.min(low, d)
+            high = std.num.max(high, d)
+        }
+        if name == "Range" { return .Span { span: Span { ms: high - low } } }
+        let at = if name == "Latest" { high } else { low }
+        return .Date { at, timed: at % DAY != 0 }
+    }
+    if numbers.is_empty() { return .Nothing }
+    let sum: f64 = 0.0
+    let (low, high) = (numbers[0], numbers[0])
+    for n in numbers {
+        sum += n
+        low = std.f64.min(low, n)
+        high = std.f64.max(high, n)
+    }
+    let mean = sum / numbers.len().to_f64()
+    let n: f64 = match name {
+        "Sum" => sum
+        "Min" => low
+        "Max" => high
+        "Range" => high - low
+        "Median" => {
+            numbers.sort_by() { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+            let half = numbers.len() / 2
+            if numbers.len() % 2 == 1 { numbers[half] } else { (numbers[half - 1] + numbers[half]) / 2.0 }
+        }
+        "Stddev" => {
+            let apart: f64 = 0.0
+            for one in numbers { apart += (one - mean) * (one - mean) }
+            std.f64.sqrt(apart / numbers.len().to_f64())
+        }
+        _ => mean
+    }
+    // Two places are enough to compare, and fit below a column.
+    .Num { n: if name == "Average" || name == "Stddev" || name == "Median" { std.f64.floor(n * 100.0 + 0.5) / 100.0 } else { n } }
+}

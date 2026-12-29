@@ -1,0 +1,378 @@
+/// What a cell can hold, and how two of them compare.
+namespace base
+
+@derive(Eq, Show)
+pub enum Value {
+    Nothing
+    Num { n: f64 }
+    Yes { on: bool }
+    Text { text: str }
+    /// Milliseconds since 1970 in local time. `timed` when it has a time of day.
+    Date { at: i64, timed: bool }
+    Span { span: Span }
+    List { all: Vec<Value> }
+    /// A link into the vault, as it was written in the file `home`. `shown` is empty when it has no text of its own.
+    Link { to: str, shown: str, home: u64 }
+    Web { url: str, shown: str }
+    /// A picture: a web address or the name of a file.
+    Image { of: str, home: u64 }
+    /// A file, by its place in `World.files`.
+    File { at: u64 }
+    Object { keys: Vec<str>, all: Vec<Value> }
+    Pattern { src: str, flags: str }
+    /// It could not be worked out.
+    Broken { why: str }
+}
+
+/// What is known about one file.
+@derive(Eq, Show)
+pub struct Fact {
+    path: str
+    size: u64 = 0
+    /// When it was made and changed, in local milliseconds, if that is known.
+    made: Option<i64> = .None
+    changed: Option<i64> = .None
+    props: Vec<(str, Value)> = []
+    /// With `#` in front.
+    tags: Vec<str> = []
+    links: Vec<str> = []
+    embeds: Vec<str> = []
+}
+
+/// The vault as filters and formulas see it. `index` was made from the same paths in the same order.
+pub struct World {
+    files: Vec<Fact> = []
+    index: index.Index = index.Index {}
+    now: i64 = 0
+    /// Where the links of each file lead, and which files lead to it. Only there after `tie`.
+    out: Vec<Vec<u64>> = []
+    into: Vec<Vec<u64>> = []
+}
+
+/// Follows every link once. Without it each question about links follows them again.
+pub fn World.tie(mut w: World) {
+    w.out = [[] for _ in 0..w.files.len()]
+    w.into = [[] for _ in 0..w.files.len()]
+    for i in 0..w.files.len() {
+        for l in w.files[i].links {
+            let to = w.find(l, i) ?? continue
+            if to >= w.files.len() || w.out[i].contains(to) { continue }
+            w.out[i].push(to)
+            w.into[to].push(i)
+        }
+    }
+}
+
+/// What kind of value this is, for messages.
+pub fn Value.kind(v: Value) -> str {
+    match v {
+        .Nothing => "nothing"
+        .Num { .. } => "a number"
+        .Yes { .. } => "a yes or no"
+        .Text { .. } => "text"
+        .Date { .. } => "a date"
+        .Span { .. } => "a length of time"
+        .List { .. } => "a list"
+        .Link { .. } => "a link"
+        .Web { .. } => "a web address"
+        .Image { .. } => "a picture"
+        .File { .. } => "a file"
+        .Object { .. } => "an object"
+        .Pattern { .. } => "a pattern"
+        .Broken { .. } => "an error"
+    }
+}
+
+/// The name that `isType` has for it.
+fn Value.type_name(v: Value) -> str {
+    match v {
+        .Nothing => "null"
+        .Num { .. } => "number"
+        .Yes { .. } => "boolean"
+        .Text { .. } => "string"
+        .Date { .. } => "date"
+        .Span { .. } => "duration"
+        .List { .. } => "list"
+        .Link { .. } => "link"
+        .Web { .. } => "url"
+        .Image { .. } => "image"
+        .File { .. } => "file"
+        .Object { .. } => "object"
+        .Pattern { .. } => "regexp"
+        .Broken { .. } => "error"
+    }
+}
+
+/// A number without needless digits: `3`, `2.5`, `0.3`.
+pub fn number_shown(n: f64) -> str {
+    if std.f64.is_nan(n) || std.f64.is_infinite(n) { return "not a number" }
+    if std.f64.abs(n) >= 1.0e15 || (n != 0.0 && std.f64.abs(n) < 1.0e-9) { return "$n" }
+    // Adding 0.1 and 0.2 leaves a rest that nobody wants to see.
+    let size = std.f64.abs(n)
+    let places: u64 = if size < 1000.0 { 12 } else if size < 1000000.0 { 9 } else { 5 }
+    let s = std.text.fmt_f64_fixed(n, places)
+    let end = s.len()
+    while s.byte(end - 1) == '0' { end -= 1 }
+    if s.byte(end - 1) == '.' { end -= 1 }
+    if s[0..end] == "-0" { "0" } else { s[0..end].clone() }
+}
+
+pub fn last_part(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+
+/// The name without its ending.
+pub fn bare_name(path: str) -> str {
+    let name = last_part(path)
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name.byte(i) == '.' { return name[0..i].clone() }
+    }
+    name
+}
+
+pub fn ending(path: str) -> str {
+    let name = last_part(path)
+    let bare = bare_name(path)
+    if bare.len() < name.len() { name[bare.len() + 1..].clone() } else { "" }
+}
+
+/// The file a link leads to.
+pub fn World.find(w: World, to: str, home: u64) -> Option<u64> {
+    let name = index.split_target(to).name
+    if name.is_empty() { return if home < w.files.len() { .Some(home) } else { .None } }
+    w.index.find(name, if home < w.files.len() { w.files[home].path } else { "" })
+}
+
+/// How a value looks as text.
+pub fn World.text(w: World, v: Value) -> str {
+    match v {
+        .Nothing => ""
+        .Num { n } => number_shown(n)
+        .Yes { on } => if on { "true" } else { "false" }
+        .Text { text } => text.clone()
+        .Date { at, timed } => date_shown(at, timed)
+        .Span { span } => if span.size() < 0 { "-${in_words(span.size())}" } else { in_words(span.size()) }
+        .List { all } => std.text.join([w.text(one) for one in all], ", ")
+        .Link { to, shown, .. } => if !shown.is_empty() { shown.clone() } else if to.contains("/") && !to.contains("#") { bare_link(to) } else { to.clone() }
+        .Web { url, shown } => if shown.is_empty() { url.clone() } else { shown.clone() }
+        .Image { of, .. } => of.clone()
+        .File { at } => if at < w.files.len() { w.files[at].path.clone() } else { "" }
+        .Object { keys, all } => std.text.join(["${keys[i]}: ${w.text(all[i])}" for i in 0..keys.len()], ", ")
+        .Pattern { src, .. } => "/$src/"
+        .Broken { why } => why.clone()
+    }
+}
+
+priv fn bare_link(to: str) -> str { let name = last_part(to); if name.ends_with(".md") { name[0..name.len() - 3].clone() } else { name } }
+
+pub fn Value.is_empty(v: Value) -> bool {
+    match v {
+        .Nothing => true
+        .Text { text } => text.is_empty()
+        .List { all } => all.is_empty()
+        .Object { keys, .. } => keys.is_empty()
+        _ => false
+    }
+}
+
+/// What counts as yes in a filter.
+pub fn Value.truthy(v: Value) -> bool {
+    match v {
+        .Nothing | .Broken { .. } => false
+        .Num { n } => n != 0.0 && !std.f64.is_nan(n)
+        .Yes { on } => on
+        .Text { text } => !text.is_empty()
+        .List { all } => !all.is_empty()
+        _ => true
+    }
+}
+
+/// The date that a value stands for. Text counts when it is written like one.
+fn Value.as_date(v: Value) -> Option<i64> {
+    match v {
+        .Date { at, .. } => .Some(at)
+        .Text { text } => match read_date(text) { .Some((at, _)) => .Some(at), .None => .None }
+        _ => .None
+    }
+}
+
+fn Value.as_span(v: Value) -> Option<Span> {
+    match v {
+        .Span { span } => .Some(span)
+        .Text { text } => read_span(text)
+        .Num { n } => if std.f64.abs(n) < 1.0e15 { .Some(Span { ms: n.to_i64() }) } else { .None }
+        _ => .None
+    }
+}
+
+fn World.file_of(w: World, v: Value) -> Option<u64> {
+    match v {
+        .File { at } => .Some(at)
+        .Link { to, home, .. } => w.find(to, home)
+        _ => .None
+    }
+}
+
+pub fn World.same(w: World, a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Nothing, .Nothing) => true
+        (.Nothing, _) | (_, .Nothing) => false
+        (.Num { n }, .Num { n: m }) => n == m
+        (.Text { text }, .Text { text: other }) => text == other
+        (.Yes { on }, .Yes { on: other }) => on == other
+        (.Num { n }, .Text { text }) | (.Text { text }, .Num { n }) => match number_of(text) { .Some(m) => n == m, .None => false }
+        (.Date { at, .. }, _) => match b.as_date() { .Some(m) => at == m, .None => false }
+        (_, .Date { at, .. }) => match a.as_date() { .Some(m) => at == m, .None => false }
+        (.Span { span }, _) => match b.as_span() { .Some(m) => span.size() == m.size(), .None => false }
+        (_, .Span { span }) => match a.as_span() { .Some(m) => span.size() == m.size(), .None => false }
+        (.Link { to, home, .. }, .Text { text }) | (.Text { text }, .Link { to, home, .. }) => {
+            if text == to || text == "[[$to]]" { return true }
+            match (w.find(to, home), w.find(text, home)) { (.Some(x), .Some(y)) => x == y && !text.is_empty(), _ => false }
+        }
+        (.File { at }, .Text { text }) | (.Text { text }, .File { at }) => at < w.files.len() && w.files[at].path == text
+        (.Link { to, .. }, .Link { to: other, .. }) => match (w.file_of(a), w.file_of(b)) { (.Some(x), .Some(y)) => x == y, (.None, .None) => to == other, _ => false }
+        (.File { .. }, _) | (_, .File { .. }) => match (w.file_of(a), w.file_of(b)) { (.Some(x), .Some(y)) => x == y, _ => false }
+        (.Web { url, .. }, .Web { url: other, .. }) => url == other
+        (.Web { url, .. }, .Text { text }) | (.Text { text }, .Web { url, .. }) => url == text
+        (.List { all }, .List { all: others }) => {
+            if all.len() != others.len() { return false }
+            for i in 0..all.len() { if !w.same(all[i], others[i]) { return false } }
+            true
+        }
+        _ => a == b
+    }
+}
+
+priv fn number_of(text: str) -> Option<f64> {
+    let s = text.trim()
+    if s.is_empty() || s.len() > 40 || !(std.text.is_ascii_digit(s.byte(s.len() - 1)) || s.ends_with(".")) { return .None }
+    let c = s.byte(0)
+    if !std.text.is_ascii_digit(c) && c != '-' && c != '.' && c != '+' { return .None }
+    try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+}
+
+priv fn by_size(a: i64, b: i64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// Compares text as people sort names: without capitals, and numbers in it by their size.
+pub fn by_name(a: str, b: str) -> std.Ordering {
+    let (x, y) = (std.text.lower(a), std.text.lower(b))
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < x.len() && k < y.len() {
+        let (c, d) = (x.byte(i), y.byte(k))
+        if std.text.is_ascii_digit(c) && std.text.is_ascii_digit(d) {
+            while i < x.len() && x.byte(i) == '0' { i += 1 }
+            while k < y.len() && y.byte(k) == '0' { k += 1 }
+            let (from, start) = (i, k)
+            while i < x.len() && std.text.is_ascii_digit(x.byte(i)) { i += 1 }
+            while k < y.len() && std.text.is_ascii_digit(y.byte(k)) { k += 1 }
+            if i - from != k - start { return if i - from < k - start { .Less } else { .Greater } }
+            let order = std.text.cmp(x[from..i], y[start..k])
+            if order != .Equal { return order }
+            continue
+        }
+        if c != d { return if c < d { .Less } else { .Greater } }
+        i += 1
+        k += 1
+    }
+    by_size((x.len() - i).to_i64(), (y.len() - k).to_i64())
+}
+
+/// Which of two values comes first, when they can be compared at all.
+pub fn World.order(w: World, a: Value, b: Value) -> Option<std.Ordering> {
+    match (a, b) {
+        (.Num { n }, .Num { n: m }) => .Some(if n < m { .Less } else if n > m { .Greater } else { .Equal })
+        (.Yes { on }, .Yes { on: other }) => .Some(if on == other { .Equal } else if other { .Less } else { .Greater })
+        (.Date { at, .. }, _) => match b.as_date() { .Some(m) => .Some(by_size(at, m)), .None => .None }
+        (_, .Date { at, .. }) => match a.as_date() { .Some(m) => .Some(by_size(m, at)), .None => .None }
+        (.Span { span }, _) => match b.as_span() { .Some(m) => .Some(by_size(span.size(), m.size())), .None => .None }
+        (_, .Span { span }) => match a.as_span() { .Some(m) => .Some(by_size(m.size(), span.size())), .None => .None }
+        (.Num { n }, .Text { text }) => match number_of(text) { .Some(m) => w.order(a, .Num { n: m }), .None => .None }
+        (.Text { text }, .Num { n }) => match number_of(text) { .Some(m) => w.order(.Num { n: m }, b), .None => .None }
+        (.Text { .. } | .Link { .. } | .Web { .. } | .File { .. }, .Text { .. } | .Link { .. } | .Web { .. } | .File { .. }) => .Some(by_name(w.text(a), w.text(b)))
+        _ => .None
+    }
+}
+
+/// The order of rows. It never fails: kinds that cannot be compared stand one behind the other, and nothing stands last.
+pub fn World.sorted(w: World, a: Value, b: Value, down: bool) -> std.Ordering {
+    let (x, y) = (a.rank(), b.rank())
+    if x != y { return if x < y { .Less } else { .Greater } }
+    let o = if a is .List { .. } { by_name(w.text(a), w.text(b)) } else { w.order(a, b) ?? by_name(w.text(a), w.text(b)) }
+    if !down { return o }
+    match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
+}
+
+fn Value.rank(v: Value) -> u64 {
+    match v {
+        .Num { .. } => 0
+        .Date { .. } => 1
+        .Span { .. } => 2
+        .Yes { .. } => 3
+        .Text { text } => if text.is_empty() { 8 } else { 4 }
+        .List { all } => if all.is_empty() { 8 } else { 5 }
+        .Broken { .. } => 7
+        .Nothing => 8
+        .Link { .. } | .Web { .. } | .File { .. } => 4
+        _ => 6
+    }
+}
+
+/// How much there is in a value, to stop formulas that never end.
+fn Value.weight(v: Value) -> u64 {
+    match v {
+        .Text { text } => 1 + text.len() / 64
+        .List { all } | .Object { all, .. } => {
+            let sum: u64 = 1
+            for one in all { sum += one.weight() }
+            sum
+        }
+        _ => 1
+    }
+}
+
+/// A word of a note's properties: a link, a web address, a date, or text.
+pub fn read_word(text: str, home: u64) -> Value {
+    let s = text.trim()
+    if s.starts_with("[[") && s.ends_with("]]") && s.len() > 4 && !s[2..s.len() - 2].contains("]]") {
+        let inner = s[2..s.len() - 2].clone()
+        let cut = inner.find("|") ?? inner.len()
+        return .Link { to: inner[0..cut].trim(), shown: if cut < inner.len() { inner[cut + 1..].trim() } else { "" }, home }
+    }
+    if s.starts_with("https://") || s.starts_with("http://") { return .Web { url: s, shown: "" } }
+    // Markdown links count as well.
+    if s.starts_with("[") && s.ends_with(")") && s.contains("](") {
+        let cut = s.find("](") ?? 0
+        let (shown, to) = (s[1..cut].clone(), s[cut + 2..s.len() - 1].clone())
+        if to.starts_with("https://") || to.starts_with("http://") { return .Web { url: to, shown } }
+        if !to.contains("(") && !to.contains(":") { return .Link { to: to.replace("%20", " "), shown, home } }
+    }
+    match read_date(s) { .Some((at, timed)) => .Date { at, timed }, .None => .Text { text: text.clone() } }
+}
+
+/// The value of a property. `src` is the note.
+pub fn read_prop(p: note.Prop, src: str, home: u64) -> Value {
+    match p.value {
+        .YesNo { on } => .Yes { on }
+        .Date { text } => read_word(text, home)
+        .List { items } => .List { all: [read_plain(one, home) for one in items] }
+        .Text { text } => {
+            if text.is_empty() { return .Nothing }
+            // In quotes it is text, whatever it looks like.
+            let c = src.byte(std.num.min(p.start, src.len() - 1))
+            if c == '"' || c == '\'' { read_word(text, home) } else { read_plain(text, home) }
+        }
+        .Raw { text } => match read_yaml(text) { .Ok(node) => of_node(node, home), .Err(_) => .Text { text: text.clone() } }
+    }
+}
+
+priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Some(n) => .Num { n }, .None => read_word(text, home) } }
+
+priv fn of_node(n: Node, home: u64) -> Value {
+    match n.shape {
+        .Nothing => .Nothing
+        .Word { text, quoted } => if quoted { read_word(text, home) } else if text == "true" { .Yes { on: true } } else if text == "false" { .Yes { on: false } } else { read_plain(text, home) }
+        .Items { all } => .List { all: [of_node(one, home) for one in all] }
+        .Table { keys, all } => .Object { keys: keys.clone(), all: [of_node(one, home) for one in all] }
+    }
+}

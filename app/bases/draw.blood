@@ -1,0 +1,496 @@
+/// Draws bases: the views as tabs, a table, cards or a list, and the search.
+namespace bloodsidian
+
+/// One line of text in the box `at`.
+priv fn put_text(text: str, at: ui.Rect, size: f32, ink: u32, face: rich.Face, align: ui.TextAlign, mut v: ui.View<Msg>) {
+    let mark = mark_to(at.x, std.num.max(at.w, 1.0), theme.TextSize { size, line: at.h }, rgb(ink), face, align)
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { y: at.y + mark.at.y, ..mark.at }, ..mark })
+}
+
+priv fn put_rect(at: ui.Rect, ink: u32, radius: f32, mut v: ui.View<Msg>) { let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(ink), radius }) }
+
+/// Whether a column shows the file itself. Its name opens it.
+fn is_name(id: str) -> bool { id == "file.name" || id == "file.basename" || id == "file.file" }
+
+/// What a cell shows.
+fn value_in(v: base.View, row: base.Row, col: u64) -> base.Value { if is_name(v.order[col].id) { .File { at: row.file } } else { row.cells[col].clone() } }
+
+/// What is drawn, and where a click in it leads.
+priv struct Spots { block: Option<u64>, all: Vec<(ui.Rect, BaseAct)> = [] }
+
+/// Where a value leads to, or nothing.
+priv fn State.leads(s: State, value: base.Value) -> Option<BaseAct> {
+    let w = s.bases.world
+    match value {
+        .Web { url, .. } => if index.aim_of(url) is .Web { url: safe } { .Some(.Web { url: safe.clone() }) } else { .None }
+        .File { at } => if at < w.files.len() && !vault.is_picture(w.files[at].path) { .Some(.Go { path: w.files[at].path.clone(), part: "", tab: false }) } else { .None }
+        .Link { to, home, .. } => {
+            let t = index.split_target(to)
+            let i = w.find(t.name, home) ?? return .None
+            if vault.is_picture(w.files[i].path) { .None } else { .Some(.Go { path: w.files[i].path.clone(), part: t.part, tab: false }) }
+        }
+        _ => .None
+    }
+}
+
+/// Paints one value into `at`. Links are added to `spots`; they become clickable when all is painted.
+priv fn paint_value(s: State, value: base.Value, at: ui.Rect, size: f32, ink: u32, right: bool, mut spots: Spots, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let sp = s.look.space
+    if value.is_empty() || at.w < 8.0 { return }
+    match value {
+        .Yes { on } => {
+            let side = (size * 0.95).floor()
+            let box = ui.Rect { x: at.x, y: at.y + ((at.h - side) / 2.0).floor(), w: side, h: side }
+            let _ = v.paint_rect(ui.PaintRect { at: box, radius: sp.row_corner * 0.7, border_w: 1.5, fill: if on { rgb(c.blue) } else { ui.Color.clear() }, border_color: rgb(if on { c.blue } else { c.strong_rule }) })
+            if on { let _ = v.paint_text("✓", ui.PaintText { at: box, color: rgb(c.on_blue), font: ui.Font.aligned(side * 0.85, slot(.Bold), .Center) }) }
+        }
+        .List { all } => {
+            let left = at.x
+            let high = std.num.min(size * 1.55, at.h).floor()
+            for one in all {
+                let text = s.bases.world.cell_text(one)
+                let w = width_of(text, size * 0.93, s) + CHIP - 6.0
+                let rest = at.x + at.w - left
+                // What does not fit is cut off with a sign.
+                if w > rest && (left > at.x || rest < 24.0) {
+                    put_text("…", ui.Rect { x: left, w: 20.0, ..at }, size, c.muted, .Body, .Left, mut v)
+                    break
+                }
+                let chip = ui.Rect { x: left, y: at.y + ((at.h - high) / 2.0).floor(), w: std.num.min(w, rest), h: high }
+                let to = s.leads(one)
+                let tag = text.starts_with("#")
+                let _ = v.paint_rect(ui.PaintRect { at: chip, fill: if tag || to is .Some(_) { ui.Color.from_rgb(c.blue, 0.16) } else { rgb(c.panel) }, radius: if tag { high / 2.0 } else { sp.row_corner }, border_w: if tag || to is .Some(_) { 0.0 } else { sp.rule }, border_color: rgb(c.rule) })
+                put_text(text, ui.Rect { x: chip.x + 8.0, w: chip.w - 14.0, ..chip }, size * 0.93, if tag || to is .Some(_) { c.link } else { c.text }, .Body, .Left, mut v)
+                if to is .Some(act) { spots.all.push((chip, act.clone())) }
+                left += w + 6.0
+            }
+        }
+        .Broken { why } => put_text(why, at, size * 0.93, c.removed, .Body, if right { .Right } else { .Left }, mut v)
+        _ => {
+            let text = s.bases.world.cell_text(value)
+            let name = value is .File { .. }
+            let to = s.leads(value)
+            let link = value is .Link { .. } | .Web { .. }
+            let face: rich.Face = if name { .Bold } else { .Body }
+            put_text(text, at, size, if link { if to is .Some(_) { c.link } else { c.muted } } else { ink }, face, if right { .Right } else { .Left }, mut v)
+            if to is .Some(act) {
+                let w = std.num.min(rich.plain_width(text, face, s.kind.kit.adv) * size + 8.0, at.w + 4.0)
+                let high = std.num.min(size * 1.7, at.h)
+                spots.all.push((ui.Rect { x: if right { at.x + at.w - w + 4.0 } else { at.x - 4.0 }, y: at.y + (at.h - high) / 2.0, w, h: high }, act.clone()))
+            }
+        }
+    }
+}
+
+/// Makes a place in a base clickable. With Ctrl, a note opens in a new tab.
+priv fn put_spot(key: str, at: ui.Rect, block: Option<u64>, act: BaseAct, tint: f32, s: State, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let link = act is .Go { .. } | .Web { .. }
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(ui.Color.from_rgb(if link { c.link } else { c.muted }, tint)), transition: .Curve(gentle(s.look)), animate: true })
+    // A box cannot begin left of its parent.
+    let cut = std.num.max(-at.x, 0.0)
+    if at.w - cut < 4.0 { return }
+    let box = ui.Rect { x: at.x + cut, w: at.w - cut, ..at }
+    v.stack(key, around(box)) { mut v =>
+        v.stack("on", within(box, style)) { mut _v => }
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if !is_inside(e.x, e.y, e.rect) { .Take } else if act is .Go { path, part, .. } { .Send(.Base { block, act: .Go { path: path.clone(), part: part.clone(), tab: e.mods.cmd } }) } else { .Send(.Base { block, act: act.clone() }) }
+                .Move => if link && !s.over { .Send(.Over { on: true }) } else { .Pass }
+                .Leave => if link { .Send(.Over { on: false }) } else { .Pass }
+                _ => base_wheel(e, block)
+            }
+        }
+    }
+}
+
+priv fn put_spots(spots: Spots, s: State, mut v: ui.View<Msg>) { for i in 0..spots.all.len() { put_spot("go$i", spots.all[i].0, spots.block, spots.all[i].1, 0.12, s, mut v) } }
+
+/// A small sign for the kind of a view.
+priv fn paint_sign(look: base.Look, x: f32, y: f32, ink: u32, mut v: ui.View<Msg>) {
+    match look {
+        .Table => {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 12.0, h: 11.0 }, fill: ui.Color.clear(), radius: 2.0, border_w: 1.2, border_color: rgb(ink) })
+            put_rect(ui.Rect { x, y: y + 3.4, w: 12.0, h: 1.2 }, ink, 0.0, mut v)
+            put_rect(ui.Rect { x: x + 4.4, y: y + 3.4, w: 1.2, h: 7.0 }, ink, 0.0, mut v)
+        }
+        .Cards => { for i in 0u64..4 { put_rect(ui.Rect { x: x + (i % 2).to_f32() * 6.6, y: y + (i / 2).to_f32() * 6.2, w: 5.2, h: 4.8 }, ink, 1.4, mut v) } }
+        .List => {
+            for i in 0u64..3 {
+                put_rect(ui.Rect { x, y: y + 0.6 + i.to_f32() * 4.4, w: 1.8, h: 1.8 }, ink, 0.9, mut v)
+                put_rect(ui.Rect { x: x + 4.0, y: y + 0.8 + i.to_f32() * 4.4, w: 8.0, h: 1.3 }, ink, 0.6, mut v)
+            }
+        }
+    }
+}
+
+/// How many files there are, and of how many.
+priv fn count_text(q: Sheet) -> str {
+    let n = q.shown.order.len()
+    let all = std.num.max(q.table.found, n)
+    if n != all { "$n of $all" } else { count_of(n, "file") }
+}
+
+/// The views as tabs, and the number of files at the right.
+priv fn draw_views(s: State, q: Sheet, block: Option<u64>, x: f32, y: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.small
+    let views = q.base.views
+    let count = if q.trouble.is_empty() && q.look() is .Some(w) && w.trouble is .None { count_text(q) } else { "" }
+    let wide = width_of(count, size.size, s) + 6.0
+    put_text(count, ui.Rect { x: x + q.room - wide, y, w: wide, h: size.line }, size.size, c.muted, .Body, .Right, mut v)
+    let widths: Vec<f32> = [width_of(w.name, size.size, s) + 40.0 for w in views]
+    // The sign for more views needs some room as well.
+    let all: f32 = 0.0
+    for w in widths { all += w + 4.0 }
+    let room = q.room - wide - if all > q.room - wide - 12.0 { 34.0 } else { 12.0 }
+    // The chosen view is always there; what stands left of it gives way.
+    let first: u64 = 0
+    let sum: f32 = 0.0
+    for i in 0..views.len() { if i <= q.view { sum += widths[i] + 4.0 } }
+    while first < q.view && sum > room {
+        sum -= widths[first] + 4.0
+        first += 1
+    }
+    let left = x
+    let high = size.line - 8.0
+    let end = x
+    for i in first..views.len() {
+        if end + widths[i] > x + room && i > first {
+            put_text("›", ui.Rect { x: end, y: y + 3.0, w: 26.0, h: high }, size.size * 1.3, c.muted, .Bold, .Center, mut v)
+            break
+        }
+        end += widths[i] + 4.0
+    }
+    for i in first..views.len() {
+        if left + widths[i] > x + room && i > first {
+            // The others are one after the other behind this sign.
+            put_spot("next", ui.Rect { x: left, y: y + 4.0, w: 26.0, h: high }, block, .NextView, 0.16, s, mut v)
+            break
+        }
+        let on = i == q.view
+        let at = ui.Rect { x: left, y: y + 4.0, w: std.num.min(widths[i], room), h: high }
+        let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(if on { c.chosen } else { c.panel })), transition: .Curve(gentle(look)), animate: true })
+        v.stack("v$i", around(at)) { mut v =>
+            v.stack("on", within(at, style)) { mut v =>
+                let ink = if on { c.text } else { c.muted }
+                paint_sign(views[i].look, 11.0, ((high - 11.0) / 2.0).floor(), if on { c.blue } else { c.muted }, mut v)
+                put_text(views[i].name, ui.Rect { x: 29.0, y: 0.0, w: at.w - 33.0, h: high }, size.size, ink, .Body, .Left, mut v)
+                v.on_click(.Base { block, act: .View { at: i } })
+            }
+        }
+        left += widths[i] + 4.0
+    }
+}
+
+/// The names of the columns. A click sorts by one.
+priv fn draw_heads(s: State, q: Sheet, view: base.View, block: Option<u64>, at: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let pad = look.space.cell_x
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("heads", around(at)) { mut v =>
+        v.stack("on", within(at, clip)) { mut v =>
+            for i in 0..view.order.len() {
+                if i + 1 >= q.cols.len() { break }
+                let cell = ui.Rect { x: q.cols[i] - q.x, y: 0.0, w: q.cols[i + 1] - q.cols[i], h: at.h - 1.0 }
+                if cell.x > at.w || cell.x + cell.w < 0.0 { continue }
+                let on = q.sort is .Some((k, _)) && k == i
+                let sign: str = if q.sort is .Some((k, down)) && k == i { if down { "↓" } else { "↑" } } else { "" }
+                let size = look.text.small.size
+                let w = std.num.min(width_of(view.order[i].name, size, s) + 2.0, cell.w - 2.0 * pad)
+                let side: ui.TextAlign = if q.numbers[i] { .Right } else { .Left }
+                let x = if q.numbers[i] { cell.x + cell.w - pad - w } else { cell.x + pad }
+                put_text(view.order[i].name, ui.Rect { x, y: 0.0, w, h: at.h }, size, if on { c.text } else { c.muted }, .Body, side, mut v)
+                if on { put_text(sign, ui.Rect { x: if q.numbers[i] { x - 14.0 } else { x + w + 3.0 }, y: 0.0, w: 12.0, h: at.h }, size, c.blue, .Bold, .Left, mut v) }
+            }
+            put_rect(ui.Rect { x: 0.0, y: at.h - 1.0, w: at.w, h: 1.0 }, c.strong_rule, 0.0, mut v)
+            // Columns that do not fit: the line shows how many of them are in view, and where.
+            let wide = q.cols[q.cols.len() - 1]
+            if wide > at.w { put_rect(ui.Rect { x: at.w * q.x / wide, y: at.h - 2.0, w: at.w * at.w / wide, h: 2.0 }, c.muted, 1.0, mut v) }
+            for i in 0..view.order.len() { if i + 1 < q.cols.len() { put_spot("h$i", ui.Rect { x: q.cols[i] - q.x, y: 4.0, w: q.cols[i + 1] - q.cols[i], h: at.h - 8.0 }, block, .Sort { col: i }, 0.1, s, mut v) } }
+        }
+    }
+}
+
+/// The summaries of some rows.
+priv fn paint_sums(s: State, q: Sheet, view: base.View, sums: Vec<str>, high: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let pad = s.look.space.cell_x
+    let small = s.look.text.small.size
+    let size = s.look.text.found.size
+    for i in 0..std.num.min(sums.len(), view.order.len()) {
+        if sums[i].is_empty() || i + 1 >= q.cols.len() { continue }
+        let cell = ui.Rect { x: q.cols[i] - q.x + pad, y: 0.0, w: q.cols[i + 1] - q.cols[i] - 2.0 * pad, h: high }
+        let name = view.sum_name(i)
+        let w = std.num.min(width_of(sums[i], size, s) + 2.0, cell.w)
+        let label = width_of(name, small, s) + 7.0
+        let fits = label + w <= cell.w + pad
+        let x = if q.numbers[i] { cell.x + cell.w - w } else if fits { cell.x + label } else { cell.x }
+        put_text(sums[i], ui.Rect { x, w, ..cell }, size, c.text, .Body, if q.numbers[i] { .Right } else { .Left }, mut v)
+        if fits { put_text(name, ui.Rect { x: x - label, w: label, ..cell }, small, c.muted, .Body, .Left, mut v) }
+    }
+}
+
+priv fn draw_row(s: State, q: Sheet, view: base.View, at: u64, block: Option<u64>, high: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let pad = s.look.space.cell_x
+    let k = q.shown.order.get_cloned(at) ?? return
+    let row = q.table.rows.get_view(k) ?? return
+    let spots = Spots { block }
+    let size = s.look.text.found.size
+    for i in 0..view.order.len() {
+        if i + 1 >= q.cols.len() { break }
+        let x = q.cols[i] - q.x
+        let w = q.cols[i + 1] - q.cols[i]
+        if x > q.room || x + w < 0.0 { continue }
+        paint_value(s, value_in(view, row, i), ui.Rect { x: x + pad, y: 0.0, w: w - 2.0 * pad, h: high }, size, c.text, q.numbers[i], mut spots, mut v)
+    }
+    put_rect(ui.Rect { x: 0.0, y: high - 1.0, w: q.room, h: 1.0 }, c.rule, 0.0, mut v)
+    // Nothing that is painted after a clickable place would show.
+    for i in 0..view.order.len() {
+        if i + 1 < q.cols.len() && row.file < s.lib.notes && s.cell_name(view, i) is .Some(_) { put_spot("e$i", ui.Rect { x: q.cols[i] - q.x + 2.0, y: 3.0, w: q.cols[i + 1] - q.cols[i] - 4.0, h: high - 7.0 }, block, .Cell { row: k, col: i }, 0.12, s, mut v) }
+    }
+    put_spots(spots, s, mut v)
+}
+
+/// A line of a list view: a sign, the first property, and the others behind or below it.
+priv fn draw_entry(s: State, q: Sheet, view: base.View, at: u64, block: Option<u64>, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let k = q.shown.order.get_cloned(at) ?? return
+    let row = q.table.rows.get_view(k) ?? return
+    let size = s.look.text.found.size
+    let high = s.base_row()
+    let spots = Spots { block }
+    let x: f32 = 4.0
+    match view.markers {
+        .Dots => {
+            put_rect(ui.Rect { x: 8.0, y: high / 2.0 - 2.0, w: 5.0, h: 5.0 }, c.blue, 2.5, mut v)
+            x = 24.0
+        }
+        .Numbers => {
+            put_text("${at + 1}.", ui.Rect { x: 0.0, y: 0.0, w: 30.0, h: high }, size, c.blue, .Body, .Right, mut v)
+            x = 40.0
+        }
+        .None => {}
+    }
+    let left = x
+    for i in 0..view.order.len() {
+        let value = value_in(view, row, i)
+        if view.indent && i > 0 {
+            let y = high - 4.0 + (i - 1).to_f32() * s.card_line()
+            put_text(view.order[i].name, ui.Rect { x: left, y, w: 110.0, h: s.card_line() }, s.look.text.small.size, c.muted, .Body, .Left, mut v)
+            paint_value(s, value, ui.Rect { x: left + 120.0, y, w: q.room - left - 120.0, h: s.card_line() }, s.look.text.chart.size, c.text, false, mut spots, mut v)
+            continue
+        }
+        if value.is_empty() { continue }
+        if i > 0 && x > left {
+            let mark = view.between.trim()
+            put_text(mark, ui.Rect { x: x - 2.0, y: 0.0, w: 20.0, h: high }, size, c.muted, .Body, .Left, mut v)
+            x += width_of(mark, size, s) + 5.0
+        }
+        let w = std.num.min(s.value_width(value, size) + 3.0, q.room - x)
+        if w < 12.0 { break }
+        paint_value(s, value, ui.Rect { x, y: 0.0, w, h: high }, size, if i == 0 { c.text } else { c.muted }, false, mut spots, mut v)
+        x += w
+    }
+    put_spots(spots, s, mut v)
+}
+
+/// The picture at the top of a card, or its colour.
+priv fn draw_cover(s: State, view: base.View, cover: base.Value, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    if cover is .Text { text } && theme.color_from(text) is .Some(ink) {
+        put_rect(ui.Rect { x: 0.0, y: 0.0, w, h }, ink, 0.0, mut v)
+        return
+    }
+    put_rect(ui.Rect { x: 0.0, y: 0.0, w, h }, c.code_ground, 0.0, mut v)
+    let path = s.cover_path(cover) ?? return
+    match s.pics.items.get_view(path) {
+        .Some(.Ready { id, w: pw, h: ph }) => {
+            let grow = if view.whole { std.num.min(w / pw, h / ph) } else { std.num.max(w / pw, h / ph) }
+            let (iw, ih) = (pw * grow, ph * grow)
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("cover", ui.Box { w: .Fixed(w), h: .Fixed(h), style: clip, pad: ui.Insets { left: (w - iw) / 2.0, top: (h - ih) / 2.0 } }) { mut v => v.image("picture", ui.Size { w: iw, h: ih }, id) }
+        }
+        .Some(.Bad { .. }) => put_text("Cannot show this picture", ui.Rect { x: 8.0, y: 0.0, w: w - 16.0, h }, s.look.text.small.size, c.muted, .Body, .Center, mut v)
+        _ => {}
+    }
+}
+
+priv fn draw_cards(s: State, q: Sheet, view: base.View, from: u64, to: u64, block: Option<u64>, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let pad = look.space.cell_x
+    let (_, wide) = s.card_grid(view, q.room)
+    let high = s.card_high(view, wide)
+    let cover = cover_high(view, wide)
+    for r in from..to {
+        let k = q.shown.order.get_cloned(r) ?? break
+        let row = q.table.rows.get_view(k) ?? break
+        let at = ui.Rect { x: (r - from).to_f32() * (wide + look.space.block), y: 0.0, w: wide, h: high }
+        let style = v.style(ui.Style {
+            radius: look.space.corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.rule)), hover_border: .Some(rgb(c.blue)), clip_children: true
+            transition: .Curve(gentle(look)), animate: true
+        })
+        v.stack("c$r", around(at)) { mut v =>
+            v.stack("on", within(at, style)) { mut v =>
+                let spots = Spots { block }
+                let y = cover + pad - 2.0
+                let title = look.text.chart_title
+                let inner = wide - 2.0 * pad - 2.0
+                for i in 0..view.order.len() {
+                    let value = value_in(view, row, i)
+                    if i == 0 {
+                        paint_value(s, value, ui.Rect { x: pad, y, w: inner, h: title.line - 4.0 }, title.size * 0.94, c.heading, false, mut spots, mut v)
+                        y += title.line - 4.0
+                        continue
+                    }
+                    // The name of a property goes when there is no room for it.
+                    let named = if inner > 170.0 { std.num.min(inner * 0.4, 96.0) } else { 0.0 }
+                    if named > 0.0 { put_text(view.order[i].name, ui.Rect { x: pad, y, w: named - 8.0, h: s.card_line() }, look.text.small.size, c.muted, .Body, .Left, mut v) }
+                    paint_value(s, value, ui.Rect { x: pad + named, y, w: inner - named, h: s.card_line() }, look.text.chart.size, c.text, false, mut spots, mut v)
+                    y += s.card_line()
+                }
+                if cover > 0.0 { draw_cover(s, view, row.cover, wide, cover, mut v) }
+                put_spot("open", ui.Rect { x: 0.0, y: 0.0, w: wide, h: high }, block, .Go { path: s.bases.world.files[row.file].path.clone(), part: "", tab: false }, 0.0, s, mut v)
+                for i in 0..view.order.len() {
+                    if i == 0 || s.cell_name(view, i) is .None || row.file >= s.lib.notes { continue }
+                    let named = if inner > 170.0 { std.num.min(inner * 0.4, 96.0) } else { 0.0 }
+                    put_spot("e$i", ui.Rect { x: pad + named - 5.0, y: cover + pad - 2.0 + title.line - 4.0 + (i - 1).to_f32() * s.card_line() + 1.0, w: inner - named + 6.0, h: s.card_line() - 2.0 }, block, .Cell { row: k, col: i }, 0.12, s, mut v)
+                }
+                put_spots(spots, s, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_line(s: State, q: Sheet, view: base.View, line: Line, high: f32, block: Option<u64>, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let pad = s.look.space.cell_x
+    match line {
+        .Row { at } => if view.look is .List { draw_entry(s, q, view, at, block, mut v) } else { draw_row(s, q, view, at, block, high, mut v) }
+        .Cards { from, to } => draw_cards(s, q, view, from, to, block, mut v)
+        .Group { at } => {
+            let g = q.shown.groups.get_view(at) ?? return
+            let row = s.base_row()
+            let y = high - row
+            let size = s.look.text.found.size
+            let open = !q.folded.contains(g.name)
+            put_text(if open { "⌄" } else { "›" }, ui.Rect { x: 2.0, y, w: 14.0, h: row }, size, c.muted, .Bold, .Left, mut v)
+            let w = std.num.min(rich.plain_width(g.name, .Bold, s.kind.kit.adv) * size + 2.0, q.room - 80.0)
+            put_text(g.name, ui.Rect { x: 18.0, y, w, h: row }, size, c.heading, .Bold, .Left, mut v)
+            put_text("${g.to - g.from}", ui.Rect { x: 18.0 + w + 8.0, y, w: 50.0, h: row }, s.look.text.small.size, c.muted, .Body, .Left, mut v)
+            if view.look is .Table { put_rect(ui.Rect { x: 0.0, y: high - 1.0, w: q.room, h: 1.0 }, c.rule, 0.0, mut v) }
+            put_spot("fold", ui.Rect { x: 0.0, y: y + 3.0, w: w + 60.0, h: row - 7.0 }, block, .Fold { name: g.name.clone() }, 0.1, s, mut v)
+        }
+        .Sums { group } => {
+            let sums = match group { .Some(g) => if g < q.shown.groups.len() { q.shown.groups[g].sums.clone() } else { [] }, .None => q.shown.sums.clone() }
+            paint_sums(s, q, view, sums, high, mut v)
+        }
+        .Say { text } => put_text(text, ui.Rect { x: pad, y: 0.0, w: q.room - pad, h: high }, s.look.text.found.size, c.muted, .Body, .Left, mut v)
+        .More { n } => {
+            let text = "Show all $n"
+            put_text(text, ui.Rect { x: pad, y: 0.0, w: 200.0, h: high }, s.look.text.small.size, c.link, .Body, .Left, mut v)
+            put_spot("more", ui.Rect { x: 4.0, y: 4.0, w: width_of(text, s.look.text.small.size, s) + 18.0, h: high - 8.0 }, block, .More, 0.12, s, mut v)
+        }
+    }
+}
+
+/// The wheel, and nothing else, goes through everything that lies in a base. In a note it moves the note, and sideways the table.
+priv fn base_wheel(e: ui.InputEvent, block: Option<u64>) -> ui.Reply<Msg> {
+    let .Wheel { dx, dy, .. } = e.kind else { return .Pass }
+    // With Shift a wheel moves sideways.
+    let aside = e.mods.shift && dx == 0.0
+    let x: f32 = if aside { dy } else { dx }
+    let y: f32 = if aside { 0.0 } else { dy }
+    if block is .Some(_) && std.f32.abs(x) <= std.f32.abs(y) { return .Send(.ScrollNote { dy: y }) }
+    .Send(.Base { block, act: .Scroll { dx: x, dy: y } })
+}
+
+/// The search field at the top right.
+priv fn draw_base_find(s: State, q: Sheet, at: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.section.size
+    let h = size * 1.5
+    let box = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(if q.find.is_empty() { c.rule } else { c.blue })), pad: ui.Insets { left: 3.0, top: (at.h - h) / 2.0, right: 3.0 } })
+    let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 7.0, right: 7.0 } })
+    v.stack("find", around(at)) { mut v =>
+        v.stack("on", within(at, box)) { mut v =>
+            v.field("field", "Search", q.find, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size)), style: ink }) { move text => .Base { block: .None, act: .Find { text } } }
+            v.on_key(.Escape, ui.Mods {}, .Base { block: .None, act: .FindClose })
+        }
+    }
+}
+
+/// A base that fills its tab.
+fn draw_base_tab(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let gap = s.base_side(right)
+    v.stack("base", ui.Box { h: .Fill }) { mut v =>
+        let path = p.path()
+        let i = s.bases.sheet_at(right, path, "") ?? return
+        let q = s.bases.sheets.get_view(i) ?? return
+        let view = q.look() ?? base.View { name: "" }
+        let title = look.text.heading2
+        let find = std.num.min(230.0, q.room * 0.42)
+        put_text(base.bare_name(path), ui.Rect { x: gap, y: 24.0, w: q.room - find - 16.0, h: title.line + 8.0 }, title.size, c.heading, .Bold, .Left, mut v)
+        draw_views(s, q, .None, gap, look.space.base_top, mut v)
+        let small = look.text.small.line
+        if view.look is .Table && !q.cols.is_empty() && q.lines.len() > 1 && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .None, ui.Rect { x: gap, y: q.top - small, w: q.room, h: small }, mut v) }
+        let rows = ui.Rect { x: gap, y: q.top, w: q.room, h: std.num.max(q.high - q.top - q.foot, 0.0) }
+        let at = q.list.shown()
+        v.stack("rows", around(rows)) { mut v =>
+            v.list("on", ui.Box { w: .Fixed(rows.w), h: .Fixed(rows.h) }, at) { mut v =>
+                for l in at.first..std.num.min(at.end, q.lines.len()) {
+                    let high = ui.engine.points(q.list.rows.height(l))
+                    let style = if q.lines[l] is .Row { .. } { v.style(ui.Style { hover_bg: .Some(rgb(c.panel)) }) } else { ui.StyleId.none() }
+                    v.stack("l$l", ui.Box { h: .Fixed(high), style }) { mut v => draw_line(s, q, view, q.lines[l], high, .None, mut v) }
+                }
+            }
+        }
+        if q.foot > 0.0 {
+            let foot = ui.Rect { x: gap, y: q.high - q.foot, w: q.room, h: q.foot }
+            let clip = v.style(ui.Style { clip_children: true })
+            v.stack("foot", around(foot)) { mut v =>
+                v.stack("on", within(foot, clip)) { mut v =>
+                    put_rect(ui.Rect { x: 0.0, y: 0.0, w: q.room, h: 1.0 }, c.strong_rule, 0.0, mut v)
+                    paint_sums(s, q, view, q.shown.sums, q.foot, mut v)
+                }
+            }
+        }
+        draw_base_find(s, q, ui.Rect { x: gap + q.room - find, y: 27.0, w: find, h: 32.0 }, mut v)
+    }
+    v.on_input() { move e => base_wheel(e, .None) }
+}
+
+/// A base in a note.
+fn draw_base_block(s: State, p: Pane, block: u64, at: ui.Rect, mut v: ui.View<Msg>) {
+    let b = p.reader.page.note.blocks.get_view(block) ?? return
+    let i = s.bases.sheet_at(p.right, p.path(), base_id(b)) ?? return
+    let q = s.bases.sheets.get_view(i) ?? return
+    let c = s.look.color
+    let small = s.look.text.small.line
+    let view = q.look() ?? base.View { name: "" }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("base", around(at)) { mut v =>
+        v.stack("on", within(at, clip)) { mut v =>
+            if q.base.views.is_empty() { put_rect(ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, c.code_ground, s.look.space.corner, mut v) } else { draw_views(s, q, .Some(block), 0.0, 0.0, mut v) }
+            if view.look is .Table && !q.cols.is_empty() && q.trouble.is_empty() && view.trouble is .None { draw_heads(s, q, view, .Some(block), ui.Rect { x: 0.0, y: q.top - small, w: q.room, h: small }, mut v) }
+            let y = q.top
+            for l in 0..q.lines.len() {
+                let high = ui.engine.points(q.list.rows.height(l))
+                let line = ui.Rect { x: 0.0, y, w: q.room, h: high }
+                let style = if q.lines[l] is .Row { .. } { v.style(ui.Style { hover_bg: .Some(rgb(c.panel)) }) } else { ui.StyleId.none() }
+                v.stack("l$l", around(line)) { mut v => v.stack("on", within(line, style)) { mut v => draw_line(s, q, view, q.lines[l], high, .Some(block), mut v) } }
+                y += high
+            }
+        }
+        if !q.cols.is_empty() && q.cols[q.cols.len() - 1] > q.room { v.on_input() { move e => base_wheel(e, .Some(block)) } }
+    }
+}

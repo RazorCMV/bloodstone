@@ -83,7 +83,7 @@ const LEAST_H: f32 = 40.0
 /// How near the pointer must be to a side, a line or a knob.
 const REACH: f32 = 9.0
 
-pub fn Pane.sheet(p: Pane) -> Sheet { sheet_of(p.path()) }
+pub fn Pane.sheet(p: Pane) -> TabKind { sheet_of(p.path()) }
 
 /// The pictures this side shows.
 pub fn Pane.pictures(p: Pane) -> Vec<str> {

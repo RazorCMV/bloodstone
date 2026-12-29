@@ -1,0 +1,10 @@
+/// Obsidian Bases: reads `.base` files, and makes tables of the vault's notes from them. It touches no files.
+Package {
+    name: "base"
+    caps: []
+    deps: [
+        Dep { name: "index" },
+        Dep { name: "note" },
+        Dep { name: "regex", allow_ffi: true },
+    ]
+}

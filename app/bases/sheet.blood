@@ -1,0 +1,625 @@
+/// Bases: `.base` files and `base` blocks. What is on show of each, worked out before a frame.
+namespace bloodsidian
+
+/// One base on one side of the window. `id` is empty for a file in a tab of its own, and otherwise the text of the
+/// block, or what the note embeds.
+pub struct Sheet {
+    right: bool
+    path: str
+    id: str
+    src: str = ""
+    base: base.Base = base.Base {}
+    trouble: str = ""
+    /// The chosen view, the column that was clicked, what is searched for, and the groups that are closed.
+    view: u64 = 0
+    sort: Option<(u64, bool)> = .None
+    find: str = ""
+    /// The view that a link asked for before the base was read.
+    wish: str = ""
+    folded: Vec<str> = []
+    /// All rows of an embedded base were asked for.
+    all: bool = false
+    table: base.Table = base.Table {}
+    shown: base.Shown = base.Shown {}
+    lines: Vec<Line> = []
+    list: ui.VList
+    /// Where the columns start, and the end of the last one. Columns of numbers stand to the right.
+    cols: Vec<f32> = []
+    numbers: Vec<bool> = []
+    /// How far the columns were moved to the left.
+    x: f32 = 0.0
+    /// The size it was laid out for, and what is above and below the rows.
+    room: f32 = 0.0
+    high: f32 = 0.0
+    top: f32 = 0.0
+    foot: f32 = 0.0
+    tall: f32 = 0.0
+    /// The state of the vault that `table` was made from.
+    rev: u64 = 0
+    /// Something above changed since the table, the order or the lines were worked out.
+    old: Old = .All
+}
+
+@derive(Copy, Eq)
+pub enum Old { Nothing, Lines, Order, Table, All }
+
+/// One line of a sheet. `at` counts in `Shown.order`.
+@derive(Eq, Show)
+pub enum Line {
+    Group { at: u64 }
+    Row { at: u64 }
+    Cards { from: u64, to: u64 }
+    Sums { group: Option<u64> }
+    Say { text: str }
+    More { n: u64 }
+}
+
+/// A new value for a property, from a cell.
+pub struct CellEdit { path: str, name: str, text: str }
+
+pub struct Bases {
+    world: base.World = base.World {}
+    /// Where each file is in `world.files`.
+    at: std.Map<str, u64> = std.Map.new()
+    /// The vault may have changed, and the files still to be read.
+    check: bool = true
+    unread: Vec<str> = []
+    /// Counts the changes of `world`.
+    rev: u64 = 1
+    tied: u64 = 0
+    /// The drafts as they were last taken in.
+    typed: std.Map<str, u64> = std.Map.new()
+    sheets: Vec<Sheet> = []
+    /// The time in the room, in milliseconds.
+    clock: i64 = 0
+    zone: i64 = 0
+    edits: Vec<CellEdit> = []
+    /// The property whose value the open question still needs.
+    asked: Option<(str, str)> = .None
+    /// The notes that cells changed, and their text after it.
+    undo: Vec<(str, str)> = []
+    covers: Vec<str> = []
+}
+
+/// How many rows an embedded base shows at first.
+const EMBEDDED: u64 = 30
+
+const DAY_MS: i64 = 86_400_000
+
+/// Whether a block shows a base.
+fn is_base(b: note.Block) -> bool {
+    if b.kind is .Code { return b.info == "base" }
+    b.kind is .Embed && sheet_of(index.split_target(b.target).name) is .Base
+}
+
+/// What tells the bases of a note apart.
+fn base_id(b: note.Block) -> str { if b.kind is .Code { b.text.plain.clone() } else { b.target.clone() } }
+
+fn Bases.sheet_at(all: Bases, right: bool, path: str, id: str) -> Option<u64> { all.sheets.find_index() { q => q.right == right && q.path == path && q.id == id } }
+
+/// The view on show.
+fn Sheet.look(q: Sheet) -> Option<base.View> { q.base.views.get_cloned(q.view) }
+
+/// Files changed on disk. An empty path stands for all of them.
+fn Bases.heard(mut all: Bases, path: str) {
+    if path.is_empty() { all.at = std.Map.new() } else if all.at.contains(path) { all.unread.push(path.clone()) }
+    all.check = true
+}
+
+/// The side without the keyboard closed, or the one with it. What is left is the left one.
+fn Bases.close_side(mut all: Bases, gone: bool) {
+    all.sheets.retain() { q => q.right != gone }
+    for q in mut all.sheets { q.right = false }
+}
+
+/// Takes the time from the clock, for `today()`.
+fn State.tell_time(mut s: State) needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    s.bases.zone = 1000 * (try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 })
+    s.bases.clock = t.ns / 1_000_000 + s.bases.zone
+}
+
+/// Puts the files of the vault in their places. What is known about them stays.
+priv fn State.place_files(mut s: State) {
+    let was: Vec<base.Fact> = []
+    std.mem.swap(mut was, mut s.bases.world.files)
+    let old: std.Map<str, u64> = std.Map.new()
+    std.mem.swap(mut old, mut s.bases.at)
+    let files: Vec<base.Fact> = []
+    let unread = [p.clone() for p in s.bases.unread if s.lib.index.find(p, "") is .Some(_)]
+    for i in 0..s.lib.index.paths.len() {
+        let path = s.lib.index.paths[i].clone()
+        s.bases.at.insert(path.clone(), i)
+        if old.get_cloned(path) is .Some(from) {
+            let f = was[from].clone()
+            if from != i { f.move_to(i) }
+            files.push(move f)
+        } else {
+            files.push(base.Fact { path: path.clone() })
+            unread.push(path)
+        }
+    }
+    s.bases.unread = move unread
+    s.bases.world.files = move files
+    s.bases.world.index = s.lib.index.clone()
+    s.bases.rev += 1
+    // The base itself may have changed as well.
+    for q in mut s.bases.sheets { q.old = .All }
+}
+
+/// Reads what is not known yet, a part of it for each frame. True when there is more.
+priv fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
+    if s.bases.check {
+        s.bases.check = false
+        s.place_files()
+    }
+    let size: u64 = 0
+    while size < READ_AT_ONCE && !s.bases.unread.is_empty() {
+        let path = s.bases.unread[s.bases.unread.len() - 1].clone()
+        s.bases.unread.truncate(s.bases.unread.len() - 1)
+        let at = s.bases.at.get_cloned(path) ?? continue
+        let f = base.Fact { path: path.clone() }
+        if at < s.lib.notes {
+            // What was typed counts before it is saved.
+            let typed: Option<str> = if s.draft_at(path) is .Some(i) && s.drafts[i].is_dirty() { .Some(s.drafts[i].doc.to_str()) } else { .None }
+            let text = typed ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
+            size += text.len()
+            f = base.read_note(path, text, at)
+        }
+        size += 500
+        let about = try { vault.Files.about(std.path.join(s.lib.root, path))? } catch { std.sys.IoError { .. } => vault.About { size: f.size, changed: 0 } }
+        f.size = about.size
+        if about.changed > 0 { f.changed = .Some(about.changed + s.bases.zone) }
+        s.bases.world.files[at] = move f
+        s.bases.rev += 1
+    }
+    !s.bases.unread.is_empty()
+}
+
+/// Takes in what was typed since the last frame.
+priv fn State.take_drafts(mut s: State) {
+    for i in 0..s.drafts.len() {
+        let path = s.drafts[i].path.clone()
+        let rev = s.drafts[i].doc.rev()
+        if s.bases.typed.get_cloned(path) == .Some(rev) { continue }
+        let fresh = s.bases.typed.get_cloned(path) is .None && !s.drafts[i].is_dirty()
+        s.bases.typed.insert(path.clone(), rev)
+        let at = s.bases.at.get_cloned(path) ?? continue
+        if fresh { continue }
+        let f = base.read_note(path, s.drafts[i].doc.to_str(), at)
+        f.changed = s.bases.world.files[at].changed
+        f.made = s.bases.world.files[at].made
+        if f == s.bases.world.files[at] { continue }
+        s.bases.world.files[at] = move f
+        s.bases.rev += 1
+    }
+}
+
+/// A base that has to be on show, and how much room it has.
+struct Need { right: bool, path: str, id: str, file: str, src: str, view: str, this: str, room: f32, high: f32 }
+
+fn State.needs_of(s: State, p: Pane, right: bool) -> Vec<Need> {
+    let path = p.path()
+    if p.wanted is .Some(_) || path.is_empty() { return [] }
+    if sheet_of(path) is .Base {
+        return [Need { right, path: path.clone(), id: "", file: path.clone(), src: "", view: "", this: path.clone(), room: s.pane_box(right).1 - 2.0 * s.base_side(right), high: s.note_view() }]
+    }
+    let out: Vec<Need> = []
+    for i in 0..p.reader.page.note.blocks.len() {
+        let b = p.reader.page.note.blocks.get_view(i) ?? break
+        if !is_base(b) { continue }
+        let (left, rest) = p.reader.sides(b, s.look)
+        let to = if b.kind is .Embed { index.split_target(b.target) } else { index.Target { name: "", part: "" } }
+        out.push(Need {
+                right, path: path.clone(), id: base_id(b), file: to.name, src: if b.kind is .Code { b.text.plain.clone() } else { "" }, view: to.part
+                this: p.reader.page.path_of(i), room: std.num.max(p.reader.width - left - rest, 80.0), high: 0.0
+        })
+    }
+    out
+}
+
+/// How much room is left and right of a base in a tab of its own. It may be wider than a note.
+fn State.base_side(s: State, right: bool) -> f32 {
+    let sp = s.look.space
+    if s.is_slim() { sp.side_slim } else if s.pane_box(right).1 < sp.narrow { sp.tab_gap } else { sp.side_narrow }
+}
+
+/// Brings all bases on show up to date before a frame. True when there is something new to draw.
+pub fn State.run_bases(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
+    let news = s.run_cells()
+    s.pane.right = s.right
+    let needs = s.needs_of(s.pane, s.right)
+    if s.other is .Some(_) {
+        s.flip()
+        s.pane.right = s.right
+        s.flip()
+    }
+    if s.other is .Some(o) { for n in s.needs_of(o, !s.right) { needs.push(n.clone()) } }
+    if needs.is_empty() {
+        if !s.bases.covers.is_empty() { s.bases.covers = [] }
+        return news
+    }
+    let was = s.bases.rev
+    let more = s.read_facts()
+    if !more { s.take_drafts() }
+    if s.bases.clock / DAY_MS != s.bases.world.now / DAY_MS && s.bases.clock > 0 { s.bases.rev += 1 }
+    if s.bases.rev != was { s.bases.world.now = s.bases.clock }
+    let relay = false
+    for n in needs {
+        let i = match s.bases.sheet_at(n.right, n.path, n.id) {
+            .Some(i) => i
+            .None => {
+                // The sheets of tabs that were left long ago go first.
+                if s.bases.sheets.len() >= 12 + needs.len() { let _ = try { s.bases.sheets.remove(0)? } catch { std.NotFound { .. } => return true } }
+                s.bases.sheets.push(Sheet { right: n.right, path: n.path.clone(), id: n.id.clone(), list: empty_list() })
+                s.bases.sheets.len() - 1
+            }
+        }
+        if s.run_sheet(i, n, more) { news = true }
+        if n.high == 0.0 && s.pics.set_tall(n, s.bases.sheets[i].tall) { relay = true }
+    }
+    if s.find_covers(needs) { news = true }
+    if relay {
+        s.pane.reader.lay_bases()
+        s.prepare()
+        if s.other is .Some(_) {
+            s.flip()
+            s.pane.reader.lay_bases()
+            s.prepare()
+            s.flip()
+        }
+    }
+    news || more || relay
+}
+
+/// The height of an embedded base, for the note's rows.
+priv fn tall_key(path: str, id: str, room: f32) -> str { "${room.to_i64()} $path\n$id" }
+
+priv fn Pictures.set_tall(mut p: Pictures, n: Need, tall: f32) -> bool {
+    let key = tall_key(n.path, n.id, n.room)
+    if p.tall.get_cloned(key) == .Some(tall) { return false }
+    if p.tall.len() > 200 { p.tall = std.Map.new() }
+    p.tall.insert(key, tall)
+    true
+}
+
+fn Pictures.base_tall(p: Pictures, path: str, b: note.Block, room: f32) -> f32 { p.tall.get_cloned(tall_key(path, base_id(b), std.num.max(room, 80.0))) ?? 160.0 }
+
+priv fn Reader.lay_bases(mut r: Reader) {
+    for i in 0..r.rows.len() {
+        let b = r.page.note.blocks.get_view(r.rows[i].block) ?? continue
+        if is_base(b) { r.rows[i].laid = false }
+    }
+}
+
+/// The text of a base that is a file.
+priv fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
+    match vault.read_note(s.lib.root, file) {
+        .Ok(t) => .Ok(t)
+        .Err(.Missing { why }) => .Err("Cannot show this base: $why.")
+        .Err(.NotText) => .Err("Cannot show this base: it is not valid text.")
+    }
+}
+
+/// Works out what changed for one sheet. True when it looks different now.
+priv fn State.run_sheet(mut s: State, i: u64, n: Need, more: bool) -> bool needs { vault.Files } {
+    let old = s.bases.sheets[i].old
+    let news = old != .Nothing
+    if old is .All {
+        let src = if n.file.is_empty() { Result<str, str>.Ok(n.src.clone()) } else { s.base_text(n.file) }
+        s.bases.sheets[i].read(src, if n.view.is_empty() { s.bases.sheets[i].wish.clone() } else { n.view.clone() })
+        old = .Table
+    }
+    if s.bases.sheets[i].rev != s.bases.rev {
+        s.bases.sheets[i].rev = s.bases.rev
+        old = .Table
+    }
+    if s.bases.sheets[i].room != n.room || s.bases.sheets[i].high != n.high {
+        s.bases.sheets[i].room = n.room
+        s.bases.sheets[i].high = n.high
+        if old is .Nothing { old = .Lines }
+    }
+    if old is .Nothing { return news }
+    let this = s.bases.at.get_cloned(n.this) ?? 0
+    if !more && s.bases.sheets[i].trouble.is_empty() && s.bases.sheets[i].look() is .Some(v) && v.trouble is .None {
+        if s.bases.sheets[i].base.needs_links() && s.bases.tied != s.bases.rev {
+            s.bases.world.tie()
+            s.bases.tied = s.bases.rev
+        }
+        if old is .Table {
+            s.bases.sheets[i].table = s.bases.world.table(s.bases.sheets[i].base, v, this)
+            old = .Order
+        }
+        if old is .Order {
+            let q = s.bases.sheets.get_view(i) ?? return false
+            let shown = s.bases.world.shown(q.base, v, q.table, q.sort, q.find, this)
+            s.bases.sheets[i].shown = move shown
+        }
+    }
+    // While notes are still read there is only a line that says how far it is.
+    let wait = if more { "Reading ${s.bases.world.files.len() - s.bases.unread.len()} of ${s.bases.world.files.len()} files…" } else { "" }
+    let (cols, numbers) = s.columns_of(i)
+    s.bases.sheets[i].cols = move cols
+    s.bases.sheets[i].numbers = move numbers
+    s.lay_sheet(i, wait)
+    s.bases.sheets[i].old = if more { .Table } else { .Nothing }
+    true
+}
+
+/// Reads the text of a base. The chosen view, the search and the sorting stay when the text did not change.
+priv fn Sheet.read(mut q: Sheet, src: Result<str, str>, view: str) {
+    match src {
+        .Err(why) => {
+            q.trouble = why.clone()
+            q.src = ""
+        }
+        .Ok(text) => {
+            if text == q.src && !text.is_empty() { return }
+            let fresh = q.src.is_empty()
+            let was = match q.look() { .Some(v) => v.name.clone(), .None => "" }
+            q.src = text.clone()
+            q.trouble = ""
+            match base.read_base(text) {
+                .Ok(b) => { q.base = b }
+                .Err(t) => {
+                    q.base = base.Base {}
+                    q.trouble = t.text()
+                }
+            }
+            q.sort = .None
+            let want = if fresh { view.clone() } else { was }
+            q.view = q.base.views.find_index() { v => v.name == want } ?? 0
+            if fresh && !view.is_empty() && !q.base.views.is_empty() && q.base.views[q.view].name != view { q.trouble = "This base has no view called $view." }
+        }
+    }
+}
+
+/// How wide a value is in a cell.
+fn State.value_width(s: State, value: base.Value, size: f32) -> f32 {
+    match value {
+        .Yes { .. } => size
+        .List { all } => {
+            let w: f32 = 0.0
+            for one in all { w += width_of(s.bases.world.cell_text(one), size, s) + CHIP }
+            w
+        }
+        .Broken { why } => std.num.min(width_of(why, size, s), 160.0)
+        .Text { text } => {
+            // The sizes of the letters are known, those of stars and other signs are not.
+            let w = width_of(text, size, s)
+            for ch in text.chars() { if ch >= 0x2190 { w += size * 0.6 } }
+            w
+        }
+        .File { .. } => rich.plain_width(s.bases.world.cell_text(value), .Bold, s.kind.kit.adv) * size
+        _ => width_of(s.bases.world.cell_text(value), size, s)
+    }
+}
+
+/// How much wider than its text a chip is, with the gap behind it.
+const CHIP: f32 = 22.0
+
+/// How narrow a column gets that would like to be wider.
+const LEAST: f32 = 120.0
+
+/// Works out how wide the columns are, from the first rows, and which hold only numbers.
+priv fn State.columns_of(s: State, i: u64) -> (Vec<f32>, Vec<bool>) {
+    let q = s.bases.sheets.get_view(i) ?? return ([], [])
+    let .Some(v) = q.look() else { return ([], []) }
+    let sp = s.look.space
+    let size = s.look.text.found.size
+    let widths: Vec<f32> = []
+    let fixed: Vec<bool> = []
+    let numbers: Vec<bool> = []
+    for c in 0..v.order.len() {
+        let w = width_of(v.order[c].name, s.look.text.small.size, s) + 16.0
+        let (seen, other) = (0u64, 0u64)
+        for at in q.shown.order[0..std.num.min(q.shown.order.len(), 300)] {
+            let cell = value_in(v, q.table.rows[at], c)
+            if cell.is_empty() { continue }
+            if cell is .Num { .. } { seen += 1 } else { other += 1 }
+            w = std.num.max(w, s.value_width(cell, size))
+        }
+        if q.shown.sums.get_cloned(c) is .Some(t) { w = std.num.max(w, width_of(t, size, s) + width_of(v.sum_name(c), s.look.text.small.size, s) + 8.0) }
+        let set: Option<f32> = .None
+        for (id, wide) in v.widths { if id == v.order[c].id { set = .Some(std.num.clamp(wide.to_f32(), 40.0, 1600.0)) } }
+        numbers.push(seen > 0 && other == 0)
+        fixed.push(set is .Some(_))
+        widths.push(set ?? std.num.clamp(w + 4.0 + 2.0 * sp.cell_x, 64.0, 340.0))
+    }
+    // What is left goes to the columns that were not given a width.
+    let (all, loose) = (0.0f32, 0.0f32)
+    for c in 0..widths.len() {
+        all += widths[c]
+        if !fixed[c] { loose += widths[c] }
+    }
+    // Wide columns give way before the table has to be moved sideways.
+    if all > q.room {
+        let wide: f32 = 0.0
+        // Names give way least.
+        let least = [if is_name(one.id) { 240.0 } else { LEAST } for one in v.order]
+        for c in 0..widths.len() { if !fixed[c] { wide += std.num.max(widths[c] - least[c], 0.0) } }
+        let share = if wide > 0.0 { std.num.min((all - q.room) / wide, 1.0) } else { 0.0 }
+        for c in 0..widths.len() { if !fixed[c] { widths[c] -= std.num.max(widths[c] - least[c], 0.0) * share } }
+    }
+    let cols: Vec<f32> = [0.0]
+    let x: f32 = 0.0
+    for c in 0..widths.len() {
+        x += widths[c] + if !fixed[c] && all < q.room { (q.room - all) * widths[c] / loose } else { 0.0 }
+        cols.push(x.floor())
+    }
+    (cols, numbers)
+}
+
+/// How many cards stand side by side, and how wide each is.
+fn State.card_grid(s: State, v: base.View, room: f32) -> (u64, f32) {
+    let gap = s.look.space.block
+    let want = std.num.clamp(if v.card > 0.0 { v.card.to_f32() } else { s.look.space.card }, 100.0, 800.0)
+    let n = std.num.max(((room + gap) / (std.num.min(want, room) + gap)).to_u64(), 1)
+    // On a phone two small cards are better than one large one.
+    if s.is_slim() && n == 1 && want < 300.0 { n = 2 }
+    (n, ((room - gap * (n - 1).to_f32()) / n.to_f32()).floor())
+}
+
+/// How high the picture of a card is.
+fn cover_high(v: base.View, wide: f32) -> f32 { if v.cover is .Some(_) { std.num.clamp(wide * v.aspect.to_f32(), 24.0, 900.0).floor() } else { 0.0 } }
+
+/// The columns of a card, without empty ones for the whole table.
+fn State.card_line(s: State) -> f32 { s.look.text.chart.line + 4.0 }
+
+fn State.card_high(s: State, v: base.View, wide: f32) -> f32 {
+    let rest = std.num.max(v.order.len(), 1) - 1
+    let pad = s.look.space.cell_x
+    cover_high(v, wide) + 2.0 * (pad - 2.0) + s.look.text.chart_title.line - 4.0 + rest.to_f32() * s.card_line()
+}
+
+/// The height of a row.
+fn State.base_row(s: State) -> f32 { if s.is_slim() { s.look.space.slim_row } else { s.look.space.base_row } }
+
+/// Puts the lines of a sheet below each other.
+priv fn State.lay_sheet(mut s: State, i: u64, wait: str) {
+    let sp = s.look.space
+    let small = s.look.text.small.line
+    let row = s.base_row()
+    let q = s.bases.sheets.get_view(i) ?? return
+    let tab = q.id.is_empty()
+    let lines: Vec<Line> = []
+    let highs: Vec<f32> = []
+    let (top, foot) = (if tab { sp.base_top + small + sp.tight } else { small + sp.tight }, 0.0f32)
+    let v = q.look()
+    let why = if !q.trouble.is_empty() { q.trouble.clone() } else if v is .None { "This base has no views." } else if v is .Some(w) && w.trouble is .Some(t) { t.text() } else { wait.clone() }
+    if !why.is_empty() {
+        // Without views there are no tabs above it.
+        if !tab && q.base.views.is_empty() { top = 0.0 }
+        for part in s.in_lines(why, q.room - 2.0 * sp.cell_x) {
+            lines.push(.Say { text: part.clone() })
+            highs.push(s.look.text.found.line)
+        }
+    } else if v is .Some(w) {
+        let most = if tab || q.all { q.shown.order.len() } else { std.num.min(q.shown.order.len(), EMBEDDED) }
+        let (n, wide) = s.card_grid(w, q.room)
+        let card = s.card_high(w, wide) + sp.block
+        let entry = if w.look is .List && w.indent { row + (std.num.max(w.order.len(), 1) - 1).to_f32() * s.card_line() } else { row }
+        let groups: Vec<base.Group> = if q.shown.groups.is_empty() { [base.Group { name: "", from: 0, to: q.shown.order.len() }] } else { q.shown.groups.clone() }
+        if w.look is .Table { top += small } else if tab { top += sp.jump / 2.0 }
+        for g in 0..groups.len() {
+            let grouped = !q.shown.groups.is_empty()
+            if groups[g].from >= most && grouped && groups[g].from < groups[g].to { break }
+            if grouped {
+                lines.push(.Group { at: g })
+                highs.push(row + if g > 0 { sp.block } else { sp.tight })
+                if q.folded.contains(groups[g].name) { continue }
+            }
+            let (from, to) = (groups[g].from, std.num.min(groups[g].to, most))
+            if w.look is .Cards {
+                let at = from
+                while at < to {
+                    lines.push(.Cards { from: at, to: std.num.min(at + n, to) })
+                    highs.push(card)
+                    at += n
+                }
+            } else {
+                for at in from..to {
+                    lines.push(.Row { at })
+                    highs.push(entry)
+                }
+            }
+            if grouped && w.look is .Table && groups[g].sums.any({ t => !t.is_empty() }) {
+                lines.push(.Sums { group: .Some(g) })
+                highs.push(row)
+            }
+        }
+        if q.shown.order.is_empty() {
+            lines.push(.Say { text: if q.find.is_empty() { "No file passes the filters." } else { "Nothing here holds “${q.find}”." } })
+            highs.push(row)
+        }
+        if most < q.shown.order.len() {
+            lines.push(.More { n: q.shown.order.len() })
+            highs.push(row)
+        }
+        if w.look is .Table && q.shown.sums.any({ t => !t.is_empty() }) {
+            if tab { foot = row } else {
+                lines.push(.Sums { group: .None })
+                highs.push(row)
+            }
+        }
+        let said: Vec<str> = []
+        if q.table.unsure > 0 { said.push("${count_of(q.table.unsure, "file")} left out, because a filter does not fit. ${q.table.why}.") }
+        if !w.ignored.is_empty() { said.push("Not used here: ${std.text.join(w.ignored, ", ")}.") }
+        for t in said {
+            for part in s.in_lines(t, q.room - 2.0 * sp.cell_x) {
+                lines.push(.Say { text: part.clone() })
+                highs.push(s.look.text.found.line)
+            }
+        }
+    }
+    let total: f32 = 0.0
+    for h in highs { total += h }
+    // The last row of a tab may move up from the edge of the window.
+    if tab {
+        lines.push(.Say { text: "" })
+        highs.push(row)
+    }
+    let view = std.num.max(q.high - top - foot, 0.0)
+    let was = q.list.offset()
+    let list = ui.VList.from(lines.len() + 2, 0, [ui.engine.units(h) for h in highs], [false for _ in highs], view, 60.0)
+    let _ = list.scroll_to(was)
+    let x = std.num.clamp(q.x, 0.0, std.num.max((if q.cols.is_empty() { 0.0 } else { q.cols[q.cols.len() - 1] }) - q.room, 0.0))
+    s.bases.sheets[i].x = x
+    s.bases.sheets[i].lines = move lines
+    s.bases.sheets[i].list = move list
+    s.bases.sheets[i].top = top
+    s.bases.sheets[i].foot = foot
+    s.bases.sheets[i].tall = top + total
+}
+
+/// Cuts a message into lines of words that fit.
+priv fn State.in_lines(s: State, text: str, room: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line: str = ""
+    for word in text.replace("\n", " ").split(" ") {
+        let longer = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && width_of(longer, s.look.text.found.size, s) > room {
+            out.push(line)
+            line = word.clone()
+        } else { line = longer }
+    }
+    out.push(line)
+    out
+}
+
+/// The picture that a card shows, if it is one of the vault.
+fn State.cover_path(s: State, cover: base.Value) -> Option<str> {
+    let w = s.bases.world
+    let at: Option<u64> = match cover {
+        .Link { to, home, .. } => w.find(index.split_target(to).name, home)
+        .Image { of, home } => w.find(of, home)
+        .Text { text } => if text.starts_with("#") { .None } else { w.find(text, 0) }
+        .File { at } => .Some(at)
+        .List { all } => return if all.is_empty() { .None } else { s.cover_path(all[0]) }
+        _ => .None
+    }
+    let i = at ?? return .None
+    if vault.is_picture(w.files[i].path) { .Some(w.files[i].path.clone()) } else { .None }
+}
+
+/// Asks for the pictures of the cards on show. True when they are other ones than before.
+priv fn State.find_covers(mut s: State, needs: Vec<Need>) -> bool {
+    let all: Vec<str> = []
+    for n in needs {
+        let i = s.bases.sheet_at(n.right, n.path, n.id) ?? continue
+        let q = s.bases.sheets.get_view(i) ?? continue
+        let (from, to) = if q.id.is_empty() {
+            let at = q.list.shown()
+            (at.first, at.end)
+        } else { (0u64, q.lines.len()) }
+        for l in from..std.num.min(to, q.lines.len()) {
+            if q.lines[l] is .Cards { from: a, to: b } { for r in a..b {
+                    if s.cover_path(q.table.rows[q.shown.order[r]].cover) is .Some(p) && !all.contains(p) { all.push(p.clone()) }
+                } }
+        }
+    }
+    for p in all { s.pics.want(p) }
+    if all == s.bases.covers { return false }
+    s.bases.covers = move all
+    true
+}

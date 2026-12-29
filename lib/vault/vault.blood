@@ -33,9 +33,9 @@ priv fn join(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } el
 priv fn is_note(name: str) -> bool { std.text.lower(name).ends_with(".md") }
 
 /// What else a tab can show, by the end of its name.
-const OTHERS: [str; 1] = [".canvas"]
+const OTHERS: [str; 2] = [".canvas", ".base"]
 
-priv fn is_other(name: str) -> bool {
+pub fn is_other(name: str) -> bool {
     let low = std.text.lower(name)
     for end in OTHERS { if low.ends_with(end) { return true } }
     false

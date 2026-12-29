@@ -1,0 +1,281 @@
+/// What a click in a base does. Cells change the note they come from, never the base.
+namespace bloodsidian
+
+@derive(Eq, Show)
+pub enum BaseAct {
+    View { at: u64 }
+    /// The next view, after the last one the first.
+    NextView
+    /// A head was clicked: up, down, and then the order of the view again.
+    Sort { col: u64 }
+    Fold { name: str }
+    Find { text: str }
+    FindOpen
+    FindClose
+    Scroll { dx: f32, dy: f32 }
+    Page { by: f32 }
+    Ends { down: bool }
+    Go { path: str, part: str, tab: bool }
+    Web { url: str }
+    /// A property was clicked. `row` counts in `Table.rows`.
+    Cell { row: u64, col: u64 }
+    /// Shows all rows of an embedded base.
+    More
+    Undo
+    /// Makes a base for the folder of the open file.
+    New
+}
+
+/// Where the keyboard goes for the search in a base.
+fn State.base_field(s: State) -> ui.Id { ui.key("root").child("app").child("main").child(if s.right { "second" } else { "first" }).child("pane").child("base").child("find").child("on").child("field") }
+
+/// The sheet that a message is for. Without a block it is the one of the tab.
+fn State.sheet_of(s: State, block: Option<u64>) -> Option<u64> {
+    let id = if block is .Some(b) { base_id(s.pane.reader.page.note.blocks.get_cloned(b) ?? return .None) } else { "" }
+    s.bases.sheet_at(s.right, s.path(), id)
+}
+
+/// Does something in a base. Gives the field that gets the keyboard, or no field to take it back.
+fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<ui.Id> {
+    match act {
+        .New => {
+            if s.may_edit { s.jobs.push(.NewBase { folder: std.path.parent(s.path()) ?? "" }) }
+            return .None
+        }
+        .Undo => {
+            s.undo_cell()
+            return .None
+        }
+        .Go { path, part, tab } => {
+            s.over = false
+            s.open(path, part, tab)
+            return .None
+        }
+        .Web { url } => {
+            s.errands.url = url.clone()
+            return .None
+        }
+        _ => {}
+    }
+    let i = s.sheet_of(block) ?? return .None
+    match act {
+        .View { at } => s.show_view(i, at)
+        .NextView => {
+            let n = s.bases.sheets[i].base.views.len()
+            if n > 1 { s.show_view(i, (s.bases.sheets[i].view + 1) % n) }
+        }
+        .Sort { col } => {
+            s.bases.sheets[i].sort = match s.bases.sheets[i].sort { .Some((c, down)) => if c != col { .Some((col, false)) } else if down { .None } else { .Some((col, true)) }, .None => .Some((col, false)) }
+            s.bases.sheets[i].age(.Order)
+        }
+        .Fold { name } => {
+            if s.bases.sheets[i].folded.contains(name) { s.bases.sheets[i].folded.retain() { f => f != name } } else { s.bases.sheets[i].folded.push(name.clone()) }
+            s.bases.sheets[i].age(.Lines)
+        }
+        .Find { text } => {
+            s.bases.sheets[i].find = text.clone()
+            s.bases.sheets[i].age(.Order)
+            let _ = s.bases.sheets[i].list.scroll_to(0)
+        }
+        .FindOpen => return .Some(s.base_field())
+        .FindClose => {
+            if !s.bases.sheets[i].find.is_empty() {
+                s.bases.sheets[i].find = ""
+                s.bases.sheets[i].age(.Order)
+            }
+            return .Some(ui.Id.none())
+        }
+        .Scroll { dx, dy } => {
+            let wide = if s.bases.sheets[i].cols.is_empty() { 0.0 } else { s.bases.sheets[i].cols[s.bases.sheets[i].cols.len() - 1] }
+            s.bases.sheets[i].x = std.num.clamp(s.bases.sheets[i].x + dx, 0.0, std.num.max(wide - s.bases.sheets[i].room, 0.0))
+            let _ = s.bases.sheets[i].list.scroll_by(dy)
+        }
+        .Page { by } => { let _ = s.bases.sheets[i].list.scroll_by((s.bases.sheets[i].high - s.bases.sheets[i].top) * by) }
+        .Ends { down } => { let _ = s.bases.sheets[i].list.scroll_to(if down { s.bases.sheets[i].list.rows.total() } else { 0 }) }
+        .More => {
+            s.bases.sheets[i].all = true
+            s.bases.sheets[i].age(.Lines)
+        }
+        .Cell { row, col } => return s.click_cell(i, row, col)
+        _ => {}
+    }
+    .None
+}
+
+fn Old.rank(o: Old) -> u64 { match o { .Nothing => 0, .Lines => 1, .Order => 2, .Table => 3, .All => 4 } }
+
+/// Something changed, and from there on it is worked out again.
+fn Sheet.age(mut q: Sheet, old: Old) { if old.rank() > q.old.rank() { q.old = old } }
+
+priv fn State.show_view(mut s: State, i: u64, at: u64) {
+    if at >= s.bases.sheets[i].base.views.len() || at == s.bases.sheets[i].view { return }
+    s.bases.sheets[i].view = at
+    s.bases.sheets[i].sort = .None
+    s.bases.sheets[i].folded = []
+    s.bases.sheets[i].x = 0.0
+    s.bases.sheets[i].all = false
+    let _ = s.bases.sheets[i].list.scroll_to(0)
+    s.bases.sheets[i].age(.Table)
+}
+
+/// A link to a base named one of its views.
+fn State.choose_view(mut s: State, path: str, name: str) {
+    if s.bases.sheet_at(s.right, path, "") is .None { s.bases.sheets.push(Sheet { right: s.right, path: path.clone(), id: "", wish: name.clone(), list: empty_list() }) }
+    let i = s.bases.sheet_at(s.right, path, "") ?? return
+    if s.bases.sheets[i].base.views.find_index({ v => v.name == name }) is .Some(at) { s.show_view(i, at) }
+}
+
+/// The name of the property that a column shows, if it can be changed.
+fn State.cell_name(s: State, v: base.View, col: u64) -> Option<str> {
+    if !s.may_edit || col >= v.order.len() { return .None }
+    let id = v.order[col].id.clone()
+    if id.starts_with("note.") { .Some(id[5..].clone()) } else { .None }
+}
+
+priv fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.Id> {
+    let v = s.bases.sheets[i].look() ?? return .None
+    let name = s.cell_name(v, col) ?? return .None
+    if row >= s.bases.sheets[i].table.rows.len() { return .None }
+    let file = s.bases.sheets[i].table.rows[row].file
+    if file >= s.lib.notes || file >= s.bases.world.files.len() { return .None }
+    let path = s.bases.world.files[file].path.clone()
+    if s.bases.sheets[i].table.rows[row].cells[col] is .Yes { on } {
+        s.bases.edits.push(CellEdit { path, name, text: if on { "false" } else { "true" } })
+        return .None
+    }
+    s.bases.asked = .Some((path.clone(), name.clone()))
+    s.ask(.Cell { path, name })
+    .Some(ask_field())
+}
+
+/// The draft of a note that a cell changes. It is made when there is none, and hears first what is on disk.
+priv fn State.draft_for(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
+    let src = match vault.read_note(s.lib.root, path) {
+        .Ok(t) => t
+        .Err(why) => {
+            s.notice = cannot_show(why)
+            return .None
+        }
+    }
+    let .Some(i) = s.draft_at(path) else {
+        s.drafts.push(Draft.new(path, src))
+        return s.draft_at(path)
+    }
+    if s.drafts[i].hear(.Some(src.clone())) is .Newer {
+        s.drafts[i].replace_all(src)
+        s.other_is_stale(path)
+    }
+    if s.drafts[i].needs_care() {
+        s.notice = "Open ${file_title(path)} first: it has two versions."
+        return .None
+    }
+    .Some(i)
+}
+
+/// The place of a property in a note. Large and small letters count as the same, as in Obsidian.
+priv fn Draft.prop_at(d: Draft, name: str) -> Option<(u64, note.Prop)> {
+    let all = note.read_props(d.doc.to_str(), d.note.front)
+    let low = std.text.lower(name)
+    let at = all.find_index() { p => p.name == name } ?? (all.find_index() { p => std.text.lower(p.name) == low } ?? return .None)
+    .Some((at, all[at].clone()))
+}
+
+/// Fills the open question, and makes the changes that cells asked for. True when there was something to do.
+fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
+    if s.bases.asked.clone() is .Some((path, name)) {
+        s.bases.asked = .None
+        let i = s.draft_for(path) ?? {
+            s.ask.on = .None
+            return true
+        }
+        if s.drafts[i].prop_at(name) is .Some((_, p)) { s.ask.text = p.value.shown() }
+        return true
+    }
+    if s.bases.edits.is_empty() { return false }
+    let all: Vec<CellEdit> = []
+    std.mem.swap(mut all, mut s.bases.edits)
+    for e in all {
+        let i = s.draft_for(e.path) ?? continue
+        let was = s.drafts[i].doc.rev()
+        let op = match s.drafts[i].prop_at(e.name) {
+            .Some((at, p)) => Op.SetProp { at, name: p.name.clone(), text: e.text.clone() }
+            .None => Op.AddProp { name: e.name.clone(), text: e.text.clone() }
+        }
+        s.ops.push(Wish { right: s.right, path: e.path.clone(), op })
+        s.run_ops()
+        let k = s.draft_at(e.path) ?? continue
+        if s.drafts[k].doc.rev() == was { continue }
+        s.drafts[k].due_ns = 1
+        s.bases.undo.push((e.path.clone(), s.drafts[k].doc.to_str()))
+        if s.bases.undo.len() > 100 { let _ = try { s.bases.undo.remove(0)? } catch { std.NotFound { .. } => return true } }
+    }
+    true
+}
+
+/// Checks what was typed for a cell. Nothing when it is fine; then the change is on its way.
+fn State.answer_cell(mut s: State, path: str, name: str) -> Option<str> {
+    let i = s.draft_at(path) ?? return .None
+    let text = s.ask.text.clone()
+    match s.drafts[i].prop_at(name) {
+        .Some((_, p)) => { if p.write(s.drafts[i].doc.to_str(), text) is .Err(why) { return .Some(why.clone()) } }
+        .None => {
+            if text.trim_view().is_empty() { return .None }
+            if note.add_prop(s.drafts[i].doc.to_str(), s.drafts[i].note.front, name, text) is .Err(why) { return .Some(why.clone()) }
+        }
+    }
+    s.bases.edits.push(CellEdit { path: path.clone(), name: name.clone(), text })
+    .None
+}
+
+fn State.cell_hint(s: State, path: str, name: str) -> str {
+    let kind: str = if s.draft_at(path) is .Some(i) && s.drafts[i].prop_at(name) is .Some((_, p)) {
+        match p.value {
+            .Date { .. } => "A date looks like 2026-12-31. "
+            .List { .. } => "Put commas between the items. "
+            _ => ""
+        }
+    } else { "This note does not have it yet. " }
+    "${kind}Enter saves it in ${file_title(path)}."
+}
+
+/// Whether the last change from a cell can be taken back: the note did not change since.
+fn State.may_undo_cell(s: State) -> bool {
+    if s.bases.undo.is_empty() { return false }
+    let (path, _) = s.bases.undo[s.bases.undo.len() - 1]
+    s.draft_at(path) is .Some(_)
+}
+
+priv fn State.undo_cell(mut s: State) {
+    let (path, after) = try { s.bases.undo.pop()? } catch { std.NotFound { .. } => return }
+    let i = s.draft_at(path) ?? return
+    if s.drafts[i].doc.to_str() != after {
+        s.notice = "${file_title(path)} changed since then, so it was left alone."
+        return
+    }
+    s.ops.push(Wish { right: s.right, path, op: .Undo })
+}
+
+/// The text of a new base for a folder.
+fn new_base(folder: str) -> str {
+    let filter = if folder.is_empty() { "" } else { "filters:\n  and:\n    - file.inFolder(\"$folder\")\n" }
+    "${filter}views:\n  - type: table\n    name: Table\n    order:\n      - file.name\n      - file.tags\n      - file.mtime\n    sort:\n      - property: file.name\n        direction: ASC\n  - type: cards\n    name: Cards\n    order:\n      - file.name\n      - file.folder\n      - file.mtime\n"
+}
+
+/// Writes a new base beside the notes of a folder, and opens it. True when it was made.
+fn State.make_base(mut s: State, folder: str) -> bool needs { save.Notes, vault.Files } {
+    let title = if folder.is_empty() { s.title.clone() } else { std.path.file_name(folder) ?? folder.clone() }
+    for n in 1..100 {
+        let name = if n == 1 { "$title.base" } else { "$title $n.base" }
+        let path = if folder.is_empty() { name } else { "$folder/$name" }
+        let outcome = save.Notes.create(path, new_base(folder))
+        if outcome is .Done {
+            s.refresh(vault.list_all(s.lib.root))
+            s.open(path, "", false)
+            return true
+        }
+        if outcome is .Failed { why } && why.contains("exists") { continue }
+        s.say_failed("Cannot make this base", outcome)
+        return false
+    }
+    false
+}

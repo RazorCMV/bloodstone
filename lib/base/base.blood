@@ -1,0 +1,311 @@
+/// A `.base` file, read and checked. Every name in it is looked up here, so that nothing is left to find out while drawing.
+namespace base
+
+pub enum Filter {
+    Test { e: Expr }
+    All { of: Vec<Filter> }
+    Any { of: Vec<Filter> }
+    None { of: Vec<Filter> }
+}
+
+/// A property as columns, sorting and grouping name it.
+pub struct Column {
+    /// In full: `file.name`, `note.price` or `formula.cost`.
+    id: str
+    /// What stands above the column.
+    name: str
+    e: Expr
+}
+
+@derive(Copy, Eq, Show)
+pub enum Look { Table, Cards, List }
+
+@derive(Copy, Eq, Show)
+pub enum Markers { Dots, Numbers, None }
+
+pub struct View {
+    look: Look = .Table
+    name: str
+    filter: Option<Filter> = .None
+    order: Vec<Column> = []
+    sort: Vec<(Column, bool)> = []
+    group: Option<Column> = .None
+    group_down: bool = false
+    /// The groups that are shown, in this order.
+    groups: Option<Vec<Value>> = .None
+    limit: Option<u64> = .None
+    /// The name of a summary for each column that has one.
+    sums: Vec<(str, str)> = []
+    widths: Vec<(str, f64)> = []
+    /// For cards: the picture, whether it is shown whole, its height for each unit of width, and the width of a card.
+    cover: Option<Column> = .None
+    whole: bool = false
+    aspect: f64 = 0.62
+    card: f64 = 0.0
+    markers: Markers = .Dots
+    /// Whether a list shows each property on a line of its own, and otherwise what stands between them.
+    indent: bool = false
+    between: str = ","
+    /// Why this view cannot be shown. The others still can.
+    trouble: Option<Trouble> = .None
+    /// Settings that are not known here. They are named below the view.
+    ignored: Vec<str> = []
+}
+
+pub struct Base {
+    filter: Option<Filter> = .None
+    formulas: Formulas = Formulas {}
+    names: Vec<(str, str)> = []
+    sums: Vec<(str, Expr)> = []
+    views: Vec<View> = []
+}
+
+/// The summaries that every base has.
+pub const SUMS: [str; 15] = ["Average", "Min", "Max", "Sum", "Range", "Median", "Stddev", "Earliest", "Latest", "Checked", "Unchecked", "Empty", "Filled", "Unique", "Count"]
+
+const LOOKS: [str; 3] = ["table", "cards", "list"]
+
+/// The settings of a view that are used, or that change nothing about what is shown.
+const SETTINGS: [str; 22] = [
+    "type", "name", "filters", "order", "sort", "groupBy", "groupOrder", "limit", "summaries", "columnSize", "rowHeight", "image", "imageFit", "imageAspectRatio", "cardSize", "markers", "indentProperties", "separator"
+    "id", "icon", "description", "displayName"
+]
+
+priv fn at_line(line: u64, why: str) -> Trouble { Trouble { line, why: why.clone() } }
+
+/// Reads a base, or says what stops it from being shown.
+pub fn read_base(src: str) -> Result<Base, Trouble> {
+    let top = match read_yaml(src) { .Ok(n) => n, .Err(t) => return .Err(t) }
+    let b = Base {}
+    let none: Node = Node { line: 1, shape: .Table { keys: [], all: [] } }
+    // An empty file shows every file there is.
+    if top.shape is .Nothing { top = none }
+    let .Table { keys, all } = top.shape else { return .Err(at_line(top.line, "a base starts with names such as filters: and views:")) }
+    for i in 0..keys.len() {
+        if keys[i] != "filters" && keys[i] != "formulas" && keys[i] != "properties" && keys[i] != "summaries" && keys[i] != "views" { return .Err(at_line(all[i].line, "${keys[i]} is not a part of a base")) }
+    }
+    if top.at("formulas") is .Some(node) { if b.read_formulas(node) is .Some(t) { return .Err(t) } }
+    if top.at("filters") is .Some(node) { match read_filter(node, b.formulas.names) { .Ok(f) => b.filter = f, .Err(t) => return .Err(t) } }
+    if top.at("properties") is .Some(node) && node.shape is .Table { keys: names, all: each } {
+        for i in 0..names.len() {
+            if each[i].at("displayName") is .Some(shown) && shown.word() is .Some(text) {
+                match full_id(names[i], b.formulas.names) { .Ok(id) => b.names.push((id, text)), .Err(why) => return .Err(at_line(each[i].line, why)) }
+            }
+        }
+    }
+    if top.at("summaries") is .Some(node) && node.shape is .Table { keys: names, all: each } {
+        for i in 0..names.len() {
+            let sum = each[i].word() ?? return .Err(at_line(each[i].line, "the summary ${names[i]} must be a formula"))
+            match read_expr(sum, b.formulas.names, true) { .Ok(e) => b.sums.push((names[i].clone(), e)), .Err(why) => return .Err(at_line(each[i].line, "in the summary ${names[i]}: $why")) }
+        }
+    }
+    let views = top.at("views")
+    if views is .Some(node) {
+        let .Items { all: each } = node.shape else { return .Err(at_line(node.line, "views must be a list")) }
+        for one in each {
+            let v = b.read_view(one)
+            b.views.push(v)
+        }
+    }
+    if b.views.is_empty() { match b.column("file.name", 0) { .Ok(c) => b.views.push(View { name: "Table", order: [c] }), .Err(t) => return .Err(t) } }
+    .Ok(b)
+}
+
+priv fn Base.read_formulas(mut b: Base, node: Node) -> Option<Trouble> {
+    if node.shape is .Nothing { return .None }
+    let .Table { keys, all } = node.shape else { return .Some(at_line(node.line, "formulas must be names with a formula each")) }
+    b.formulas.names = keys.clone()
+    for i in 0..keys.len() {
+        let src = all[i].word() ?? return .Some(at_line(all[i].line, "the formula ${keys[i]} is empty"))
+        match read_expr(src, keys, false) { .Ok(e) => b.formulas.all.push(e), .Err(why) => return .Some(at_line(all[i].line, "in the formula ${keys[i]}: $why")) }
+    }
+    for i in 0..keys.len() {
+        let used: Vec<str> = []
+        b.formulas.all[i].formulas(mut used)
+        let k: u64 = 0
+        while k < used.len() {
+            if used[k] == keys[i] { return .Some(at_line(all[i].line, "the formula ${keys[i]} uses itself")) }
+            for at in 0..keys.len() { if keys[at] == used[k] { b.formulas.all[at].formulas(mut used) } }
+            k += 1
+        }
+    }
+    .None
+}
+
+priv fn read_filter(node: Node, formulas: Vec<str>) -> Result<Option<Filter>, Trouble> {
+    match node.shape {
+        .Nothing => .Ok(.None)
+        .Word { text, .. } => match read_expr(text, formulas, false) { .Ok(e) => .Ok(.Some(.Test { e })), .Err(why) => .Err(at_line(node.line, "in the filter $text: $why")) }
+        .Items { .. } => .Err(at_line(node.line, "a list of filters needs and:, or: or not: above it"))
+        .Table { keys, all } => {
+            let parts: Vec<Filter> = []
+            for i in 0..keys.len() {
+                if keys[i] != "and" && keys[i] != "or" && keys[i] != "not" { return .Err(at_line(all[i].line, "filters are joined with and, or and not, not with ${keys[i]}")) }
+                let of: Vec<Filter> = []
+                let inner: Vec<Node> = match all[i].shape { .Items { all: each } => each.clone(), .Nothing => [], _ => [all[i].clone()] }
+                for one in inner { match read_filter(one, formulas) { .Ok(.Some(f)) => of.push(f), .Ok(.None) => {}, .Err(t) => return .Err(t) } }
+                // Obsidian writes empty groups while someone is still choosing. They hide nothing.
+                if of.is_empty() { continue }
+                parts.push(if keys[i] == "and" { .All { of } } else if keys[i] == "or" { .Any { of } } else { .None { of } })
+            }
+            .Ok(if parts.is_empty() { .None } else { .Some(.All { of: parts }) })
+        }
+    }
+}
+
+/// The full name of a property.
+priv fn full_id(id: str, formulas: Vec<str>) -> Result<str, str> {
+    if id.starts_with("note.") { return .Ok(id.clone()) }
+    if id.starts_with("formula.") { return if formulas.contains(id[8..].clone()) { .Ok(id.clone()) } else { .Err("there is no formula called ${id[8..]}") } }
+    if id.starts_with("file.") {
+        for f in FILE_FIELDS { if id[5..] == f { return .Ok(id.clone()) } }
+        return .Err("a file has no field called ${id[5..]}")
+    }
+    .Ok("note.$id")
+}
+
+priv fn default_name(id: str) -> str {
+    match id {
+        "file.name" | "file.file" => "Name"
+        "file.basename" => "Name"
+        "file.path" => "Path"
+        "file.folder" => "Folder"
+        "file.ext" => "Kind"
+        "file.size" => "Size"
+        "file.tags" => "Tags"
+        "file.links" => "Links"
+        "file.embeds" => "Embeds"
+        "file.backlinks" => "Linked from"
+        "file.ctime" => "Created"
+        "file.mtime" => "Modified"
+        "file.properties" => "Properties"
+        _ => id[(id.find(".") ?? 0) + 1..].clone()
+    }
+}
+
+/// The column for a property.
+priv fn Base.column(b: Base, id: str, line: u64) -> Result<Column, Trouble> {
+    let full = match full_id(id, b.formulas.names) { .Ok(f) => f, .Err(why) => return .Err(at_line(line, why)) }
+    let rest = full[(full.find(".") ?? 0) + 1..].clone()
+    let e = if full.starts_with("file.") { Expr { op: .Get { name: rest }, kids: [Expr { op: .File }] } } else if full.starts_with("formula.") { Expr { op: .Formula { name: rest } } } else { Expr { op: .Own { name: rest } } }
+    let name = default_name(full)
+    for (known, shown) in b.names { if known == full { name = shown.clone() } }
+    .Ok(Column { id: full, name, e })
+}
+
+priv fn number_in(n: Option<Node>) -> Option<f64> { if n is .Some(node) && node.word() is .Some(text) { number_of(text) } else { .None } }
+
+priv fn Base.read_view(b: Base, node: Node) -> View {
+    let v = View { name: "" }
+    if b.fill_view(mut v, node) is .Some(t) { v.trouble = .Some(t) }
+    if v.name.is_empty() { v.name = match v.look { .Table => "Table", .Cards => "Cards", .List => "List" } }
+    v
+}
+
+priv fn Base.fill_view(b: Base, mut v: View, node: Node) -> Option<Trouble> {
+    let .Table { keys, all } = node.shape else { return .Some(at_line(node.line, "a view needs type: and name:")) }
+    if node.at("name") is .Some(n) && n.word() is .Some(name) { v.name = name }
+    let kind = if node.at("type") is .Some(n) && n.word() is .Some(t) { t } else { "table" }
+    v.look = match kind {
+        "table" => .Table
+        "cards" => .Cards
+        "list" => .List
+        _ => return .Some(at_line(node.line, "views of the type $kind are not shown here. ${std.text.join([l.clone() for l in LOOKS], ", ")} are"))
+    }
+    for k in keys {
+        let known = false
+        for s in SETTINGS { if s == k { known = true } }
+        if !known { v.ignored.push(k.clone()) }
+    }
+    if node.at("filters") is .Some(n) { match read_filter(n, b.formulas.names) { .Ok(f) => v.filter = f, .Err(t) => return .Some(t) } }
+    if node.at("order") is .Some(n) && n.shape is .Items { all: ids } {
+        for id in ids {
+            let text = id.word() ?? return .Some(at_line(id.line, "order must list names of properties"))
+            match b.column(text, id.line) { .Ok(c) => v.order.push(c), .Err(t) => return .Some(t) }
+        }
+    }
+    if v.order.is_empty() { match b.column("file.name", node.line) { .Ok(c) => v.order.push(c), .Err(t) => return .Some(t) } }
+    if node.at("sort") is .Some(n) && n.shape is .Items { all: each } {
+        for one in each {
+            match b.read_direction(one) { .Ok((c, down)) => v.sort.push((c, down)), .Err(t) => return .Some(t) }
+        }
+    }
+    if node.at("groupBy") is .Some(n) && !(n.shape is .Nothing) {
+        match b.read_direction(n) {
+            .Ok((c, down)) => {
+                v.group = .Some(c)
+                v.group_down = down
+            }
+            .Err(t) => return .Some(t)
+        }
+    }
+    if node.at("groupOrder") is .Some(n) && n.shape is .Items { all: each } { v.groups = .Some([of_node(one, 0) for one in each]) }
+    if node.at("limit") is .Some(n) && !(n.shape is .Nothing) {
+        match number_in(.Some(n.clone())) { .Some(most) if most >= 0.0 && most < 1.0e9 => v.limit = .Some(most.to_u64()), _ => return .Some(at_line(n.line, "limit must be a number")) }
+    }
+    if node.at("summaries") is .Some(n) && n.shape is .Table { keys: ids, all: each } {
+        for i in 0..ids.len() {
+            let id = match full_id(ids[i], b.formulas.names) { .Ok(id) => id, .Err(why) => return .Some(at_line(each[i].line, why)) }
+            let sum = each[i].word() ?? continue
+            let known = false
+            for s in SUMS { if s == sum { known = true } }
+            for (name, _) in b.sums { if name == sum { known = true } }
+            if !known { return .Some(at_line(each[i].line, "there is no summary called $sum")) }
+            v.sums.push((id, sum))
+        }
+    }
+    if node.at("columnSize") is .Some(n) && n.shape is .Table { keys: ids, all: each } {
+        for i in 0..ids.len() { if number_in(.Some(each[i].clone())) is .Some(wide) && full_id(ids[i], b.formulas.names) is .Ok(id) { v.widths.push((id, wide)) } }
+    }
+    if node.at("image") is .Some(n) && n.word() is .Some(id) && !id.is_empty() { match b.column(id, n.line) { .Ok(c) => v.cover = .Some(c), .Err(t) => return .Some(t) } }
+    if node.at("imageFit") is .Some(n) { v.whole = n.word() == .Some("contain") }
+    if number_in(node.at("imageAspectRatio")) is .Some(a) { v.aspect = std.f64.clamp(a, 0.2, 3.0) }
+    if number_in(node.at("cardSize")) is .Some(a) { v.card = std.f64.clamp(a, 80.0, 1200.0) }
+    if node.at("markers") is .Some(n) && n.word() is .Some(text) {
+        v.markers = match text { "number" | "numbers" => .Numbers, "none" => .None, _ => .Dots }
+    }
+    if node.at("indentProperties") is .Some(n) { v.indent = n.word() == .Some("true") }
+    if node.at("separator") is .Some(n) && n.word() is .Some(text) { v.between = text }
+    .None
+}
+
+/// `property: x` with a `direction`, or only the name.
+priv fn Base.read_direction(b: Base, n: Node) -> Result<(Column, bool), Trouble> {
+    if n.word() is .Some(id) { return match b.column(id, n.line) { .Ok(c) => .Ok((c, false)), .Err(t) => .Err(t) } }
+    let found = n.at("property")
+    if found is .None { found = n.at("column") }
+    let .Some(node) = found else { return .Err(at_line(n.line, "property: is missing")) }
+    let id = node.word() ?? return .Err(at_line(n.line, "property: is empty"))
+    let down = if n.at("direction") is .Some(d) && d.word() is .Some(text) { std.text.ascii_lower_str(text) == "desc" } else { false }
+    match b.column(id, node.line) { .Ok(c) => .Ok((c, down)), .Err(t) => .Err(t) }
+}
+
+priv fn Filter.needs_links(f: Filter) -> bool {
+    match f {
+        .Test { e } => e.needs_links()
+        .All { of } | .Any { of } | .None { of } => {
+            for one in of { if one.needs_links() { return true } }
+            false
+        }
+    }
+}
+
+/// Whether the links between all files must be followed for this base.
+pub fn Base.needs_links(b: Base) -> bool {
+    if b.filter is .Some(f) && f.needs_links() { return true }
+    for e in b.formulas.all { if e.needs_links() { return true } }
+    for (_, e) in b.sums { if e.needs_links() { return true } }
+    for v in b.views {
+        if v.filter is .Some(f) && f.needs_links() { return true }
+        for c in v.order { if c.e.needs_links() { return true } }
+        for (c, _) in v.sort { if c.e.needs_links() { return true } }
+        if v.group is .Some(c) && c.e.needs_links() { return true }
+    }
+    false
+}
+
+/// The name of the summary below a column.
+pub fn View.sum_name(v: View, c: u64) -> str {
+    for (id, name) in v.sums { if id == v.order[c].id { return name.clone() } }
+    ""
+}

@@ -1,0 +1,44 @@
+filters:
+  and:
+    - file.hasTag("book")
+formulas:
+  stars: if(rating, "★".repeat(rating) + "☆".repeat(5 - rating), "")
+properties:
+  file.name:
+    displayName: Title
+  formula.stars:
+    displayName: Rating
+views:
+  - type: cards
+    name: Shelf
+    image: cover
+    order:
+      - file.name
+      - author
+      - status
+      - formula.stars
+  - type: table
+    name: All books
+    groupBy:
+      property: status
+      direction: DESC
+    order:
+      - file.name
+      - author
+      - year
+      - pages
+      - formula.stars
+      - finished
+      - owned
+      - tags
+    summaries:
+      pages: Sum
+      owned: Checked
+  - type: list
+    name: Up next
+    filters:
+      and:
+        - status == "Next"
+    order:
+      - file.name
+      - author

@@ -1,0 +1,145 @@
+namespace base
+
+const EXAMPLE: str = """
+filters:
+  or:
+    - file.hasTag("tag")
+    - and:
+        - file.hasTag("book")
+        - file.hasLink("Textbook")
+    - not:
+        - file.hasTag("book")
+        - file.inFolder("Required Reading")
+formulas:
+  formatted_price: 'if(price, price.toFixed(2) + " dollars")'
+  ppu: "(price / age).toFixed(2)"
+properties:
+  status:
+    displayName: Status
+  formula.formatted_price:
+    displayName: "Price"
+  file.ext:
+    displayName: Extension
+summaries:
+  customAverage: 'values.mean().round(3)'
+views:
+  - type: table
+    name: "My table"
+    limit: 10
+    groupBy:
+      property: note.age
+      direction: DESC
+    filters:
+      and:
+        - 'status != "done"'
+        - or:
+            - "formula.ppu > 5"
+            - "price > 2.1"
+    order:
+      - file.name
+      - file.ext
+      - note.age
+      - formula.ppu
+      - formula.formatted_price
+    summaries:
+      formula.ppu: Average
+"""
+
+priv fn trouble(src: str) -> str {
+    let b = match read_base(src) { .Ok(b) => b, .Err(t) => return t.text() }
+    for v in b.views { if v.trouble is .Some(t) { return "view: ${t.text()}" } }
+    ""
+}
+
+/// A vault of tasks: name, status, hours, due.
+priv fn tasks() -> World {
+    let all: [(str, str, f64, str); 6] = [("Oven", "Doing", 3.0, "2025-05-12"), ("Dough", "Done", 1.5, "2025-05-02"), ("Menu", "To do", 0.0, "2025-06-01"), ("Signs", "To do", 4.0, ""), ("Chairs", "Doing", 2.0, "2025-05-09"), ("Guests", "", 0.0, "")]
+    let files: Vec<Fact> = []
+    for (name, status, hours, due) in all {
+        let props: Vec<(str, Value)> = [("done", .Yes { on: status == "Done" })]
+        if !status.is_empty() { props.push(("status", .Text { text: status.clone() })) }
+        if hours > 0.0 { props.push(("hours", .Num { n: hours })) }
+        if !due.is_empty() { props.push(("due", read_word(due, 0))) }
+        files.push(Fact { path: "Tasks/$name.md", props })
+    }
+    let odd: Fact = Fact { path: "Odd.md", props: [("hours", .Text { text: "many" })] }
+    files.push(odd)
+    let paths = [f.path.clone() for f in files]
+    World { files, index: index.Index.new(paths), now: 1746874800000 }
+}
+
+/// The names in each group, and the summaries.
+priv fn told(src: str, sort: Option<(u64, bool)>, search: str) -> str {
+    let w = tasks()
+    let b = match read_base(src) { .Ok(b) => b, .Err(t) => return t.text() }
+    let t = w.table(b, b.views[0], 0)
+    let s = w.shown(b, b.views[0], t, sort, search, 0)
+    let out: str = ""
+    if s.groups.is_empty() { for i in s.order { out.push("${bare_name(w.files[t.rows[i].file].path)} ") } }
+    for g in s.groups {
+        out.push("[${g.name}] ")
+        for i in g.from..g.to { out.push("${bare_name(w.files[t.rows[s.order[i]].file].path)} ") }
+        if !g.sums.is_empty() { out.push("= ${std.text.join(g.sums, "|")} ") }
+    }
+    if !s.sums.is_empty() { out.push("sum ${std.text.join(s.sums, "|")} ") }
+    if t.unsure > 0 { out.push("unsure ${t.unsure} ${t.why}") }
+    out.trim()
+}
+
+test "the example of the documentation is read whole" {
+    let b = match read_base(EXAMPLE) { .Ok(b) => b, .Err(t) => { assert t.text() == ""; return } }
+    assert b.views.len() == 1 && b.views[0].trouble is .None && b.views[0].ignored.is_empty()
+    assert [c.name.clone() for c in b.views[0].order] == ["Name", "Extension", "age", "ppu", "Price"]
+    assert b.views[0].group_down && b.views[0].limit == .Some(10) && b.needs_links()
+}
+
+test "an empty base shows every file" { assert told("", .None, "") == "Chairs Dough Guests Menu Odd Oven Signs" }
+
+test "filters, sorting and limits" {
+    let start = "filters: 'file.inFolder(\"Tasks\")'\nviews:\n  - type: table\n    order: [file.name, hours, due]\n"
+    assert told("$start    sort:\n      - property: due\n        direction: ASC\n", .None, "") == "Dough Chairs Oven Menu Guests Signs"
+    assert told("$start    sort:\n      - property: due\n        direction: DESC\n    limit: 2\n", .None, "") == "Menu Oven"
+    assert told("$start    filters:\n      not:\n        - done\n        - status.isEmpty()\n", .None, "") == "Chairs Menu Oven Signs"
+    assert told(start, .Some((1, true)), "") == "Signs Oven Chairs Dough Guests Menu"
+    assert told(start, .None, "O 2025") == "Dough Oven"
+}
+
+test "groups and summaries" {
+    let start = "filters: file.inFolder(\"Tasks\")\nsummaries:\n  Twice: values.reduce(acc + value, 0) * 2\nviews:\n  - type: table\n    order: [file.name, hours, due]\n    groupBy: {property: status, direction: ASC}\n"
+    assert told("$start    summaries: {hours: Sum}\n", .None, "") == "[Doing] Chairs Oven = |5| [Done] Dough = |1.5| [To do] Menu Signs = |4| [Nothing] Guests = || sum |10.5|"
+    assert told("$start    summaries: {hours: Twice, due: Latest}\n    groupOrder: [To do, null]\n", .None, "") == "[To do] Menu Signs = |8|2025-06-01 [Nothing] Guests = |0| sum |8|2025-06-01"
+    assert told("$start    groupOrder: []\n", .None, "") == ""
+    assert told(start, .Some((0, true)), "") == "[Doing] Oven Chairs [Done] Dough [To do] Signs Menu [Nothing] Guests"
+}
+
+test "a file whose filter fails is told, not hidden" {
+    assert told("filters: hours > 2\n", .None, "") == "Oven Signs unsure 1 Odd.md: text and a number cannot be compared"
+}
+
+test "every summary" {
+    let w = tasks()
+    let numbers: Vec<Value> = [.Num { n: 2.0 }, .Num { n: 4.0 }, .Nothing, .Num { n: 9.0 }, .Num { n: 9.0 }]
+    for (name, want) in [("Average", "6"), ("Min", "2"), ("Max", "9"), ("Sum", "24"), ("Range", "7"), ("Median", "6.5"), ("Stddev", "3.08"), ("Empty", "1"), ("Filled", "4"), ("Unique", "3"), ("Earliest", "")] { assert "$name ${w.text(w.sum(Base {}, name, numbers, 0))}" == "$name $want" }
+    let days: Vec<Value> = [read_word("2025-05-01", 0), read_word("2025-05-11", 0)]
+    for (name, want) in [("Earliest", "2025-05-01"), ("Latest", "2025-05-11"), ("Range", "10 days")] { assert w.text(w.sum(Base {}, name, days, 0)) == want }
+}
+
+test "a base names what it does not know" {
+    for (src, want) in [
+        ("views:\n  - type: kanban\n    name: Plan\n", "view: Line 2: views of the type kanban are not shown here. table, cards, list are")
+        ("filter: x\n", "Line 1: filter is not a part of a base")
+        ("filters:\n  - a\n", "Line 2: a list of filters needs and:, or: or not: above it")
+        ("filters:\n  and:\n    - 'price = 3'\n", "Line 3: in the filter price = 3: = is not expected here")
+        ("formulas:\n  a: formula.b\n  b: formula.a + 1\n", "Line 2: the formula a uses itself")
+        ("formulas:\n  a: html(\"x\")\n", "Line 2: in the formula a: html() makes something that this app cannot show")
+        ("views:\n  - type: table\n    order: [formula.gone]\n", "view: Line 3: there is no formula called gone")
+        ("views:\n  - type: table\n    summaries: {price: Mode}\n", "view: Line 3: there is no summary called Mode")
+    ] { assert trouble(src) == want }
+}
+
+test "properties become values" {
+    let src = "---\nprice: 12.50\ncode: \"0042\"\nauthor: \"[[Jane Austen|Jane]]\"\nsite: https://a.example/x\ndone: false\ndue: 2025-05-01\ntimes: 2025-05-01T10:30\nmore:\n  - 1\n  - two\nempty:\n---\n"
+    let w = World {}
+    let out = [w.text(read_prop(p, src, 0)) for p in note.read_props(src, note.front_end(src))]
+    assert out == ["12.5", "0042", "Jane", "https://a.example/x", "false", "2025-05-01", "2025-05-01 10:30:00", "1, two", ""]
+}

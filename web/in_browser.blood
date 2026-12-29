@@ -86,6 +86,11 @@ layer HeldNotes(store: u64): vault.Files {
     fn resolve(path: str) -> str fails { std.sys.IoError } { path.clone() }
     /// The page does not know, so the notes stay in the order of their names.
     fn changed(path: str) -> i64 fails { std.sys.IoError } { fail missing(path) }
+    fn about(path: str) -> vault.About fails { std.sys.IoError } {
+        let .Some(st) = std.hot.try_box_take<Store>(store) else { fail missing(path) }
+        defer { std.hot.box_put<Store>(store, move st) }
+        vault.About { size: st.read(path)?.len(), changed: 0 }
+    }
 }
 
 fn exists_already() -> save.Outcome { .Failed { why: "a file with this name exists" } }
@@ -104,7 +109,7 @@ layer HeldSaves(store: u64): save.Notes {
     fn create(path: str, text: str) -> save.Outcome {
         let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
         defer { std.hot.box_put<Store>(store, move st) }
-        if !save.is_plain(path) { return .Failed { why: "this name cannot be used" } }
+        if !save.is_plain(path) && !save.is_plain_base(path) { return .Failed { why: "this name cannot be used" } }
         if st.notes.contains(path) { return exists_already() }
         st.notes.insert(path.clone(), text.clone())
         st.changed = true
@@ -212,6 +217,7 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
             s.flip()
         }
         if s.run_days() { news = true }
+        if s.run_bases() { news = true }
         if s.run_find() { news = true }
         if s.run_graph() { news = true }
         if s.run_around() { news = true }
@@ -282,7 +288,7 @@ pub fn open_vault(handle: u64, wall_ns: i64, zone: i64, data: [u8]) -> bool {
     let held = try { std.json.decode<HeldVault>(text)? } catch { std.json.Bad { .. } => return false }
     let st = Store { wall_ns, zone, folders: held.folders.clone() }
     // What the page kept may have been changed by hand.
-    for n in held.notes { if save.is_plain(n.path) || n.path.starts_with(".trash/") { st.notes.insert(n.path.clone(), n.text.clone()) } }
+    for n in held.notes { if save.is_plain(n.path) || save.is_plain_base(n.path) || n.path.starts_with(".trash/") { st.notes.insert(n.path.clone(), n.text.clone()) } }
     let _ = std.hot.try_box_drop<Store>(w.store)
     w.store = std.hot.box_new<Store>(move st)
     provide { HeldNotes(w.store) } { w.app.refresh(vault.list_all(ROOT)) }

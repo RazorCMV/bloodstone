@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="300" viewBox="0 0 480 300">
+<rect width="480" height="300" fill="#2f3a4d"/>
+<circle cx="370" cy="80" r="150" fill="#ffffff" fill-opacity="0.08"/>
+<path d="M0 250 Q240 215 480 250 L480 300 L0 300 Z" fill="#000000" fill-opacity="0.18"/>
+<path transform="translate(240 264) rotate(-70)" d="M0 0 Q52 -70.0 0 -140 Q-52 -70.0 0 0 Z" fill="#5d9c57"/>
+<path transform="translate(240 264) rotate(-46)" d="M0 0 Q52 -85.0 0 -170 Q-52 -85.0 0 0 Z" fill="#9ccc6a"/>
+<path transform="translate(240 264) rotate(-22)" d="M0 0 Q52 -85.0 0 -170 Q-52 -85.0 0 0 Z" fill="#5d9c57"/>
+<path transform="translate(240 264) rotate(22)" d="M0 0 Q52 -85.0 0 -170 Q-52 -85.0 0 0 Z" fill="#9ccc6a"/>
+<path transform="translate(240 264) rotate(46)" d="M0 0 Q52 -85.0 0 -170 Q-52 -85.0 0 0 Z" fill="#5d9c57"/>
+<path transform="translate(240 264) rotate(70)" d="M0 0 Q52 -70.0 0 -140 Q-52 -70.0 0 0 Z" fill="#9ccc6a"/>
+<path transform="translate(240 264) rotate(0)" d="M0 0 Q52 -85.0 0 -170 Q-52 -85.0 0 0 Z" fill="#5d9c57"/>
+<rect transform="translate(240 262) rotate(-46)" x="-1.5" y="-130" width="3" height="125" fill="#ffffff" fill-opacity="0.35"/>
+<rect transform="translate(240 262) rotate(0)" x="-1.5" y="-130" width="3" height="125" fill="#ffffff" fill-opacity="0.35"/>
+<rect transform="translate(240 262) rotate(46)" x="-1.5" y="-130" width="3" height="125" fill="#ffffff" fill-opacity="0.35"/>
+</svg>

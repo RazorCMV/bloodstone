@@ -1,0 +1,297 @@
+/// The part of YAML that `.base` files are written in: maps, lists, words with and without quotes, and blocks of text.
+/// Anything else is refused with its line, and never guessed.
+namespace base
+
+/// Why something cannot be read or worked out, and in which line of the file. Line 0 stands for no line.
+@derive(Eq, Show)
+pub struct Trouble { line: u64 = 0, why: str }
+
+pub fn Trouble.text(t: Trouble) -> str { if t.line == 0 { t.why.clone() } else { "Line ${t.line}: ${t.why}" } }
+
+@derive(Eq, Show)
+pub enum Shape {
+    Nothing
+    Word { text: str, quoted: bool }
+    Items { all: Vec<Node> }
+    Table { keys: Vec<str>, all: Vec<Node> }
+}
+
+@derive(Eq, Show)
+pub struct Node { line: u64, shape: Shape }
+
+/// A line that says something: how far it is moved in, and its text without that.
+priv struct Line { number: u64, deep: u64, text: str }
+
+priv struct Yaml { lines: Vec<Line>, raw: Vec<str>, at: u64 = 0 }
+
+/// How deep lists and maps may lie in each other.
+const DEEPEST: u64 = 40
+
+/// Cuts a comment off a word without quotes.
+priv fn bare(text: str) -> str {
+    if text.starts_with("#") { return "" }
+    text[0..text.find(" #") ?? text.len()].trim()
+}
+
+priv fn is_quote(c: u8) -> bool { c == '"' || c == '\'' }
+
+/// Reads the word in quotes at the start of `s`. Returns it, and where it ends.
+priv fn quoted(s: str, line: u64) -> Result<(str, u64), Trouble> {
+    let mark = s.byte(0)
+    let out: str = ""
+    let i: u64 = 1
+    let from = i
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == mark {
+            if mark == '\'' && i + 1 < s.len() && s.byte(i + 1) == '\'' {
+                out.push(s[from..i + 1])
+                i += 2
+                from = i
+                continue
+            }
+            out.push(s[from..i])
+            return .Ok((out, i + 1))
+        }
+        if c == '\\' && mark == '"' && i + 1 < s.len() {
+            out.push(s[from..i])
+            match s.byte(i + 1) {
+                'n' => out.push("\n")
+                't' => out.push("\t")
+                'r' => out.push("\r")
+                '"' => out.push("\"")
+                '/' => out.push("/")
+                '\\' => out.push("\\")
+                _ => return .Err(Trouble { line, why: "a \\ in double quotes stands before a sign it cannot be used with" })
+            }
+            i += 2
+            from = i
+            continue
+        }
+        i += 1
+    }
+    .Err(Trouble { line, why: "a quote is not closed" })
+}
+
+/// Where the key of a line ends and its value starts, both counted from the line's start. Nothing when it is no key.
+priv fn key_of(text: str, line: u64) -> Result<Option<(str, str)>, Trouble> {
+    if text.is_empty() { return .Ok(.None) }
+    if is_quote(text.byte(0)) {
+        let (word, end) = match quoted(text, line) { .Ok(p) => p, .Err(t) => return .Err(t) }
+        let rest = text[end..].trim()
+        if rest == ":" || rest.starts_with(": ") { return .Ok(.Some((word, rest[1..].trim()))) }
+        return .Ok(.None)
+    }
+    for i in 0..text.len() {
+        if text.byte(i) == '#' && i > 0 && text.byte(i - 1) == ' ' { return .Ok(.None) }
+        if text.byte(i) == ':' && (i + 1 == text.len() || text.byte(i + 1) == ' ') { return .Ok(.Some((text[0..i].trim(), text[i + 1..].trim()))) }
+    }
+    .Ok(.None)
+}
+
+/// Reads YAML, or says what in it is not understood.
+pub fn read_yaml(src: str) -> Result<Node, Trouble> {
+    let y = Yaml { lines: [], raw: [] }
+    let n: u64 = 0
+    for one in src.replace("\r\n", "\n").split("\n") {
+        n += 1
+        y.raw.push(one.clone())
+        let deep: u64 = 0
+        while deep < one.len() && one.byte(deep) == ' ' { deep += 1 }
+        let text = one[deep..].trim()
+        if text.is_empty() || text.starts_with("#") || (deep == 0 && (text == "---" || text == "...")) { continue }
+        if deep < one.len() && one.byte(deep) == '\t' { return .Err(Trouble { line: n, why: "lines must be moved in with spaces, not tabs" }) }
+        y.lines.push(Line { number: n, deep, text })
+    }
+    if y.lines.is_empty() { return .Ok(Node { line: 1, shape: .Nothing }) }
+    let deep = y.lines[0].deep
+    let out = match y.read_part(deep, 0) { .Ok(node) => node, .Err(t) => return .Err(t) }
+    if y.at < y.lines.len() { return .Err(Trouble { line: y.lines[y.at].number, why: "this line is moved in differently from the lines above it" }) }
+    .Ok(out)
+}
+
+priv fn is_item(text: str) -> bool { text == "-" || text.starts_with("- ") }
+
+/// Reads everything that starts at the next line and is moved in by `deep`.
+priv fn Yaml.read_part(mut y: Yaml, deep: u64, level: u64) -> Result<Node, Trouble> {
+    let first = y.lines[y.at].number
+    if level > DEEPEST { return .Err(Trouble { line: first, why: "this lies too deep in other lists" }) }
+    if is_item(y.lines[y.at].text) {
+        let all: Vec<Node> = []
+        while y.at < y.lines.len() && y.lines[y.at].deep == deep && is_item(y.lines[y.at].text) {
+            let text = y.lines[y.at].text.clone()
+            let line = y.lines[y.at].number
+            let rest = text[1..].trim()
+            if rest.is_empty() || rest.starts_with("#") {
+                y.at += 1
+                if y.at < y.lines.len() && y.lines[y.at].deep > deep {
+                    let inner = y.lines[y.at].deep
+                    match y.read_part(inner, level + 1) { .Ok(node) => all.push(node), .Err(t) => return .Err(t) }
+                } else { all.push(Node { line, shape: .Nothing }) }
+                continue
+            }
+            // What stands behind the dash is read as a line of its own, moved in as far as it stands.
+            let inner = deep + text.len() - rest.len()
+            let nested = is_item(rest) || (match key_of(rest, line) { .Ok(k) => k is .Some(_), .Err(t) => return .Err(t) } && !rest.starts_with("[") && !rest.starts_with("{"))
+            if nested {
+                y.lines[y.at].deep = inner
+                y.lines[y.at].text = rest
+                match y.read_part(inner, level + 1) { .Ok(node) => all.push(node), .Err(t) => return .Err(t) }
+            } else {
+                y.at += 1
+                match y.read_value(rest, line, deep) { .Ok(node) => all.push(node), .Err(t) => return .Err(t) }
+            }
+        }
+        return .Ok(Node { line: first, shape: .Items { all } })
+    }
+    let known = match key_of(y.lines[y.at].text, first) { .Ok(k) => k, .Err(t) => return .Err(t) }
+    if known is .None {
+        let text = y.lines[y.at].text.clone()
+        y.at += 1
+        return y.read_value(text, first, deep)
+    }
+    let keys: Vec<str> = []
+    let all: Vec<Node> = []
+    while y.at < y.lines.len() && y.lines[y.at].deep == deep && !is_item(y.lines[y.at].text) {
+        let line = y.lines[y.at].number
+        let text = y.lines[y.at].text.clone()
+        let both = match key_of(text, line) { .Ok(k) => k, .Err(t) => return .Err(t) }
+        let .Some((key, rest)) = both else { return .Err(Trouble { line, why: "a name and a colon are missing here" }) }
+        if keys.contains(key) { return .Err(Trouble { line, why: "$key is there twice" }) }
+        y.at += 1
+        keys.push(key)
+        if !rest.is_empty() && !rest.starts_with("#") {
+            match y.read_value(rest, line, deep) { .Ok(node) => all.push(node), .Err(t) => return .Err(t) }
+            continue
+        }
+        // The value stands below. A list may be moved in as little as its name.
+        let below = y.at < y.lines.len() && (y.lines[y.at].deep > deep || (y.lines[y.at].deep == deep && is_item(y.lines[y.at].text)))
+        if below {
+            let inner = y.lines[y.at].deep
+            match y.read_part(inner, level + 1) { .Ok(node) => all.push(node), .Err(t) => return .Err(t) }
+        } else { all.push(Node { line, shape: .Nothing }) }
+    }
+    .Ok(Node { line: first, shape: .Table { keys, all } })
+}
+
+/// Reads a value that starts behind a name or a dash of a line moved in by `deep`.
+priv fn Yaml.read_value(mut y: Yaml, text: str, line: u64, deep: u64) -> Result<Node, Trouble> {
+    let c = text.byte(0)
+    if is_quote(c) {
+        return match quoted(text, line) {
+            .Ok((word, end)) => {
+                let rest = text[end..].trim()
+                if rest.is_empty() || rest.starts_with("#") { .Ok(Node { line, shape: .Word { text: word, quoted: true } }) }
+                else { .Err(Trouble { line, why: "there is more text behind the closing quote" }) }
+            }
+            .Err(t) => .Err(t)
+        }
+    }
+    if c == '|' || c == '>' { return .Ok(y.read_block(text, line, deep)) }
+    if c == '[' || c == '{' {
+        let (node, end) = match read_flow(text, 0, line, 0) { .Ok(p) => p, .Err(t) => return .Err(t) }
+        let rest = text[end..].trim()
+        return if rest.is_empty() || rest.starts_with("#") { .Ok(node) } else { .Err(Trouble { line, why: "there is more text behind the closing bracket" }) }
+    }
+    if c == '&' || c == '*' || c == '%' || c == '@' || c == '`' { return .Err(Trouble { line, why: "a value cannot start with ${text[0..1]}. Put it in quotes" }) }
+    // `!` starts a kind in YAML, but Obsidian writes filters such as `!done` without quotes as well.
+    if y.at < y.lines.len() && y.lines[y.at].deep > deep { return .Err(Trouble { line: y.lines[y.at].number, why: "a value that goes on in the next line must be in one line, or start with |" }) }
+    let word = bare(text)
+    .Ok(Node { line, shape: if word == "null" || word == "~" || word.is_empty() { .Nothing } else { .Word { text: word, quoted: false } } })
+}
+
+/// Text below `|`, as it is, or below `>`, with its lines joined.
+priv fn Yaml.read_block(mut y: Yaml, sign: str, line: u64, deep: u64) -> Node {
+    let own: Vec<str> = []
+    let inner: Option<u64> = .None
+    let n = line
+    while n < y.raw.len() {
+        let one = y.raw[n].clone()
+        let lead: u64 = 0
+        while lead < one.len() && one.byte(lead) == ' ' { lead += 1 }
+        if one.trim_view().is_empty() {
+            own.push("")
+            n += 1
+            continue
+        }
+        if lead <= deep && !(deep == 0 && lead > 0) { break }
+        let cut = inner ?? lead
+        inner = .Some(cut)
+        own.push(one[std.num.min(cut, lead)..].clone())
+        n += 1
+    }
+    while y.at < y.lines.len() && y.lines[y.at].number <= n { y.at += 1 }
+    while !own.is_empty() && own[own.len() - 1].is_empty() { own.truncate(own.len() - 1) }
+    Node { line, shape: .Word { text: std.text.join(own, if sign.starts_with("|") { "\n" } else { " " }), quoted: true } }
+}
+
+/// Reads `[a, b]` or `{a: b}` at byte `at`. Returns it, and where it ends.
+priv fn read_flow(s: str, at: u64, line: u64, level: u64) -> Result<(Node, u64), Trouble> {
+    let open = s.byte(at)
+    let close: u8 = if open == '[' { ']' } else { '}' }
+    if level > DEEPEST { return .Err(Trouble { line, why: "this lies too deep in other lists" }) }
+    let all: Vec<Node> = []
+    let keys: Vec<str> = []
+    let i = at + 1
+    loop {
+        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == ',') { i += 1 }
+        if i >= s.len() { return .Err(Trouble { line, why: "a bracket is not closed in the same line" }) }
+        if s.byte(i) == close { break }
+        if open == '{' {
+            let name: str = ""
+            if is_quote(s.byte(i)) {
+                match quoted(s[i..].clone(), line) {
+                    .Ok((word, end)) => {
+                        name = word
+                        i += end
+                    }
+                    .Err(t) => return .Err(t)
+                }
+            } else {
+                let from = i
+                while i < s.len() && s.byte(i) != ':' && s.byte(i) != close && s.byte(i) != ',' { i += 1 }
+                name = s[from..i].trim()
+            }
+            while i < s.len() && s.byte(i) == ' ' { i += 1 }
+            if i >= s.len() || s.byte(i) != ':' { return .Err(Trouble { line, why: "a colon is missing behind $name" }) }
+            i += 1
+            while i < s.len() && s.byte(i) == ' ' { i += 1 }
+            if i >= s.len() { return .Err(Trouble { line, why: "a bracket is not closed in the same line" }) }
+            keys.push(name)
+        }
+        let c = s.byte(i)
+        if c == '[' || c == '{' {
+            match read_flow(s, i, line, level + 1) {
+                .Ok((node, end)) => {
+                    all.push(node)
+                    i = end
+                }
+                .Err(t) => return .Err(t)
+            }
+        } else if is_quote(c) {
+            match quoted(s[i..].clone(), line) {
+                .Ok((word, end)) => {
+                    all.push(Node { line, shape: .Word { text: word, quoted: true } })
+                    i += end
+                }
+                .Err(t) => return .Err(t)
+            }
+        } else {
+            let from = i
+            while i < s.len() && s.byte(i) != ',' && s.byte(i) != close { i += 1 }
+            let word = s[from..i].trim()
+            all.push(Node { line, shape: if word == "null" || word == "~" || word.is_empty() { .Nothing } else { .Word { text: word, quoted: false } } })
+        }
+    }
+    .Ok((Node { line, shape: if open == '[' { .Items { all } } else { .Table { keys, all } } }, i + 1))
+}
+
+/// The value called `key` in a map, or nothing.
+pub fn Node.at(n: Node, key: str) -> Option<Node> {
+    let .Table { keys, all } = n.shape else { return .None }
+    let i = keys.find_index() { k => k == key } ?? return .None
+    .Some(all[i].clone())
+}
+
+/// The word in this place, or nothing when something else is there.
+pub fn Node.word(n: Node) -> Option<str> { if n.shape is .Word { text, .. } { .Some(text.clone()) } else { .None } }

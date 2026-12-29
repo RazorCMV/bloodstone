@@ -44,6 +44,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
             s.flip()
         }
         if s.run_days() { loaded = true }
+        if s.run_bases() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
         if s.run_around() { loaded = true }
@@ -85,6 +86,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
+    if s.show_base(name) { return }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
             show_sweep(mut s, name)
@@ -247,12 +249,14 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     defer sh.close()
     let s = start(args, saved, mut sh)
     s.sections = args.sections
+    s.tell_time()
     // Late enough that everything has finished appearing.
     s.now = 10_000_000_000
     s.days.today = note.day_number(2026, 12, 16) ?? 0
     // A second round, because pictures change the heights.
     for _ in 0..3 {
         let _ = ready(mut s, sh)
+        while s.reads_facts() { let _ = ready(mut s, sh) }
         load_pictures_now(mut s, mut sh)
     }
     let _ = ready(mut s, sh)

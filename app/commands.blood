@@ -39,6 +39,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
     out.append_move(s.vault_commands())
+    if s.pane.sheet() is .Base { out.push(command("Next view of this base", "Ctrl+Shift+V", .Base { block: .None, act: .NextView })) }
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("New canvas", "", .Ask { question: .NewCanvas }))
@@ -48,7 +49,9 @@ pub fn State.commands(s: State) -> Vec<Command> {
     out.push(command("Rename or merge a tag", "", .Sweep { act: .Open { kind: .Tag } }))
     out.push(command("Rename a property in all notes", "", .Sweep { act: .Open { kind: .Key } }))
     if s.sweep.last is .Some(_) { out.push(command("Take back the last change in many notes", "", .Sweep { act: .Back })) }
+    out.push(command("New base for this folder", "", .Base { block: .None, act: .New }))
     let here = s.path()
+    if sheet_of(here) is .Base { out.push(command("Delete this base", "", .Ask { question: .Delete { path: here.clone() } })) }
     if here.is_empty() || s.pane.reader.page.path != here { return out }
     out.push(command("Find and replace in this note", if mac { "Ctrl+Alt+F" } else { "Ctrl+H" }, .Here { act: .Open { replace: true } }))
     out.push(command("Add a property", "Ctrl+;", .Ask { question: .NewProperty }))

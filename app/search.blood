@@ -40,7 +40,10 @@ fn State.find_width(s: State) -> f32 { std.num.min(s.look.space.find, s.width * 
 
 /// These notes changed on disk. An empty path stands for all of them.
 pub fn State.heard(mut s: State, paths: Vec<str>) {
-    for p in paths { s.books.drop(p) }
+    for p in paths {
+        s.books.drop(p)
+        s.bases.heard(p)
+    }
     s.find.check = true
     s.around.stale = true
 }

@@ -293,6 +293,8 @@ pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.Wi
     say("scrolling $target, ${s.pane.reader.rows.len()} rows")
     time_scroll(mut s, mut sh, mut w)
     time_graph(mut s, mut sh, mut w)
+    s.tell_time()
+    time_bases(mut s, mut sh, mut w)
     if args.edit {
         s.may_edit = true
         s.pane.reader = Reader.say("")

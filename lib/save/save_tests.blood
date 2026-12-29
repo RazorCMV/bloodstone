@@ -183,17 +183,34 @@ test "a picture is made once, in a folder of the vault" {
 test "attachments go to .trash, and nothing else that is no note" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
         put("/v/n.md", "x")?
-        for p in ["/v/a.PNG", "/v/files/a.PNG", "/v/b.pdf", "/v/tool.sh", "/v/plan.canvas", "/s/secret.png"] {
+        for p in ["/v/a.PNG", "/v/files/a.PNG", "/v/b.pdf", "/v/tool.sh", "/v/plan.txt", "/s/secret.png"] {
             std.sys.Fs.make_dir_all(folder_of(p))?
             std.sys.Fs.write(p, std.bytes.of_str(p))?
         }
         std.sys.Fs.symlink("/s/secret.png", "/v/out.png")?
         for p in ["a.PNG", "files/a.PNG", "b.pdf"] { assert Notes.trash(p) is .Done }
         assert read("/v/.trash/a.PNG") == "/v/a.PNG" && read("/v/.trash/a 2.PNG") == "/v/files/a.PNG" && read("/v/.trash/b.pdf") == "/v/b.pdf"
-        for p in ["tool.sh", "plan.canvas", "out.png", "../s/secret.png", ".trash/b.pdf"] { assert Notes.trash(p) is .Failed { .. } }
+        for p in ["tool.sh", "plan.txt", "out.png", "../s/secret.png", ".trash/b.pdf"] { assert Notes.trash(p) is .Failed { .. } }
         // Only throwing away takes them: they are never written or renamed.
         std.sys.Fs.write("/v/c.png", std.bytes.of_str("c"))?
         assert Notes.write("c.png", "c", "d", false) is .Failed { .. } && Notes.rename("c.png", "c.md") is .Failed { .. }
         assert read("/v/c.png") == "c" && read("/s/secret.png") == "/s/secret.png"
+    }
+}
+
+test "a base can be made and thrown away, and is never changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { Notes.Disk("/v", "/b") } {
+            std.sys.Fs.make_dir_all("/v/a")?
+            assert Notes.create("a/x.base", "views:\n") is .Done
+            assert Notes.create("a/x.base", "") is .Failed { .. }
+            assert Notes.write("a/x.base", "views:\n", "other", false) is .Failed { .. }
+            assert Notes.rename("a/x.base", "a/y.md") is .Failed { .. }
+            assert read("/v/a/x.base") == "views:\n"
+            assert Notes.create(".x/x.base", "") is .Failed { .. } && Notes.create("../x.base", "") is .Failed { .. }
+            assert Notes.trash("a/x.base") is .Done
+            assert Notes.create("a/x.base", "2") is .Done && Notes.trash("a/x.base") is .Done
+            assert read("/v/.trash/x.base") == "views:\n" && read("/v/.trash/x 2.base") == "2"
+        }
     }
 }

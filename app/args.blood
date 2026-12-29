@@ -6,6 +6,7 @@
 /// or with `--edit` the cursor in front of some words, with `--at TEXT`,
 /// changes in many notes, with `--show replace|tagnames|tag|key`, the vault's tools, with `--show unused|throw|capture|merge`,
 /// a canvas, with `--show canvas|card|group|line|write|far|badcanvas`,
+/// a base, in a tab or a note, with `--show cards|list|groups|sorted|cell`,
 /// and one of the boxes with `--show new|newprop|rename|delete|names|here|conflict|selection|property|agent`.
 namespace bloodsidian
 

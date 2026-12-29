@@ -60,6 +60,8 @@ pub enum Msg {
     /// The card that shows where a link leads.
     Peek { act: PeekAct }
     Canvas { act: CanvasAct }
+    /// Something in a base: in block `block` of the note, or in a tab of its own.
+    Base { block: Option<u64>, act: BaseAct }
     CopyDone
     Travel { back: bool }
     Tab { at: u64 }
@@ -205,6 +207,7 @@ pub struct State {
     calendar: Calendar = Calendar {}
     around: Around = Around {}
     peek: Peek = Peek {}
+    bases: Bases = Bases {}
     /// The folders whose code notes may show.
     folders: Vec<coderef.Folder> = []
     /// What the user agreed to run, until the app closes.
@@ -445,6 +448,7 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
         if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) { s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look)) }
         else { let _ = s.pane.reader.list.scroll_to(0) }
+        if sheet_of(goal.path) is .Base { s.choose_view(goal.path, goal.part) }
     } else if goal.spot is .Some(spot) {
         s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints))
     } else { let _ = s.pane.reader.list.scroll_to(0) }
@@ -461,6 +465,12 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
 
 priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault.Files } {
     s.pane.canvas = Desk {}
+    // Nothing of a base is in the reader: what draws it reads it.
+    if sheet_of(path) is .Base {
+        s.pane.editing = false
+        s.pane.reader = Reader.say("")
+        return
+    }
     if s.may_edit { s.read_draft(path, view) } else if sheet_of(path) is .Canvas { s.read_canvas(path) } else {
         s.pane.reader = match vault.read_note(s.lib.root, path) {
             .Ok(src) => {
@@ -494,6 +504,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.find.check = true
     s.calendar.stale = true
     s.around.stale = true
+    s.bases.check = true
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
@@ -655,6 +666,13 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     match move msg {
         // A question waits for its answer, and lies over everything else.
         .QuickOpen | .NewTab | .Commands | .Look { act: .Open } if s.ask.on is .Some(_) => {}
+        // In a base, the keys that move a note move its rows.
+        .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
+        .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
+        .Top if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Ends { down: false } }, move cmds)
+        .Bottom if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Ends { down: true } }, move cmds)
+        .Here { act: .Open { .. } } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .FindOpen }, move cmds)
+        .Base { block, act } => { if s.act_on_base(block, act) is .Some(field) { cmds.focus(field) } }
         .Row { row, tab } => {
             if row >= s.tree.rows.len() { return cmds }
             s.tree.cursor = row
@@ -1096,8 +1114,9 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
             if !s.pane.editing && !s.writes_card() && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
-            if !s.pane.editing && !s.here.on && !s.writes_card() { v.key(.Delete, plain, .Ask { question: .Delete { path: here } }) }
+            if !s.pane.editing && !s.here.on && !s.writes_card() { v.key(.Delete, plain, .Ask { question: .Delete { path: here.clone() } }) }
         }
+        if sheet_of(here) is .Base && s.renamed is .None && s.may_undo_cell() { v.key(.Char { ch: 'z' }, ctrl, .Base { block: .None, act: .Undo }) }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
         // A Mac hides the app with Command and H.
         if on_mac() { v.key(.Char { ch: 'f' }, ctrl_alt, .Here { act: .Open { replace: true } }) } else { v.key(.Char { ch: 'h' }, ctrl, .Here { act: .Open { replace: true } }) }
@@ -1116,6 +1135,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Open })
     v.key(.Char { ch: 'k' }, ctrl_shift, .Board { act: .Toggle })
     v.key(.Char { ch: 'K' }, ctrl_shift, .Board { act: .Toggle })
+    if s.pane.sheet() is .Base {
+        v.key(.Char { ch: 'v' }, ctrl_shift, .Base { block: .None, act: .NextView })
+        v.key(.Char { ch: 'V' }, ctrl_shift, .Base { block: .None, act: .NextView })
+    }
     v.key(.F { n: 5 }, plain, .Reveal { act: .Toggle })
     v.key(.Char { ch: 'm' }, ctrl_shift, .Motion)
     v.key(.Char { ch: 'M' }, ctrl_shift, .Motion)

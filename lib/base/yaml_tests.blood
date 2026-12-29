@@ -1,0 +1,35 @@
+namespace base
+
+priv fn dig(n: Node, keys: Vec<str>) -> Node {
+    let at = n.clone()
+    for k in keys {
+        let found: Node = at.at(k) ?? Node { line: 0, shape: .Nothing }
+        at = found
+    }
+    at
+}
+
+test "maps, lists and quotes" {
+    let src = "filters:\n  and:\n    - file.hasTag(\"book\") # only books\n    - or:\n        - 'status != \"done\"'\n        - \"price > 2.1\"\nviews:\n- type: table\n  name: \"My: table\"\n  order: [file.name, 'note.a b']\n  size: {x: 1, y: \"2\"}\nempty:\n"
+    let n = match read_yaml(src) { .Ok(n) => n, .Err(t) => { assert t.text() == ""; return } }
+    let and = dig(n, ["filters", "and"])
+    assert and.shape is .Items { all } && all.len() == 2 && all[0].word() == .Some("file.hasTag(\"book\")")
+    assert and.shape is .Items { all } && dig(all[1], ["or"]).shape is .Items { all: inner } && inner[0].word() == .Some("status != \"done\"") && inner[1].line == 6
+    let views = dig(n, ["views"])
+    assert views.shape is .Items { all } && dig(all[0], ["name"]).word() == .Some("My: table")
+    assert views.shape is .Items { all } && dig(all[0], ["order"]).shape is .Items { all: names } && names[1].word() == .Some("note.a b")
+    assert views.shape is .Items { all } && dig(all[0], ["size", "y"]).word() == .Some("2")
+    assert dig(n, ["empty"]).shape is .Nothing
+}
+
+test "a block of text keeps its lines" {
+    let n = match read_yaml("a: |\n  one\n    two\n\n  three\nb: >-\n  x\n  y\n") { .Ok(n) => n, .Err(_) => { assert false; return } }
+    assert dig(n, ["a"]).word() == .Some("one\n  two\n\nthree")
+    assert dig(n, ["b"]).word() == .Some("x y")
+}
+
+test "what is not understood is named with its line" {
+    for (src, line) in [("a: \"x", 1u64), ("a:\n\tb: 1", 2), ("a: 1\na: 2", 2), ("a: [1, 2", 1), ("a: &x 1", 1), ("a: one\n  two", 2), ("a:\n  b: 1\n c: 2", 3), ("a: 1\nplain", 2)] {
+        assert read_yaml(src) is .Err(t) && t.line == line
+    }
+}
