@@ -43,6 +43,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
             }
             s.flip()
         }
+        if s.run_days() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
         loaded
@@ -106,6 +107,26 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
             std.mem.swap(mut jobs, mut s.graph.jobs)
             for job in move jobs { s.hear_graph(place_job(job)) }
             s.now += 1_000_000_000
+            return
+        }
+        "tasks" | "tasksdone" => {
+            let _ = s.act_on_tasks(.Open)
+            s.tasks.done = name == "tasksdone"
+            s.now += 1_000_000_000
+            return
+        }
+        "calendar" => {
+            s.calendar.wish = .Some(true)
+            s.drawer = s.is_slim()
+            s.now += 1_000_000_000
+            return
+        }
+        "dragging" | "card" | "addcard" => {
+            // The first card, on its way to the next lane, or while its words are typed.
+            let r = s.card_at(s.pane.board, 0, 0)
+            let _ = s.act_on_board(if name == "addcard" { .Press { x: r.x + 20.0, y: 8.0 + s.pane.board.lane_high(0, s.board_room(), LANE_FOOT) - 20.0 } } else { .Press { x: r.x + r.w - 20.0, y: r.y + 14.0 } })
+            let _ = s.act_on_board(if name == "dragging" { .Drag { x: r.x + r.w * (if s.is_slim() { 0.9 } else { 1.7 }), y: r.y + 96.0 } } else { .Release })
+            if name == "addcard" { let _ = s.act_on_board(.Type { text: "Order straw" }) }
             return
         }
         "look" => {
@@ -213,6 +234,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     s.sections = args.sections
     // Late enough that everything has finished appearing.
     s.now = 10_000_000_000
+    s.days.today = note.day_number(2026, 12, 16) ?? 0
     // A second round, because pictures change the heights.
     for _ in 0..3 {
         let _ = ready(mut s, sh)
@@ -248,7 +270,8 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         break
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
-    let _ = ready(mut s, sh)
+    // What was asked for may need a second look.
+    for _ in 0..3 { let _ = ready(mut s, sh) }
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)
     sh.screenshot(args.shot)

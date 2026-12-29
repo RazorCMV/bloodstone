@@ -21,6 +21,7 @@ pub struct Pane {
     sliding: Option<(u64, u64)> = .None
     /// The note is shown step by step.
     reveal: Option<Reveal> = .None
+    board: BoardView = BoardView {}
 }
 
 /// The path of the open note, or nothing.
@@ -114,7 +115,7 @@ fn State.divide(mut s: State, x: f32) {
 /// A message that came from one side. Scrolling with the wheel works without moving the keyboard there.
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.other is .None || s.right == right { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Board { act: .Scroll { .. } } | .Board { act: .Over { .. } } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()
@@ -135,6 +136,10 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     v.scope(side_key(right), { move msg => Msg.At { right, msg: std.Box.new(move msg) } }) { mut v =>
         v.col("pane", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
             draw_tabs(s, p, right, mut v)
+            if s.on_board(p) {
+                draw_board(s, p, w, mut v)
+                return
+            }
             v.row("work", ui.Box { h: .Fill }) { mut v =>
                 let gap = s.note_side(right)
                 v.col("reader", ui.Box { h: .Fill, pad: ui.Insets { left: gap, right: gap } }) { mut v =>

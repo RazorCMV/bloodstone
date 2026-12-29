@@ -12,9 +12,11 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Open a note", "Ctrl+O", .QuickOpen)
         command("Open a note in a new tab", "Ctrl+T", .NewTab)
         command("Search in all notes", "Ctrl+Shift+F", .FindOpen)
+        command("Tasks of all notes", "Ctrl+Shift+X", .Tasks { act: .Open })
         command("Find in this note", "Ctrl+F", .Here { act: .Open { replace: false } })
         command("Graph of all notes", "Ctrl+G", .Graph { act: .Open })
         command("Show or hide the sidebar", "Ctrl+\\", .Sidebar)
+        command("Show or hide the calendar", "", .Calendar { act: .Toggle })
         command("Show or hide the sections", "Ctrl+Shift+O", .Sections)
         command("Show or hide properties", "Ctrl+Shift+P", .Props)
         command("Split the window, or close this side", "Ctrl+Shift+\\", .Split)
@@ -29,6 +31,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Turn movement off or on", "Ctrl+Shift+M", .Motion)
         command("Show this note step by step", "F5", .Reveal { act: .Toggle })
     ]
+    if s.pane.board.on { out.push(command("Switch between board and Markdown", "Ctrl+Shift+K", .Board { act: .Toggle })) }
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
     if !s.may_edit { return out }

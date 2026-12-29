@@ -1,0 +1,174 @@
+/// A small month under the tree: days with a note have a dot, and a click opens the note of that day or week.
+namespace bloodsidian
+
+pub struct Calendar {
+    /// Whether the user wants it. Until they say so, it is there when the vault has daily notes.
+    wish: Option<bool> = .None
+    used: bool = false
+    /// The first day of the month on show, or 0 before the first look.
+    first: i64 = 0
+    /// The first days of its weeks, which of their days have a note, and which weeks have one.
+    weeks: Vec<i64> = []
+    have: Vec<bool> = []
+    have_week: Vec<bool> = []
+    /// The day it was made for. Another day, or changes in the vault, make it again.
+    today: i64 = 0
+    stale: bool = true
+}
+
+@derive(Copy, Eq, Show)
+pub enum CalendarAct { Toggle, Month { by: i64 }, Today, Day { day: i64 }, Week { day: i64 } }
+
+/// How far around today notes are looked for, to see whether the vault has daily notes at all.
+const LOOKED: i64 = 366
+
+fn diary_path(d: vault.Diary, day: i64) -> str {
+    let name = "${note.date_text(day * 86400, d.format)}.md"
+    if d.folder.is_empty() { name } else { "${d.folder}/$name" }
+}
+
+priv fn month_of(day: i64) -> i64 { day - note.day_parts(day).2 + 1 }
+
+/// Brings the month up to date before a frame. True when it changed.
+pub fn State.run_calendar(mut s: State) -> bool {
+    if s.days.today == 0 || (!s.calendar.stale && s.calendar.today == s.days.today) { return false }
+    let now = s.days.today
+    // At midnight the month goes along, unless another one is on show.
+    if s.calendar.first == 0 || (s.calendar.today != 0 && s.calendar.first == month_of(s.calendar.today)) { s.calendar.first = month_of(now) }
+    s.calendar.today = now
+    s.calendar.stale = false
+    let there: std.Map<str, bool> = std.Map.new()
+    for i in 0..s.lib.notes { there.insert(s.lib.index.paths[i].clone(), true) }
+    let iso = note.is_iso(s.vault.week.format)
+    s.calendar.weeks = note.weeks_of(s.calendar.first, iso)
+    s.calendar.have = []
+    s.calendar.have_week = []
+    for w in s.calendar.weeks {
+        s.calendar.have_week.push(there.contains(diary_path(s.vault.week, w)))
+        for d in 0i64..7 { s.calendar.have.push(there.contains(diary_path(s.vault.day, w + d))) }
+    }
+    s.calendar.used = false
+    for back in -31i64..LOOKED {
+        if there.contains(diary_path(s.vault.day, now - back)) {
+            s.calendar.used = true
+            break
+        }
+    }
+    s.fit_tree()
+    true
+}
+
+fn State.act_on_calendar(mut s: State, act: CalendarAct) {
+    match act {
+        .Toggle => {
+            s.calendar.wish = .Some(!s.wants_calendar())
+            s.touched = true
+            s.fit_tree()
+        }
+        .Month { by } => {
+            s.calendar.first = note.month_beside(s.calendar.first, by)
+            s.calendar.stale = true
+        }
+        .Today => {
+            s.calendar.first = 0
+            s.calendar.stale = true
+        }
+        .Day { day } => s.open_day(false, day)
+        .Week { day } => s.open_day(true, day)
+    }
+}
+
+priv fn State.open_day(mut s: State, week: bool, day: i64) {
+    s.stop_writing()
+    s.drawer = false
+    s.jobs.push(.Diary { week, day: .Some(day) })
+}
+
+priv fn State.wants_calendar(s: State) -> bool { s.calendar.wish ?? s.calendar.used }
+
+/// The heights of the month's name, of the letters for the days, and of a week.
+const MONTH_HEAD: f32 = 34.0
+const MONTH_DAYS: f32 = 20.0
+const TASKS_BUTTON: f32 = 52.0
+const WEEK: f32 = 27.0
+
+priv fn State.week_line(s: State) -> f32 { if s.is_slim() { 38.0 } else { WEEK } }
+
+/// How much of the sidebar it takes, or nothing when it is hidden or the window is low.
+fn State.calendar_high(s: State) -> f32 {
+    if !s.wants_calendar() || s.calendar.weeks.is_empty() { return 0.0 }
+    let h = MONTH_HEAD + MONTH_DAYS + s.calendar.weeks.len().to_f32() * s.week_line() + 2.0 * s.look.space.sidebar_pad
+    if s.height < h + 240.0 { 0.0 } else { h }
+}
+
+/// `width` is the room in the sidebar.
+fn draw_calendar(s: State, width: f32, mut v: ui.View<Msg>) {
+    let high = s.calendar_high()
+    if high == 0.0 { return }
+    let look = s.look
+    let c = look.color
+    let pad = look.space.sidebar_pad
+    let small = look.text.small
+    let line = s.week_line()
+    // The numbers of the weeks stand in a narrower column of their own.
+    let side: f32 = 28.0
+    let cell = (width - side) / 7.0
+    let iso = note.is_iso(s.vault.week.format)
+    let here = s.path()
+    let quiet = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.panel)), transition: .Curve(gentle(look)), animate: true })
+    v.col("month", ui.Box { h: .Fixed(high), pad: ui.Insets { top: pad } }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(MONTH_HEAD) }) { mut v =>
+            let size = theme.TextSize { size: look.text.section.size, line: MONTH_HEAD - 4.0 }
+            let button = MONTH_HEAD - 4.0
+            v.stack("name", ui.Box { w: .Fixed(width - 2.0 * button - TASKS_BUTTON), h: .Fixed(size.line), style: quiet }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: -pad, w: width, h: look.space.rule }, fill: rgb(c.rule) })
+                let _ = v.paint_text(note.date_text(s.calendar.first * 86400, if width < 230.0 { "MMM YYYY" } else { "MMMM YYYY" }), mark_at(look.space.row_corner * 2.0, width - 2.0 * button - TASKS_BUTTON - 12.0, size, rgb(c.text), .Bold))
+                v.on_click(.Calendar { act: .Today })
+            }
+            v.stack("tasks", ui.Box { w: .Fixed(TASKS_BUTTON), h: .Fixed(size.line), style: quiet }) { mut v =>
+                let _ = v.paint_text("Tasks", mark_to(0.0, TASKS_BUTTON, theme.TextSize { size: small.size, line: size.line }, rgb(c.muted), .Body, .Center))
+                v.on_click(.Tasks { act: .Open })
+            }
+            for (key, sign, by) in [("before", "‹", -1i64), ("after", "›", 1i64)] {
+                v.stack(key, ui.Box { w: .Fixed(button), h: .Fixed(size.line), style: quiet }) { mut v =>
+                    let _ = v.paint_text(sign, mark_to(0.0, button, theme.TextSize { size: 17.0, line: size.line }, rgb(c.muted), .Body, .Center))
+                    v.on_click(.Calendar { act: .Month { by } })
+                }
+            }
+        }
+        v.stack("days", ui.Box { h: .Fixed(MONTH_DAYS) }) { mut v =>
+            for d in 0u64..7 {
+                let letter = ["S", "M", "T", "W", "T", "F", "S"][(d + if iso { 1 } else { 0 }) % 7].clone()
+                let _ = v.paint_text(letter, mark_to(side + d.to_f32() * cell, cell, theme.TextSize { size: 11.0, line: MONTH_DAYS }, rgb(c.muted), .Body, .Center))
+            }
+        }
+        for w in 0..s.calendar.weeks.len() {
+            let from = s.calendar.weeks[w]
+            v.row("w$w", ui.Box { h: .Fixed(line) }) { mut v =>
+                let known = s.calendar.have_week[w]
+                let open = known && here == diary_path(s.vault.week, from)
+                v.stack("n", ui.Box { w: .Fixed(side), h: .Fixed(line), style: quiet }) { mut v =>
+                    let _ = v.paint_text("${note.week_number(from, iso)}", mark_to(0.0, side, theme.TextSize { size: 11.0, line }, rgb(if open { c.text } else if known { c.link } else { c.strong_rule }), if known { .Bold } else { .Body }, .Center))
+                    v.on_click(.Calendar { act: .Week { day: from } })
+                }
+                for d in 0u64..7 {
+                    let day = from + d.to_i64()
+                    let has = s.calendar.have[w * 7 + d]
+                    let now = day == s.days.today
+                    let on = has && here == diary_path(s.vault.day, day)
+                    let inside = note.day_parts(day).1 == note.day_parts(s.calendar.first).1
+                    v.stack("d$d", ui.Box { w: .Fixed(cell), h: .Fixed(line), style: quiet }) { mut v =>
+                        let round = std.num.min(std.num.min(cell, line) - 2.0, 26.0)
+                        let spot = ui.Rect { x: (cell - round) / 2.0, y: (line - round) / 2.0, w: round, h: round }
+                        if now { let _ = v.paint_rect(ui.PaintRect { at: spot, fill: rgb(c.blue), radius: round / 2.0 }) }
+                        else if on { let _ = v.paint_rect(ui.PaintRect { at: spot, fill: rgb(c.chosen), radius: round / 2.0 }) }
+                        let ink = if now { c.on_blue } else if !inside { c.strong_rule } else if has { c.text } else { c.muted }
+                        let _ = v.paint_text("${note.day_parts(day).2}", mark_to(0.0, cell, theme.TextSize { size: small.size, line }, rgb(ink), if now || on { .Bold } else { .Body }, .Center))
+                        if has { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: cell / 2.0 - 1.5, y: spot.y + round - 5.0, w: 3.0, h: 3.0 }, fill: rgb(if now { c.on_blue } else { c.link }), radius: 1.5 }) }
+                        v.on_click(.Calendar { act: .Day { day } })
+                    }
+                }
+            }
+        }
+    }
+}

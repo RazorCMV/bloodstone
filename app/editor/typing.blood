@@ -144,7 +144,7 @@ fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
             match std.text.lower(std.text.from_scalar(ch)) {
                 "a" => .Some(.All)
                 "c" => .Some(.Copy)
-                "x" => .Some(.Cut)
+                "x" => if m.shift { .None } else { .Some(.Cut) }
                 "v" => .Some(.Paste)
                 "z" => .Some(if m.shift { .Redo } else { .Undo })
                 "y" => .Some(.Redo)

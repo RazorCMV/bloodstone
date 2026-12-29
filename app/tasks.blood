@@ -1,0 +1,482 @@
+/// The panel with the tasks of all notes. Ticking one changes a single line, through the note's draft.
+namespace bloodsidian
+
+/// The day in the room, looked at now and then.
+@derive(Copy)
+pub struct Days { today: i64 = 0, looked: u64 = 0 }
+
+/// A task and where it stands: `nth` counts the tasks of its note.
+pub struct Listed { path: str, nth: u64, task: note.Task, when: note.When, day: Option<i64>, text: note.Text }
+
+/// A row of the panel: the name of a group with the number of its tasks, or a task.
+@derive(Copy, Eq, Show)
+pub enum TaskRow { Head { when: note.When, count: u64 }, One { at: u64 } }
+
+/// A task that was ticked here stays in its group until the panel closes, so that nothing jumps away under the pointer.
+priv struct Stay { path: str, nth: u64, when: note.When, day: Option<i64> }
+
+/// What to do to a task in a file, before the next frame.
+@derive(Eq, Show)
+pub struct Turning { path: str, raw: str, start: u64, nth: u64, when: note.When, day: Option<i64> }
+
+pub struct Tasks {
+    on: bool = false
+    text: str = ""
+    /// Whether the group with what is done is open.
+    done: bool = false
+    all: Vec<Listed> = []
+    rows: Vec<TaskRow> = []
+    placed: Vec<Option<rich.Placed>> = []
+    chosen: u64 = 0
+    top: u64 = 0
+    /// The books and the day the list was made from.
+    rev: Option<(u64, i64)> = .None
+    stale: bool = true
+    priv stays: Vec<Stay> = []
+    jobs: Vec<Turning> = []
+    /// What was ticked, and what the note's text is numbered since: the last one can be taken back.
+    turned: Vec<(str, u64)> = []
+    undo: bool = false
+}
+
+@derive(Eq, Show)
+pub enum TasksAct { Open, Close, Type { text: str }, Step { down: bool }, Scroll { dy: f32 }, Enter, Pick { row: u64 }, Turn { row: u64 }, TurnChosen, Finished, Undo }
+
+const TEN_SECONDS: u64 = 10_000_000_000
+
+/// Looks at the calendar on the wall, but not in every frame.
+fn State.look_at_day(mut s: State) needs { std.sys.Clock } {
+    if s.days.today != 0 && s.now < s.days.looked + TEN_SECONDS { return }
+    s.days.looked = s.now
+    s.days.today = local_seconds() / 86400
+}
+
+/// Where the keyboard goes when the panel appears.
+pub fn tasks_field() -> ui.Id { ui.key("root").child("tasks").child("box").child("input").child("field") }
+
+fn State.tasks_width(s: State) -> f32 { std.num.min(s.look.space.find, s.width * 0.94) }
+
+/// Below this width the note's name stands under the task.
+const TASKS_WIDE: f32 = 560.0
+
+priv fn State.task_line(s: State) -> f32 { if s.tasks_width() < TASKS_WIDE { 54.0 } else { s.look.text.hit.line } }
+
+fn State.task_rows(s: State) -> u64 {
+    let room = s.height * 0.84 - s.look.text.field.line - s.look.text.small.line - 2.0 * s.look.space.quick_pad
+    std.num.max((std.num.max(room, 0.0) / s.task_line()).to_u64(), 3)
+}
+
+priv fn Tasks.step(mut t: Tasks, down: bool, shown: u64) {
+    let i = t.chosen
+    loop {
+        if down { if i + 1 >= t.rows.len() { return } } else if i == 0 {
+            t.top = 0
+            return
+        }
+        i = if down { i + 1 } else { i - 1 }
+        if t.rows[i] is .One { .. } { break }
+    }
+    t.chosen = i
+    // The name of a group stays on show above its first task.
+    let first = if i > 0 && t.rows[i - 1] is .Head { .. } { i - 1 } else { i }
+    if first < t.top { t.top = first }
+    if i >= t.top + shown { t.top = i + 1 - shown }
+}
+
+/// True when the field should get the keyboard.
+fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
+    match act {
+        .Open => {
+            s.quick.on = false
+            s.find.on = false
+            s.git.on = false
+            s.looks.on = false
+            s.graph.on = false
+            s.stop_writing()
+            s.tasks.on = true
+            s.tasks.rev = .None
+            s.tasks.text = ""
+            s.tasks.top = 0
+            s.tasks.chosen = 0
+            s.find.check = true
+            return true
+        }
+        .Close => {
+            s.tasks.on = false
+            s.tasks.stays = []
+        }
+        .Type { text } => {
+            s.tasks.text = text.clone()
+            s.tasks.top = 0
+            s.tasks.chosen = 0
+            s.tasks.stale = true
+        }
+        .Step { down } => {
+            let shown = s.task_rows()
+            s.tasks.step(down, shown)
+        }
+        .Scroll { dy } => {
+            let last = s.tasks.rows.len() - std.num.min(s.task_rows(), s.tasks.rows.len())
+            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
+            s.tasks.top = if dy > 0.0 { std.num.min(s.tasks.top + by, last) } else { s.tasks.top - std.num.min(by, s.tasks.top) }
+        }
+        .Enter => {
+            let row = s.tasks.chosen
+            return s.act_on_tasks(.Pick { row })
+        }
+        .Pick { row } => {
+            let r = s.tasks.rows.get_view(row) ?? return false
+            let .One { at } = r else { return false }
+            let (path, start, raw) = (s.tasks.all[at].path.clone(), s.tasks.all[at].task.start, s.tasks.all[at].task.raw.clone())
+            let words = s.tasks.all[at].task.mark + 3
+            s.tasks.on = false
+            s.tasks.stays = []
+            if s.tree.find(path) is .None { return false }
+            s.open(path, "", false)
+            s.pane.wanted = .Some(Goal { path, found: .Some((std.num.min(words, start + raw.len()), start + raw.trim_end().len())) })
+        }
+        .Turn { row } => {
+            let r = s.tasks.rows.get_view(row) ?? return false
+            let .One { at } = r else { return false }
+            s.tasks.chosen = row
+            if !s.may_edit {
+                s.notice = "This vault is open for reading only."
+                return false
+            }
+            let t = Turning { path: s.tasks.all[at].path.clone(), raw: s.tasks.all[at].task.raw.clone(), start: s.tasks.all[at].task.start, nth: s.tasks.all[at].nth, when: s.tasks.all[at].when, day: s.tasks.all[at].day }
+            s.tasks.jobs.push(t)
+        }
+        .TurnChosen => {
+            let row = s.tasks.chosen
+            return s.act_on_tasks(.Turn { row })
+        }
+        .Finished => {
+            s.tasks.done = !s.tasks.done
+            s.tasks.stale = true
+        }
+        .Undo => { s.tasks.undo = true }
+    }
+    false
+}
+
+/// The draft of any note, brought up to what the file says now. Nothing when it cannot be read or changed.
+fn State.fresh_draft(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
+    if !s.may_edit { return .None }
+    let src = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => return .None }
+    match s.draft_at(path) {
+        .Some(i) => {
+            if s.drafts[i].hear(.Some(src.clone())) is .Newer {
+                s.drafts[i].replace_all(src)
+                s.show_everywhere(path)
+            }
+            if s.drafts[i].needs_care() { .None } else { .Some(i) }
+        }
+        .None => {
+            s.drafts.push(Draft.new(path, src))
+            .Some(s.drafts.len() - 1)
+        }
+    }
+}
+
+/// Shows what changed in a draft on every side that has the note open.
+fn State.show_everywhere(mut s: State, path: str) needs { vault.Files } {
+    let i = s.draft_at(path) ?? return
+    if s.pane.reader.page.path == path { s.show_draft(i, true) }
+    if s.other is .None { return }
+    s.flip()
+    if s.pane.reader.page.path == path { s.show_draft(i, true) }
+    s.flip()
+}
+
+/// After a change in a draft from outside its own side: saves it soon, and shows it wherever it is seen.
+fn State.changed_draft(mut s: State, i: u64) needs { vault.Files } {
+    let path = s.drafts[i].path.clone()
+    s.renamed = .None
+    s.touched = true
+    s.drafts[i].touch(s.now)
+    s.drafts[i].due_ns = 1
+    let text = s.drafts[i].doc.to_str()
+    if s.books.has(path, text) is .Some(_) { s.books.put(path, text, note.tags_of(text, s.drafts[i].note.front)) }
+    s.show_everywhere(path)
+}
+
+/// Ticks what was clicked, and takes back what should be. True when something changed.
+priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
+    if s.tasks.undo {
+        s.tasks.undo = false
+        if s.tasks.turned.is_empty() { return false }
+        let (path, rev) = s.tasks.turned[s.tasks.turned.len() - 1].clone()
+        s.tasks.turned.truncate(s.tasks.turned.len() - 1)
+        if s.draft_at(path) is .Some(i) && s.drafts[i].doc.rev() == rev && !s.drafts[i].needs_care() {
+            s.drafts[i].undo()
+            s.changed_draft(i)
+            // The step before this one ended with the text as it is now.
+            for t in mut s.tasks.turned { if t.0 == path { t.1 = s.drafts[i].doc.rev() } }
+        } else { s.notice = "${file_title(path)} was changed since, so its task was left alone." }
+        return true
+    }
+    if s.tasks.jobs.is_empty() { return false }
+    let jobs: Vec<Turning> = []
+    std.mem.swap(mut jobs, mut s.tasks.jobs)
+    for t in move jobs {
+        let .Some(i) = s.fresh_draft(t.path) else {
+            s.notice = "${file_title(t.path)} cannot be changed now. Open it to see why."
+            continue
+        }
+        let .Some(now) = note.find_task(s.drafts[i].doc.to_str(), t.raw, t.start) else {
+            s.notice = "This task changed in the meantime, so it was left alone."
+            s.find.check = true
+            s.books.drop(t.path)
+            continue
+        }
+        let known = s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
+        if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
+        s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in now.turn(s.days.today)])
+        s.tasks.turned.push((t.path.clone(), s.drafts[i].doc.rev()))
+        s.changed_draft(i)
+    }
+    true
+}
+
+/// The words of a task as they are read, with links and bold.
+fn task_words(text: str) -> note.Text {
+    let n = note.read(text)
+    match n.blocks.get_view(0) { .Some(b) => if n.blocks.len() == 1 && b.kind is .Para { b.text.clone() } else { note.Text { plain: text.clone() } }, .None => note.Text { plain: text.clone() } }
+}
+
+fn rank_of(w: note.When) -> u64 { match w { .Overdue => 0, .Today => 1, .Next => 2, .Someday => 3, .Done => 4 } }
+
+priv fn sooner(a: Listed, b: Listed) -> std.Ordering {
+    let (x, y) = (rank_of(a.when), rank_of(b.when))
+    if x != y { return std.Ord.cmp(x, y) }
+    let (p, q) = (a.day ?? 0, b.day ?? 0)
+    // What was done last comes first.
+    if p != q { return if a.when is .Done { std.Ord.cmp(q, p) } else { std.Ord.cmp(p, q) } }
+    if a.task.signs.rank != b.task.signs.rank { return std.Ord.cmp(a.task.signs.rank, b.task.signs.rank) }
+    if a.path != b.path { return std.Ord.cmp(a.path, b.path) }
+    std.Ord.cmp(a.nth, b.nth)
+}
+
+priv fn State.collect_tasks(mut s: State) {
+    let out: Vec<Listed> = []
+    let hides = "${s.vault.templates}/"
+    for d in s.books.docs {
+        // Most notes have none, and that is quick to see. Templates hold no real tasks.
+        if !d.low.contains("[ ]") && !d.low.contains("[x]") && !d.low.contains("[-]") && !d.low.contains("[/]") { continue }
+        if !s.vault.templates.is_empty() && d.path.starts_with(hides) { continue }
+        let nth: u64 = 0
+        for t in note.tasks_of(d.text()) {
+            let (when, day) = t.time(s.days.today)
+            for k in s.tasks.stays {
+                if k.path == d.path && k.nth == nth {
+                    when = k.when
+                    day = k.day
+                }
+            }
+            out.push(Listed { path: d.path.clone(), nth, task: t.clone(), when, day, text: note.Text {} })
+            nth += 1
+        }
+    }
+    out.sort_by { a, b => sooner(a, b) }
+    s.tasks.all = move out
+    s.tasks.stale = true
+}
+
+/// Every word that was typed must be in the task, its note's path, or a sign's name.
+priv fn Listed.fits(t: Listed, words: Vec<str>) -> bool {
+    if words.is_empty() { return true }
+    let low = std.text.lower("${t.task.signs.text} ${t.path}")
+    for w in words { if !low.contains(w) { return false } }
+    true
+}
+
+priv fn Tasks.sort_into_rows(mut t: Tasks) {
+    let words = [w.clone() for w in std.text.lower(t.text).split(" ") if !w.is_empty()]
+    let rows: Vec<TaskRow> = []
+    for when in [note.When.Overdue, note.When.Today, note.When.Next, note.When.Someday, note.When.Done] {
+        let here = [i for i in 0..t.all.len() if t.all[i].when == when && t.all[i].fits(words)]
+        if here.is_empty() { continue }
+        rows.push(.Head { when, count: here.len() })
+        if when is .Done && !t.done { continue }
+        for i in here { rows.push(.One { at: i }) }
+    }
+    t.rows = move rows
+    t.placed = [.None for _ in t.rows]
+    t.chosen = std.num.min(t.chosen, std.num.max(t.rows.len(), 1) - 1)
+    while t.chosen < t.rows.len() && t.rows[t.chosen] is .Head { .. } { t.chosen += 1 }
+    t.top = std.num.min(t.top, t.rows.len())
+    t.stale = false
+}
+
+/// Brings the panel up to date before a frame. True when another one is needed.
+pub fn State.run_tasks(mut s: State) -> bool needs { vault.Files, Ruler } {
+    let changed = s.turn_tasks()
+    if !s.tasks.on {
+        if !s.tasks.all.is_empty() {
+            s.tasks.all = []
+            s.tasks.rows = []
+            s.tasks.placed = []
+        }
+        return changed
+    }
+    s.find.used = s.now
+    let more = s.read_books()
+    if !more {
+        s.sync_books()
+        if s.tasks.rev != .Some((s.books.rev, s.days.today)) {
+            s.tasks.rev = .Some((s.books.rev, s.days.today))
+            s.collect_tasks()
+        }
+        if s.tasks.stale { s.tasks.sort_into_rows() }
+    }
+    let room = s.task_room()
+    for i in s.tasks.top..std.num.min(s.tasks.top + s.task_rows(), s.tasks.rows.len()) {
+        if s.tasks.placed[i] is .Some(_) { continue }
+        let .One { at } = s.tasks.rows[i] else { continue }
+        s.tasks.all[at].text = task_words(s.tasks.all[at].task.signs.text)
+        s.tasks.placed[i] = .Some(place(s.tasks.all[at].text, task_setting(s.look), room, s.kind))
+    }
+    changed || more
+}
+
+priv fn task_setting(look: theme.Theme) -> rich.Setting { rich.Setting { size: theme.TextSize { size: look.text.hit.size, line: 23.0 }, inline_code: look.text.inline_code } }
+
+/// Where the words start, behind the box and the sign for what matters most.
+const TASK_X: f32 = 44.0
+
+/// The room for a task's words, beside its day and its note.
+priv fn State.task_room(s: State) -> f32 {
+    let inner = s.tasks_width() - 2.0 * s.look.space.quick_pad
+    if s.tasks_width() < TASKS_WIDE { inner - TASK_X - 12.0 } else { inner - TASK_X - 292.0 }
+}
+
+fn when_name(w: note.When) -> str { match w { .Overdue => "Overdue", .Today => "Today", .Next => "Next", .Someday => "No date", .Done => "Done" } }
+
+/// The colour of a day that something is due on.
+fn day_ink(day: i64, today: i64, done: bool, look: theme.Theme) -> u32 { if done { look.color.muted } else if day < today { look.color.removed } else if day == today { look.color.link } else { look.color.muted } }
+
+/// What stands for the priority. The highest is `!!!`.
+fn rank_sign(rank: u64) -> str { match rank { 1 => "!!!", 2 => "!!", 3 => "!", _ => "" } }
+
+pub fn draw_tasks(s: State, t: Tasks, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let w = s.tasks_width()
+    let inner = w - 2.0 * sp.quick_pad
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("tasks", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - w) / 2.0, top: s.height * 0.07 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 12.0, right: 12.0 } })
+            let size = look.text.field
+            let h = size.size * 1.5
+            v.stack("input", ui.Box { h: .Fixed(size.line), pad: ui.Insets { top: (size.line - h) / 2.0 } }) { mut v =>
+                v.field("field", "Tasks: type to filter", t.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .Tasks { act: .Type { text } } }
+                v.on_key(.Up, ui.Mods {}, .Tasks { act: .Step { down: false } })
+                v.on_key(.Down, ui.Mods {}, .Tasks { act: .Step { down: true } })
+                v.on_key(.Enter, ui.Mods {}, .Tasks { act: .Enter })
+                v.on_key(.Enter, ui.Mods { cmd: true }, .Tasks { act: .TurnChosen })
+                v.on_key(.Escape, ui.Mods {}, .Tasks { act: .Close })
+            }
+            for i in t.top..std.num.min(t.top + s.task_rows(), t.rows.len()) {
+                match t.rows[i] {
+                    .Head { when, count } => draw_task_head(s, i, when, count, inner, mut v)
+                    .One { at } => draw_task(s, t, i, t.all[at], inner, mut v)
+                }
+            }
+            v.stack("say", ui.Box { h: .Fixed(look.text.small.line) }) { mut v => let _ = v.paint_text(s.tasks_hint(), mark_at(12.0, inner - 24.0, look.text.small, rgb(c.muted), .Body)) }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.Tasks { act: .Scroll { dy } }), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.Tasks { act: .Close }), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+priv fn State.tasks_hint(s: State) -> str {
+    let t = s.tasks
+    if !s.find.unread.is_empty() { return "Reading the notes…" }
+    if t.all.is_empty() { return "No tasks yet. A line such as - [ ] Water the beans is one, in any note." }
+    if t.rows.is_empty() { return "No task has these words." }
+    if s.is_slim() { return "" }
+    if !s.may_edit { return "Enter opens the note at the task." }
+    keys(if t.turned.is_empty() { "Enter opens the note at the task, and Ctrl+Enter ticks it." } else { "Enter opens the note at the task, Ctrl+Enter ticks it, and Ctrl+Z takes the last tick back." })
+}
+
+priv fn draw_task_head(s: State, i: u64, when: note.When, count: u64, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line = s.task_line()
+    let small = theme.TextSize { size: look.text.small.size, line }
+    let style = if when is .Done { v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) }) } else { ui.StyleId.none() }
+    v.stack("h${rank_of(when)}", ui.Box { h: .Fixed(line), style }) { mut v =>
+        // A line above every group but the first.
+        if i > s.tasks.top { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 12.0, y: 0.0, w: w - 24.0, h: look.space.rule }, fill: rgb(c.rule) }) }
+        let ink = if when is .Overdue { c.removed } else if when is .Today { c.link } else { c.muted }
+        let _ = v.paint_text("${when_name(when)}   $count", mark_at(12.0, w * 0.6, small, rgb(ink), .Bold))
+        if when is .Done {
+            let _ = v.paint_text(if s.tasks.done { "Hide" } else { "Show" }, mark_to(w - 92.0, 80.0, small, rgb(c.link), .Body, .Right))
+            v.on_click(.Tasks { act: .Finished })
+        }
+    }
+}
+
+/// The box of a task, empty or ticked, in the square at `at`.
+fn paint_box(at: ui.Rect, done: bool, look: theme.Theme, mut v: ui.View<Msg>) {
+    let c = look.color
+    let _ = v.paint_rect(ui.PaintRect { at, radius: look.space.row_corner * 0.8, border_w: 1.5, fill: if done { rgb(c.blue) } else { ui.Color.clear() }, border_color: rgb(if done { c.blue } else { c.strong_rule }) })
+    if done { let _ = v.paint_text("✓", ui.PaintText { at, color: rgb(c.on_blue), font: ui.Font.aligned(at.h * 0.85, slot(.Bold), .Center) }) }
+}
+
+priv fn draw_task(s: State, t: Tasks, i: u64, one: Listed, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line = s.task_line()
+    let slim = s.tasks_width() < TASKS_WIDE
+    let first: f32 = if slim { 32.0 } else { line }
+    let done = one.task.done
+    let g = one.task.signs
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if i == t.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+    v.stack("r$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+        let small = theme.TextSize { size: look.text.small.size, line: first }
+        if t.placed.get_cloned(i) is .Some(q) && q is .Some(p) {
+            let top = (first - p.line) / 2.0
+            paint_runs(p, one.text, Pen { x: TASK_X, y: top, top, bottom: top, ink: if done { c.muted } else { c.text } }, task_setting(look), s.kind, look, mut v)
+            let end = TASK_X + first_line(p)
+            if p.lines > 1 { let _ = v.paint_text("…", mark_at(TASK_X + s.task_room(), 16.0, theme.TextSize { size: look.text.hit.size, line: first }, rgb(c.muted), .Body)) }
+            else if done { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: TASK_X, y: first * 0.54, w: end - TASK_X, h: look.space.rule }, fill: rgb(c.muted) }) }
+        }
+        let day = g.day(done)
+        let said = match day { .Some(d) => note.day_said(d, s.days.today), .None => "" }
+        let ink = match day { .Some(d) => if done || g.due is .None { c.muted } else { day_ink(d, s.days.today, done, look) }, .None => c.muted }
+        let sign = if done { "" } else { rank_sign(g.rank) }
+        let name = file_title(one.path)
+        if slim {
+            let low = theme.TextSize { size: look.text.small.size, line: 20.0 }
+            let parts = [p.clone() for p in [sign, said, name] if !p.is_empty()]
+            let mark = mark_at(TASK_X, w - TASK_X - 12.0, low, rgb(ink), .Body)
+            let _ = v.paint_text(std.text.join(parts, "  ·  "), ui.PaintText { at: ui.Rect { y: 28.0 + mark.at.y, ..mark.at }, ..mark })
+        } else {
+            let x = w - 284.0
+            if !sign.is_empty() { let _ = v.paint_text(sign, mark_to(x, 22.0, small, rgb(c.link), .Bold, .Right)) }
+            let _ = v.paint_text(if g.repeats.is_empty() || said.is_empty() { said } else { "$said, repeats" }, mark_at(x + 32.0, 118.0, small, rgb(ink), .Body))
+            let _ = v.paint_text(s.kind.kit.cut(name, small.size, .Body, 120.0), mark_to(w - 134.0, 122.0, small, rgb(c.muted), .Body, .Right))
+        }
+        v.stack("tick", ui.Box { w: .Fixed(TASK_X - 4.0), h: .Fixed(line) }) { mut v =>
+            let side: f32 = 16.0
+            paint_box(ui.Rect { x: 14.0, y: (first - side) / 2.0, w: side, h: side }, done, look, mut v)
+            v.on_click(.Tasks { act: .Turn { row: i } })
+        }
+        v.on_click(.Tasks { act: .Pick { row: i } })
+    }
+}
+
+/// How far the first line reaches.
+priv fn first_line(p: rich.Placed) -> f32 {
+    let end: f32 = 0.0
+    for r in p.runs { if r.line == 0u32 { end = std.num.max(end, r.x + r.w) } }
+    end
+}

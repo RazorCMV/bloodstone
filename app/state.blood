@@ -51,6 +51,9 @@ pub enum Msg {
     /// Changes of the look.
     Look { act: LookAct }
     Graph { act: GraphAct }
+    Tasks { act: TasksAct }
+    Calendar { act: CalendarAct }
+    Board { act: BoardAct }
     CopyDone
     Travel { back: bool }
     Tab { at: u64 }
@@ -184,6 +187,9 @@ pub struct State {
     git: Git = Git {}
     looks: Looks = Looks {}
     graph: Graph = Graph {}
+    days: Days = Days {}
+    tasks: Tasks = Tasks {}
+    calendar: Calendar = Calendar {}
     /// The folders whose code notes may show.
     folders: Vec<coderef.Folder> = []
     /// What the user agreed to run, until the app closes.
@@ -271,7 +277,7 @@ pub fn State.note_view(s: State) -> f32 { std.num.max(s.height - s.look.space.ta
 /// Roughly how wide a tab's title is.
 pub fn State.title_width(s: State, title: str) -> f32 { rich.plain_width(title, .Body, s.kind.kit.adv) * s.look.text.tab.size }
 
-priv fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap, 0.0) }
+priv fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high(), 0.0) }
 
 fn State.fit_tree(mut s: State) {
     let view = s.tree_view()
@@ -443,6 +449,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
         }
     }
     s.pane.reader.page.path = path.clone()
+    s.pane.board.stale = true
 }
 
 fn cannot_show(why: vault.ReadError) -> str {
@@ -461,6 +468,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.lib = Library.new(s.lib.root, all)
     s.inside = std.Map.new()
     s.find.check = true
+    s.calendar.stale = true
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
     s.tree = Tree.new(move all.entries)
@@ -528,6 +536,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     }
     state.Saved {
         width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, props: s.props, still: s.pics.still
+        calendar: match s.calendar.wish { .Some(w) => if w { 1 } else { 2 }, .None => 0 }
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
@@ -549,6 +558,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.sections = saved.sections
     s.props = saved.props
     s.pics.still = saved.still
+    s.calendar.wish = if saved.calendar == 0 { .None } else { .Some(saved.calendar == 1) }
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
@@ -719,6 +729,16 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if s.graph.on && !was { cmds.focus(ui.Id.none()) }
             if was && !s.graph.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
+        .Tasks { act } => {
+            let was = s.tasks.on
+            if s.act_on_tasks(act) { cmds.focus(tasks_field()) }
+            if was && !s.tasks.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
+        .Calendar { act } => s.act_on_calendar(act)
+        .Board { act } => {
+            let was = s.pane.board.field is .Some(_)
+            if s.act_on_board(act) { cmds.focus(s.card_field()) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
+        }
         .AskNumber { row, item } => { if s.ask_number(row, item) { cmds.focus(ask_field()) } }
         .KeepValues { row } => s.keep_values(row)
         .CopyDone => {
@@ -776,6 +796,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.find.on = false
             s.graph.on = false
             s.looks.on = false
+            s.tasks.on = false
             s.quick.commands = false
             s.quick.tab = false
             s.search("")
@@ -799,6 +820,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.quick.on = false
             s.graph.on = false
             s.looks.on = false
+            s.tasks.on = false
             s.find.on = true
             s.find.check = true
             cmds.focus(find_field())
@@ -867,7 +889,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Diary { week } => {
             s.stop_writing()
-            s.jobs.push(.Diary { week })
+            s.jobs.push(.Diary { week, day: .None })
         }
         .Unrename => { let _ = s.undo_rename() }
         .Here { act } => {
@@ -920,6 +942,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'G' }, ctrl_shift, .Git { act: .Open })
     v.key(.Char { ch: 'f' }, ctrl_shift, .FindOpen)
     v.key(.Char { ch: 'F' }, ctrl_shift, .FindOpen)
+    v.key(.Char { ch: 'x' }, ctrl_shift, .Tasks { act: .Open })
+    v.key(.Char { ch: 'X' }, ctrl_shift, .Tasks { act: .Open })
     if s.large is .Some(_) {
         v.key(.Escape, plain, .Shrink)
         return
@@ -929,6 +953,15 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Up, plain, .FindStep { down: false })
         v.key(.Down, plain, .FindStep { down: true })
         v.key(.Enter, plain, .FindEnter)
+        return
+    }
+    if s.tasks.on {
+        v.key(.Escape, plain, .Tasks { act: .Close })
+        v.key(.Up, plain, .Tasks { act: .Step { down: false } })
+        v.key(.Down, plain, .Tasks { act: .Step { down: true } })
+        v.key(.Enter, plain, .Tasks { act: .Enter })
+        v.key(.Char { ch: 'l' }, ctrl, .Tasks { act: .TurnChosen })
+        v.key(.Char { ch: 'z' }, ctrl, .Tasks { act: .Undo })
         return
     }
     if s.git.on {
@@ -987,8 +1020,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: ';' }, ctrl, .Ask { question: .NewProperty })
             v.key(.F { n: 2 }, plain, .Ask { question: .Rename { path: here.clone() } })
             // Properties, ticks, replaced words and what agents wrote are changed without the cursor in the note.
-            if !s.pane.editing && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
-            if !s.pane.editing && !s.here.on { v.key(.Delete, plain, .Ask { question: .Delete { path: here } }) }
+            if !s.pane.editing && !s.writes_card() && s.renamed is .None && s.open_draft() is .Some(i) && s.drafts[i].may_undo() { v.key(.Char { ch: 'z' }, ctrl, .Edit { op: .Undo }) }
+            if !s.pane.editing && !s.here.on && !s.writes_card() { v.key(.Delete, plain, .Ask { question: .Delete { path: here } }) }
         }
         if !s.pane.editing && s.renamed is .Some(_) { v.key(.Char { ch: 'z' }, ctrl, .Unrename) }
         // A Mac hides the app with Command and H.
@@ -1006,6 +1039,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'l' }, ctrl_shift, .Look { act: .Open })
     v.key(.Char { ch: 'L' }, ctrl_shift, .Look { act: .Open })
     v.key(.Char { ch: 'g' }, ctrl, .Graph { act: .Open })
+    v.key(.Char { ch: 'k' }, ctrl_shift, .Board { act: .Toggle })
+    v.key(.Char { ch: 'K' }, ctrl_shift, .Board { act: .Toggle })
     v.key(.F { n: 5 }, plain, .Reveal { act: .Toggle })
     v.key(.Char { ch: 'm' }, ctrl_shift, .Motion)
     v.key(.Char { ch: 'M' }, ctrl_shift, .Motion)
@@ -1053,6 +1088,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         if !s.pane.editing { v.key(.Escape, plain, .Here { act: .Close }) }
         return
     }
+    if s.writes_card() { return }
     v.key(.Up, plain, .Tree { step: .Up })
     v.key(.Down, plain, .Tree { step: .Down })
     v.key(.Left, plain, .Tree { step: .Left })
@@ -1081,6 +1117,7 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
         draw_vault_name(s, inside, mut v)
         let here = s.path()
         draw_tree(s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
+        draw_calendar(s, inside, mut v)
     }
     v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), _ => .Pass } }
 }
@@ -1135,6 +1172,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if !said.is_empty() { draw_notice(s, said, mut v) }
         if s.quick.on { draw_quick(s, s.quick, mut v) }
         if s.find.on { draw_find(s, s.find, mut v) }
+        if s.tasks.on { draw_tasks(s, s.tasks, mut v) }
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }

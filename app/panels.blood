@@ -61,7 +61,7 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     let sp = look.space
     let tool: f32 = 76.0
     let under = if right { 0.0 } else { s.under_buttons() }
-    let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if s.may_show_sections() && s.shows("sections") { tool } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 })
+    let room = s.pane_box(right).1 - under - 2.0 * sp.tab_gap - (if right { 0.0 } else { sp.side_button }) - (if s.may_show_sections() && s.shows("sections") { tool } else { 0.0 }) - (if p.reader.steps > 0 && s.shows("step-by-step") { STEPS_WIDE } else { 0.0 }) - (if p.board.on { tool } else { 0.0 })
     // Of two sides, only the one with the keyboard shows the accent line.
     let has_keys = s.other is .None || s.right == right
     v.row("tabs", ui.Box { h: .Fixed(sp.tabs), pad: ui.Insets { left: if right { sp.tab_gap } else { sp.tight + under }, top: sp.tight, right: sp.sidebar_pad } }) { mut v =>
@@ -91,7 +91,8 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
             let label = match p.reveal { .Some(q) => "${q.step + 1} of ${p.reader.steps + 1}", .None => "Step by step" }
             draw_tool("steps", label, STEPS_WIDE, p.reveal is .Some(_), look, mut v, .Reveal { act: .Toggle })
         }
-        if s.may_show_sections() && s.shows("sections") { draw_tool("sections", "Sections", tool, s.sections, look, mut v, .Sections) }
+        if p.board.on { draw_tool("board", if s.on_board(p) { "Markdown" } else { "Board" }, tool, false, look, mut v, .Board { act: .Toggle }) }
+        if s.may_show_sections() && s.shows("sections") && !s.on_board(p) { draw_tool("sections", "Sections", tool, s.sections, look, mut v, .Sections) }
     }
 }
 

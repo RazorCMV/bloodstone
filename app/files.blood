@@ -36,8 +36,8 @@ pub enum FileJob {
     Create { path: str, template: str }
     /// With `undo`, a renaming is taken back.
     Rename { from: str, to: str, undo: Vec<Followed> }
-    /// Opens the note of this day or week, and makes it if there is none.
-    Diary { week: bool }
+    /// Opens the note of a day or its week, and makes it if there is none. Without a day it is today.
+    Diary { week: bool, day: Option<i64> }
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
     Picture { path: str, right: bool, bytes: Vec<u8> }
     Trash { path: str }
@@ -152,18 +152,24 @@ fn State.answer(mut s: State) -> bool {
 }
 
 /// The time on the clock in the room, in seconds since 1970.
-priv fn local_seconds() -> i64 needs { std.sys.Clock } {
+fn local_seconds() -> i64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let shift = try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 }
     t.ns / 1_000_000_000 + shift
 }
 
+/// The same time of the clock on another day.
+priv fn seconds_of(day: Option<i64>) -> i64 needs { std.sys.Clock } {
+    let now = local_seconds()
+    match day { .Some(d) => d * 86400 + now % 86400, .None => now }
+}
+
 /// The text of a new note at `path`.
-priv fn State.text_from(mut s: State, template: str, path: str) -> str needs { vault.Files, std.sys.Clock } {
+priv fn State.text_from(mut s: State, template: str, path: str, day: Option<i64> = .None) -> str needs { vault.Files, std.sys.Clock } {
     if template.is_empty() { return "" }
     let from = if std.text.lower(template).ends_with(".md") { template.clone() } else { "$template.md" }
     match vault.read_note(s.lib.root, from) {
-        .Ok(src) => note.fill_template(src, note.Filling { title: file_title(path), seconds: local_seconds(), date: s.vault.date.clone(), time: s.vault.time.clone() })
+        .Ok(src) => note.fill_template(src, note.Filling { title: file_title(path), seconds: seconds_of(day), date: s.vault.date.clone(), time: s.vault.time.clone() })
         .Err(_) => {
             s.notice = "The template ${file_title(from)} cannot be read, so the note is empty."
             ""
@@ -172,9 +178,9 @@ priv fn State.text_from(mut s: State, template: str, path: str) -> str needs { v
 }
 
 /// Opens the note of this day or week. True when it was made.
-priv fn State.open_diary(mut s: State, week: bool) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+priv fn State.open_diary(mut s: State, week: bool, day: Option<i64>) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = if week { s.vault.week.clone() } else { s.vault.day.clone() }
-    let name = "${note.date_text(local_seconds(), d.format)}.md"
+    let name = "${note.date_text(seconds_of(day), d.format)}.md"
     let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
     if s.tree.find(path) is .Some(_) {
         s.open(path, "", false)
@@ -185,7 +191,7 @@ priv fn State.open_diary(mut s: State, week: bool) -> bool needs { save.Notes, v
         return false
     }
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
-    let outcome = save.Notes.create(path, s.text_from(d.template, path))
+    let outcome = save.Notes.create(path, s.text_from(d.template, path, day))
     // Another program may have made it just now.
     let there = outcome is .Failed { why } && why.contains("exists")
     if !(outcome is .Done) && !there {
@@ -225,6 +231,7 @@ priv fn State.add_picture(mut s: State, path: str, right: bool, bytes: Vec<u8>) 
 
 /// Does what waits to be done on disk. True when the vault's files changed.
 pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    s.look_at_day()
     if s.jobs.is_empty() { return false }
     let jobs: Vec<FileJob> = []
     std.mem.swap(mut jobs, mut s.jobs)
@@ -241,7 +248,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
-            .Diary { week } => { if s.open_diary(week) { changed = true } }
+            .Diary { week, day } => { if s.open_diary(week, day) { changed = true } }
             .Picture { path, right, bytes } => { if s.add_picture(path, right, bytes) { changed = true } }
             .Trash { path } => {
                 if s.waits_for(path) {

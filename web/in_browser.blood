@@ -209,6 +209,7 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
             s.prepare()
             s.flip()
         }
+        if s.run_days() { news = true }
         if s.run_find() { news = true }
         if s.run_graph() { news = true }
         for job in s.pics.script_jobs() {
