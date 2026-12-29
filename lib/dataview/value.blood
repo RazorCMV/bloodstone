@@ -17,6 +17,9 @@ pub struct Known {
     sunday: bool = false
     /// Some note holds more than is kept of it. Set by `tie`.
     cut: bool = false
+    /// What the letters in the boxes of tasks stand for, as the Tasks plugin was told.
+    states: Vec<State> = []
+    look: Look = Look {}
 }
 
 pub const NONE: u64 = 18446744073709551615
@@ -24,13 +27,14 @@ pub const NONE: u64 = 18446744073709551615
 const FILE_KEY: str = "\u{1}file"
 const ITEM_KEY: str = "\u{1}item"
 
-fn of_file(at: u64) -> base.Value { .Object { keys: [FILE_KEY.clone()], all: [.File { at }] } }
+// Objects of these two kinds hold one value more than they have keys. No other object does, so a note cannot make one up.
+fn of_file(at: u64) -> base.Value { .Object { keys: [FILE_KEY.clone()], all: [.File { at }, .Nothing] } }
 
 fn of_item(at: u64, n: u64) -> base.Value { .Object { keys: [ITEM_KEY.clone()], all: [.File { at }, .Num { n: n.to_f64() }] } }
 
-/// A row with one more field. The empty key holds the row it was.
+/// A row with one more field. The empty key holds the row it was, and nothing that is written in a note has such a key.
 fn with_field(row: base.Value, name: str, v: base.Value) -> base.Value {
-    if row is .Object { keys, all } && !keys.is_empty() && keys[0].is_empty() {
+    if row_in(row) is .Some(_) && row is .Object { keys, all } {
         let (ks, vs) = (keys.clone(), all.clone())
         let at = ks.find_index() { k => k == name }
         if at is .Some(i) { vs[i] = v.clone() } else {
@@ -42,13 +46,42 @@ fn with_field(row: base.Value, name: str, v: base.Value) -> base.Value {
     .Object { keys: ["", name.clone()], all: [row.clone(), v.clone()] }
 }
 
+/// A key that somebody wrote. It never looks like one of those above.
+fn safe_key(k: str) -> str { if k.is_empty() || k.starts_with("\u{1}") { " $k" } else { k.clone() } }
+
+/// The file whose facts these are.
+fn file_in(v: base.Value) -> Option<u64> { if v is .Object { keys, all } && keys.len() == 1 && all.len() == 2 && keys[0] == FILE_KEY && all[0] is .File { at } { .Some(at) } else { .None } }
+
+/// The row that got fields of its own.
+fn row_in(v: base.Value) -> Option<view base.Value> { if v is .Object { keys, all } && keys.len() == all.len() && !keys.is_empty() && keys[0].is_empty() { all.get_view(0) } else { .None } }
+
+/// Whether it is an object as a query or a note writes it.
+fn is_plain_object(v: base.Value) -> bool { v is .Object { keys, all } && keys.len() == all.len() && (keys.is_empty() || !keys[0].is_empty()) }
+
 /// The file and the number of a list item.
 pub fn item_of(v: base.Value) -> Option<(u64, u64)> {
-    if v is .Object { keys, all } && !keys.is_empty() {
-        if keys[0] == ITEM_KEY && all[0] is .File { at } && all[1] is .Num { n } { return .Some((at, n.to_u64())) }
-        if keys[0].is_empty() { return item_of(all[0]) }
+    if v is .Object { keys, all } && keys.len() == 1 && all.len() == 2 && keys[0] == ITEM_KEY && all[0] is .File { at } && all[1] is .Num { n } { return .Some((at, n.to_u64())) }
+    match row_in(v) { .Some(row) => item_of(row), .None => .None }
+}
+
+/// How much there is in a value, with every word of it. What works through a value pays this.
+fn size_of(v: base.Value) -> u64 {
+    match v {
+        .Text { text: a } | .Broken { why: a } | .Image { of: a, .. } => 1 + a.len() / 64
+        .Link { to: a, shown: b, .. } | .Web { url: a, shown: b } => 1 + (a.len() + b.len()) / 64
+        .List { all } => {
+            let sum: u64 = 1
+            for one in all { sum += size_of(one) }
+            sum
+        }
+        .Object { keys, all } => {
+            let sum: u64 = 1
+            for k in keys { sum += k.len() / 64 }
+            for one in all { sum += size_of(one) }
+            sum
+        }
+        _ => 1
     }
-    .None
 }
 
 pub fn Known.leaf(k: Known, at: u64) -> Option<view Leaf> {
@@ -120,14 +153,12 @@ priv fn weight_of(c: u8) -> u64 {
     if std.text.is_ascii_digit(c) { 1000 + low.to_u64() } else if low >= 'a' || c >= 128 { if low > 'z' && c < 128 { low.to_u64() } else { 2000 + low.to_u64() } } else { low.to_u64() }
 }
 
-/// No more letters than these decide about the order.
-const COMPARED: u64 = 1000
-
+/// The order of two texts. It looks at all of both, so whoever asks pays for the shorter one.
 pub fn by_words(a: str, b: str) -> std.Ordering {
     if a == b { return .Equal }
     let x: [u8] = a
     let y: [u8] = b
-    let n = std.num.min(std.num.min(x.len, y.len), COMPARED)
+    let n = std.num.min(x.len, y.len)
     let first: std.Ordering = .Equal
     for i in 0..n {
         if x[i] == y[i] { continue }
@@ -192,26 +223,64 @@ pub fn link_label(to: str, shown: str) -> str {
     if part.is_empty() { name } else if name.is_empty() { part } else { "$name > $part" }
 }
 
-/// A value as Markdown, as `string()` and `+` make it. Links stay links in it.
-pub fn Known.text(k: Known, w: base.World, v: base.Value) -> str {
-    match v {
-        .Nothing => "-"
-        .Num { n } => number_shown(n)
-        .Yes { on } => if on { "true" } else { "false" }
-        .Text { text } => text.clone()
-        .Date { at, timed } => time_shown(at, timed)
-        .Span { span } => dur_shown(span)
-        .List { all } => std.text.join([k.text(w, one) for one in all], ", ")
-        .Link { to, shown, home } => {
-            let (path, part, _) = aim(w, to, home)
-            "[[$path${if part.is_empty() { "" } else { "#$part" }}|${link_label("${if path.is_empty() { "" } else { path }}${if part.is_empty() { "" } else { "#$part" }}", shown)}]]"
-        }
-        .File { at } => if at < w.files.len() { w.files[at].path.clone() } else { "" }
-        .Object { keys, all } => {
-            if item_of(v) is .Some((at, n)) { return if k.item(at, n) is .Some(t) { t.text.clone() } else { "" } }
-            if !keys.is_empty() && (keys[0].is_empty() || keys[0] == FILE_KEY) { return if all[0] is .File { at } && at < w.files.len() { w.files[at].path.clone() } else { "{ … }" } }
-            "{ ${std.text.join(["${keys[i]}: ${k.text(w, all[i])}" for i in 0..keys.len()], ", ")} }"
-        }
-        _ => w.text(v)
+/// Adds words to a text that is being made. False when it becomes too long, which ends the query.
+fn Spot.add(mut s: Spot, mut out: str, more: str) -> bool {
+    if out.len() + more.len() > LONGEST {
+        let _ = s.halt("it makes a text that is too long")
+        return false
     }
+    if !s.pay(1 + more.len() / 64) { return false }
+    out.push(more)
+    true
+}
+
+/// Adds a value as Markdown, as `string()` and `+` make it, where links stay links. With `bare` only its words.
+fn Known.put_words(k: Known, w: base.World, mut s: Spot, v: base.Value, bare: bool, mut out: str) -> bool {
+    match v {
+        .Nothing => s.add(mut out, k.look.nothing)
+        .Num { n } => s.add(mut out, number_shown(n))
+        .Yes { on } => s.add(mut out, if on { "true" } else { "false" })
+        .Text { text } => {
+            if !bare || !s.pay(text.len() / 4) { return s.add(mut out, text) }
+            let n = note.read(text)
+            s.add(mut out, if n.blocks.len() == 1 && n.blocks[0].kind is .Para && n.blocks[0].marker is .None { n.blocks[0].text.plain } else { text })
+        }
+        .Date { at, timed } => s.add(mut out, k.date_shown(at, timed))
+        .Span { span } => s.add(mut out, dur_shown(span))
+        .List { all } => {
+            for i in 0..all.len() { if (i > 0 && !s.add(mut out, ", ")) || !k.put_words(w, mut s, all[i], bare, mut out) { return false } }
+            true
+        }
+        .Link { to, shown, home } => {
+            if bare { return s.add(mut out, link_label(to, shown)) }
+            let (path, part, _) = aim(w, to, home)
+            let whole = if part.is_empty() { path } else { "$path#$part" }
+            s.add(mut out, "[[$whole|${link_label(whole, shown)}]]")
+        }
+        .File { at } => s.add(mut out, if at < w.files.len() { w.files[at].path } else { "" })
+        .Object { keys, all } => {
+            if item_of(v) is .Some((at, n)) { return s.add(mut out, if k.item(at, n) is .Some(t) { t.text } else { "" }) }
+            if file_in(v) is .Some(at) { return s.add(mut out, if at < w.files.len() { w.files[at].path } else { "" }) }
+            if row_in(v) is .Some(row) { return if row is .File { .. } { k.put_words(w, mut s, row, false, mut out) } else { s.add(mut out, "{ … }") } }
+            if !s.add(mut out, "{ ") { return false }
+            for i in 0..keys.len() { if !s.add(mut out, "${if i > 0 { ", " } else { "" }}${keys[i]}: ") || !k.put_words(w, mut s, all[i], false, mut out) { return false } }
+            s.add(mut out, " }")
+        }
+        _ => s.add(mut out, w.text(v))
+    }
+}
+
+/// The words of a value while an expression is worked out.
+fn Known.said(k: Known, w: base.World, mut s: Spot, v: base.Value, bare: bool = false) -> str {
+    let out: str = ""
+    let _ = k.put_words(w, mut s, v, bare, mut out)
+    out
+}
+
+/// A value as words, for a message or a heading. One that is far too long ends with `…`.
+pub fn Known.text(k: Known, w: base.World, v: base.Value, bare: bool = false) -> str {
+    let s = Spot { row: .Nothing, this: 0 }
+    let out = k.said(w, mut s, v, bare)
+    if !s.stop.is_empty() { out.push("…") }
+    out
 }

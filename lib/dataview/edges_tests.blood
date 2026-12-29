@@ -1,0 +1,143 @@
+/// What once gave a wrong answer without a word, stopped the app, or went on forever.
+namespace dataview
+
+priv fn small() -> (Known, base.World) {
+    vault_of([
+            ("Read.md", "---\nkind: book\n---\n# Book [rating:: 5]\n\n# Size:: 3\n\n- [ ] ${std.text.join(["a" for _ in 0..70000], "")}\n  more [due:: 2026-12-29]\n")
+            ("Many.md", std.text.join(["- [ ] t$i" for i in 0..101], "\n"))
+            ("Odd.md", "---\nown: {\"\": 1, \"\u{1}file\": 2}\n\"\u{1}item\": 4\n---\n- [✓] Reviewed\n- [x] Read\n- [ ] 📅 2026-12-16\n")
+    ])
+}
+
+priv fn says(e: str) -> str {
+    let (k, w) = small()
+    let read = try { read_expr(e)? } catch { Unclear { why } => return "cannot: $why" }
+    match k.answer(w, read, 1) { .Ok(v) => k.text(w, v), .Err(why) => "error: $why" }
+}
+
+test "nothing many times over is nothing, at once" {
+    assert same(says("\"\" * 1000000000000"), "")
+    assert same(says("length(\"ab\" * 1000)"), "2000")
+    assert same(says("\"ab\" * (0 / 0)"), "") && same(says("\"ab\" * 0.5"), "")
+    assert says("\"ab\" * 1000000000000") == "error: the text becomes too long"
+}
+
+test "nobody can make up a note or a task" {
+    for e in ["{\"\u{1}item\": this}", "{\"\u{1}file\": this}", "{\"\": this}"] { assert says(e).starts_with("cannot: a key is missing") }
+    assert says("object(\"\u{1}item\", this)").starts_with("error: object() needs text for its keys")
+    assert says("extract(this, \"\u{1}item\")") == "error: extract() needs names"
+    assert same(says("[[Odd]].file.frontmatter[\"\u{1}item\"]"), "-") && says("[[Odd]].file.frontmatter").contains("item: 4")
+    // Also not one that is built by hand.
+    let (k, w) = small()
+    let made: Vec<Vec<base.Value>> = [[base.Value.File { at: 0 }], [.File { at: 0 }, .Text { text: "a" }], [], [.File { at: 0 }, .Num { n: 9.0e9 }]]
+    for all in made {
+        for key in [ITEM_KEY, FILE_KEY, ""] {
+            let v: base.Value = .Object { keys: [key.clone() for _ in all], all: all.clone() }
+            let s = Spot { row: v.clone(), this: 0 }
+            let _ = (item_of(v), file_in(v), k.text(w, v), k.get(w, mut s, v, "text"), k.get(w, mut s, v, "link"))
+        }
+    }
+}
+
+test "no length of time is longer than what can be counted" {
+    let long = "error: this length of time is too long"
+    assert same(says("durationformat(sum(map([1,2,3,4], (x) => dur(1 month) * 999999999)), \"s\")"), long)
+    assert same(says("dur(1000000 months) + dur(1 month)"), long) && same(says("dur(1 day) * (1 / 0)"), long) && same(says("dur(1 day) * (0 / 0)"), long)
+    assert same(says("durationformat(dur(1000000 months), \"s\")"), "2592000000000")
+    assert same(says("sum(map([1,2,3], (x) => dur(400000 months)))"), long)
+    assert same(says("date(9999-12-31) + dur(1 day)"), "error: the date is too far away")
+    assert same(says("date(\"0001-01-01T00:00:00+99:99\")"), "-")
+    assert same(says("durationformat(dur(-5 days), \"ddd\")"), "-005")
+}
+
+test "each entry of a list answers with one entry" {
+    assert same(says("length([{a:[1,2]}, {a:[3]}].a)"), "2") && same(says("length([{a: 1}, {b: 2}].a)"), "2")
+    assert same(says("length(flat([{a:[1,2]}, {a:[3]}].a))"), "3")
+    assert same(says("[{a: 1}, {b: 2}].a"), "1, -")
+}
+
+test "long texts are compared to their end" {
+    assert same(says("(\"a\" * 1000 + \"x\") = (\"a\" * 1000 + \"y\")"), "false")
+    assert same(says("(\"a\" * 50000 + \"x\") < (\"a\" * 50000 + \"y\")"), "true")
+    assert same(says("length(unique([\"a\" * 2000 + \"x\", \"a\" * 2000 + \"y\"]))"), "2")
+}
+
+test "a time with a zone is the same with quotes and without" {
+    let (k, w) = small()
+    k.zone = 19800000
+    for (e, want) in [("date(2026-12-29T00:00:00Z) = date(\"2026-12-29T00:00:00Z\")", "true"), ("date(2026-12-29T00:00:00Z)", "5:30 AM - December 29, 2026"), ("date(2026-12-29T00:00:00+05:30)", "12:00 AM - December 29, 2026"), ("date(2026-12-29)", "December 29, 2026")] {
+        match k.answer(w, read_expr(e)?, 0) { .Ok(v) => { assert same(k.text(w, v), want) }, .Err(why) => std.test.fail_msg(why) }
+    }
+}
+
+test "headings and long items keep their fields, and what is missing is said" {
+    let (k, w) = small()
+    let cut = "Some note has more than 50000 list items, 5000 fields or a very long item, and the rest of that is not counted."
+    assert same(ask("LIST WHERE rating = 5", k, w, 1), "- Read\n$cut")
+    assert same(ask("LIST WHERE size = 3", k, w, 1), "- Read\n$cut")
+    assert same(ask("TABLE WITHOUT ID length(file.tasks) AS n WHERE length(filter(file.tasks, (t) => t.due)) > 0", k, w, 1), "n\n1\n3\n$cut")
+}
+
+test "a line with too many fields is not taken for a whole one" {
+    let one = std.text.join(["[a:: 1]" for _ in 0..201], " ")
+    assert read_leaf(one, 0, 0).cut && read_leaf("- $one", 0, 0).cut && read_leaf("# $one", 0, 0).cut
+    assert !read_leaf(one[0..one.len() - 8].clone(), 0, 0).cut
+}
+
+test "an answer between words says what it leaves out" {
+    let (k, w) = small()
+    let t = k.show_inline(w, "this.file.tasks.text", 1).blocks[0].text.plain.clone()
+    assert t.starts_with("t0, t1, ") && t.contains("t99, ") == false && t.contains("t99 … and 1 more") && t.contains("(Some note has more than")
+    k.cut = false
+    assert k.show_inline(w, "this.file.name", 1).blocks[0].text.plain == "Many"
+}
+
+test "only boxes that a click can change are offered" {
+    let (k, w) = small()
+    let r = Run.new(read_query("TASK FROM \"Odd\"")?, 1)
+    while k.work(w, mut r, 1000) {}
+    let .Some(.Ok(f)) = r.done else { assert false; return }
+    let a = k.show(w, f, 1)
+    assert a.ticks.len() == 1 && a.ticks[0].raw == "- [x] Read" && a.blocks.len() == 4
+}
+
+test "what is left when dividing" {
+    assert same(says("[7 % 4, 0 - 7 % 4, (0 - 7) % 4, 7 % (0 - 4), 5 % (1 / 0), 1000000000000000000000 % 7]"), "3, -3, -3, 3, 5, 6")
+}
+
+test "patterns are sized up before they run" {
+    assert pattern_cost("a") == 1 && pattern_cost("(a{900}){900}") > PARTS_IN_PATTERN && pattern_cost("(a{900}[(]){900}") > PARTS_IN_PATTERN && pattern_cost("(((a{64}){64}){64}){64}") > PARTS_IN_PATTERN
+    assert pattern_cost("\\w+\\s\\w+") < 20 && pattern_cost("[a-z]{3}-\\d{2,4}") < 40
+    assert says("regextest(\"(a{900}){900}\", \"a\")") == "error: a pattern has too many parts to be run here"
+    assert says("regexreplace(\"a\" * 50000, \"a\", \"$$&\" * 1000)") == "error: it makes a text that is too long"
+    assert same(says("regexreplace(\"Ann Bo\", \"(\\w+) (\\w+)\", \"$$2, $$1 $$$$ $$9 $$\")"), "Bo, Ann $$ $$9 $$")
+    assert same(says("split(\"a b  c\", \"\\s+\")"), "a, b, c") && same(says("split(\"abc\", \"\")"), "a, b, c") && same(says("split(\"abc\", \"b*\")"), "a, c")
+    // Text of a common length is no problem.
+    assert same(says("length(split(\"word \" * 1000, \" \"))"), "1001") && same(says("length(split(\"word \" * 800, \"\\s+\"))"), "801")
+}
+
+test "what a query may not do is said" {
+    let (k, w) = small()
+    let cols = std.text.join(["1" for _ in 0..101], ", ")
+    assert ask("TABLE $cols", k, w, 0) == "cannot: a table may have no more than 100 columns here"
+    assert ask("LIST${std.text.join([" GROUP BY 1" for _ in 0..101], "")}", k, w, 0) == "cannot: it has more than 100 commands"
+    assert ask("LIST FLATTEN [\"a\" * 90000, 1] AS x FLATTEN split(\"a \" * 2000, \" \") AS y", k, w, 0) == "stops: it finds too much"
+    assert ask("TASK GROUP BY 1 FLATTEN 1 AS x", k, w, 0).starts_with("# 1 (105)")
+}
+
+test "Dataview's settings count, and what is not done of them is said" {
+    let look = read_look("{\"renderNullAs\": \"\\\\-none\", \"defaultDateFormat\": \"yyyy-MM-dd\", \"tableIdColumnName\": \"Note\", \"tableGroupColumnName\": \"Of\", \"showResultCount\": false, \"warnOnEmptyResult\": false, \"inlineQueryPrefix\": \"dv:\", \"taskCompletionTracking\": true}")
+    let (k, w) = vault_of([("A.md", "- [ ] Do\n\nd:: 2026-05-01\n")])
+    assert same(ask("TABLE d, e", k, w, 0), "File (1) | d | e\nA | May 01, 2026 | -")
+    k.look = look.clone()
+    assert look.sign == "dv:" && look.inline
+    assert same(ask("TABLE d, e", k, w, 0), "Note | d | e\nA | 2026-05-01 | -none")
+    assert same(ask("TABLE length(rows) AS n GROUP BY d", k, w, 0), "Of | n\n2026-05-01 | 1")
+    assert same(ask("LIST WHERE e", k, w, 0), "")
+    assert ask("TASK", k, w, 0).ends_with("The settings of Dataview ask for the day in a task that is ticked. That is not done here.")
+    k.look = read_look("{\"defaultDateFormat\": \"DDDD\"}")
+    assert same(ask("LIST d", k, w, 0), "- A: May 01, 2026\nDates are not written as the settings of Dataview say, because the sign DDDD is not known here.")
+    k.look = read_look("{\"defaultDateFormat\": 5")
+    assert ask("LIST", k, w, 0).ends_with("The settings of Dataview could not be read, so the usual ones count here.")
+    assert read_look("") == Look {} && read_look("{}") == Look {}
+}

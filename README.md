@@ -69,7 +69,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   Renaming a note changes links in the readable part of an `.excalidraw.md` note, which the app and, as far as we know, the plugin
   follow. Links inside the drawing's own data, and in plain `.excalidraw` files, keep the old name.
 - `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
-  `currencyformat()` or `csv()`, nor the settings of the Dataview plugin. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
+  `currencyformat()` or `csv()`. Of the settings of the Dataview plugin, ticks that add a day or tick what is under a task are not followed. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
@@ -110,7 +110,8 @@ On one Apple silicon laptop, with the 39 demo notes:
   and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. **Columns** chooses
   what a view shows, in which order and how it is sorted, and writes only those lines of the `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
 - Queries: `dataview` blocks (`LIST`, `TABLE`, `TASK`, `CALENDAR`), `= this.field` between words, `tasks` blocks of the Tasks plugin,
-  and Obsidian's `query` blocks. The answers follow every change. Ticking a task in one changes the note it came from.
+  and Obsidian's `query` blocks. The answers follow every change. Ticking a task in one changes the note it came from,
+  and `Cmd+Z` takes it back. The settings of both plugins count, such as how dates look and what the letters in boxes stand for.
 
 ![A base as cards](docs/images/base.png)
 

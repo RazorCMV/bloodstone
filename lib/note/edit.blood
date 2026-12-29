@@ -258,7 +258,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
     let m: u64 = 0
     while p < plain.len() && s < to {
         let c = src.byte(s)
-        while m < marks.len() && marks[m].end <= p { m += 1 }
+        while m < marks.len() && marks[m].end <= p && !(marks[m].style.given && marks[m].start == p) { m += 1 }
         if m < marks.len() && marks[m].start == p && marks[m].style.sup {
             // A footnote's number stands for all that calls it.
             while s < to && !has(src, s, "[^") && !has(src, s, "^[") { s += 1 }
@@ -268,9 +268,15 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             continue
         }
         if m < marks.len() && marks[m].start == p && marks[m].style.given {
-            // An answer stands for the code between its signs.
+            // An answer stands for the code between its signs. The signs behind other code right before it come first.
+            if m > 0 && marks[m - 1].end == p && marks[m - 1].style.code && !marks[m - 1].style.given {
+                while s < to && src.byte(s) != '`' { s += 1 }
+                while s < to && src.byte(s) == '`' { s += 1 }
+            }
             while s < to && src.byte(s) != '`' { s += 1 }
-            while m < marks.len() && marks[m].style.given && marks[m].start == p {
+            // It starts with a mark without length, so that an empty one and two in a row are seen as well.
+            let first = m
+            while m < marks.len() && marks[m].style.given && marks[m].start == p && (m == first || marks[m].end > p) {
                 for _ in p..marks[m].end { out.push(s) }
                 p = marks[m].end
                 m += 1

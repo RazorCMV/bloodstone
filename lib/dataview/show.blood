@@ -40,7 +40,7 @@ fn plain(text: str) -> note.Text { note.Text { plain: text.clone() } }
 
 fn link_text(w: base.World, to: str, shown: str, home: u64) -> note.Text {
     let (path, part, _) = aim(w, to, home)
-    let label = link_label(to, shown)
+    let label = short(link_label(to, shown))
     if label.is_empty() { label = link_label(path, "") }
     if label.is_empty() { return plain("-") }
     note.Text { plain: label.clone(), marks: [note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path } else { "$path#$part" } } }] }
@@ -51,7 +51,7 @@ const TEXT_MOST: u64 = 4000
 
 /// Words that may hold Markdown. Links in them count from the file `home`.
 fn rich_text(w: base.World, text: str, home: u64) -> note.Text {
-    if text.len() > TEXT_MOST { return plain("${text[0..text.floor_char_boundary(TEXT_MOST)]}…") }
+    if text.len() > TEXT_MOST { return plain(short(text)) }
     let marked = false
     for i in 0..text.len() {
         let c = text.byte(i)
@@ -71,37 +71,67 @@ fn rich_text(w: base.World, text: str, home: u64) -> note.Text {
     out
 }
 
+/// How much may still be written into one answer.
+struct Paper { left: u64 = 2000000, cut: bool = false, strange: u64 = 0 }
+
+/// Adds words to a text, or `…` when the answer is full.
+fn Paper.put(mut p: Paper, mut out: note.Text, more: note.Text) {
+    let size = more.plain.len() + 16
+    if p.left < size {
+        if !p.cut { out.plain.push("…") }
+        p.cut = true
+        p.left = 0
+        return
+    }
+    p.left -= size
+    let by = out.plain.len()
+    out.plain.push(more.plain)
+    for m in more.marks { out.marks.push(note.Inline { start: m.start + by, end: m.end + by, ..m.clone() }) }
+}
+
+/// A list or an object has no more lines than this in one cell.
+const LINES_MOST: u64 = 100
+
 /// A value in a cell or behind a point. Several lines are kept apart by line ends.
-pub fn Known.value_text(k: Known, w: base.World, v: base.Value, home: u64, deep: u64 = 0) -> note.Text {
+fn Known.value_text(k: Known, w: base.World, mut p: Paper, v: base.Value, home: u64) -> note.Text {
+    let out = plain("")
+    k.put_value(w, mut p, v, home, 0, mut out)
+    out
+}
+
+priv fn Known.put_value(k: Known, w: base.World, mut p: Paper, v: base.Value, home: u64, deep: u64, mut out: note.Text) {
+    if p.cut { return }
     match v {
-        .Nothing => plain("-")
-        .Link { to, shown, home: own } => link_text(w, to, shown, own)
-        .Text { text } => rich_text(w, text, home)
-        .File { at } => if at < w.files.len() { link_text(w, w.files[at].path, "", at) } else { plain("-") }
+        .Nothing => p.put(mut out, plain(k.look.nothing))
+        .Link { to, shown, home: own } => p.put(mut out, link_text(w, to, shown, own))
+        .Text { text } => p.put(mut out, rich_text(w, text, home))
+        .File { at } => p.put(mut out, if at < w.files.len() { link_text(w, w.files[at].path, "", at) } else { plain("-") })
         .List { all } => {
-            if all.len() == 1 { return k.value_text(w, all[0], home, deep) }
-            let out = plain("")
-            for i in 0..all.len() {
-                if i == 100 { return both(out, plain("\n… and ${all.len() - 100} more")) }
-                out = both(out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${std.text.join(["  " for _ in 0..deep], "")}• "))
-                out = both(out, if deep > 6 { plain("…") } else { k.value_text(w, all[i], home, deep + 1) })
+            if all.len() == 1 && deep == 0 { return k.put_value(w, mut p, all[0], home, deep, mut out) }
+            for i in 0..std.num.min(all.len(), LINES_MOST) {
+                p.put(mut out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${moved_in(deep)}• "))
+                if deep > 6 { p.put(mut out, plain("…")) } else { k.put_value(w, mut p, all[i], home, deep + 1, mut out) }
             }
-            out
+            if all.len() > LINES_MOST { p.put(mut out, plain("\n${moved_in(deep)}… and ${all.len() - LINES_MOST} more")) }
         }
         .Object { keys, all } => {
-            if item_of(v) is .Some((at, n)) { return if k.item(at, n) is .Some(t) { rich_text(w, tidy(t.text), at) } else { plain("") } }
-            if !keys.is_empty() && keys[0].is_empty() { return k.value_text(w, all[0], home, deep) }
-            if !keys.is_empty() && keys[0] == FILE_KEY { return k.value_text(w, all[0], home, deep) }
-            let out = plain("")
-            for i in 0..std.num.min(keys.len(), 100) {
-                out = both(out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${std.text.join(["  " for _ in 0..deep], "")}${keys[i]}: "))
-                out = both(out, if deep > 6 { plain("…") } else { k.value_text(w, all[i], home, deep + 1) })
+            if item_of(v) is .Some((at, n)) { return if k.item(at, n) is .Some(t) { p.put(mut out, rich_text(w, tidy(t.text), at)) } }
+            if file_in(v) is .Some(at) { return k.put_value(w, mut p, .File { at }, home, deep, mut out) }
+            if row_in(v) is .Some(row) { return k.put_value(w, mut p, row, home, deep, mut out) }
+            for i in 0..std.num.min(keys.len(), LINES_MOST) {
+                p.put(mut out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${moved_in(deep)}${short(keys[i])}: "))
+                if deep > 6 { p.put(mut out, plain("…")) } else { k.put_value(w, mut p, all[i], home, deep + 1, mut out) }
             }
-            out
+            if keys.len() > LINES_MOST { p.put(mut out, plain("\n${moved_in(deep)}… and ${keys.len() - LINES_MOST} more")) }
         }
-        _ => plain(k.text(w, v))
+        _ => p.put(mut out, plain(k.text(w, v)))
     }
 }
+
+priv fn moved_in(deep: u64) -> str { std.text.join(["  " for _ in 0..deep], "") }
+
+/// The start of a long text, with `…` behind it.
+fn short(text: str) -> str { if text.len() > TEXT_MOST { "${text[0..text.floor_char_boundary(TEXT_MOST)]}…" } else { text.clone() } }
 
 /// The words of a list item as they are read: `[due:: Friday]` is `due: Friday`, and `(due:: Friday)` only what it says.
 pub fn tidy(text: str) -> str {
@@ -118,45 +148,59 @@ pub fn tidy(text: str) -> str {
     out
 }
 
-/// Says so when a note was too large to be counted as a whole.
-priv fn Known.warn(k: Known, mut out: Answer) {
-    if k.cut { out.blocks.push(say("Some note has more than $ITEMS_MOST list items or $FIELDS_MOST fields, and the rest of them is not counted.")) }
+/// What makes every answer less than whole, for one line of it. Empty when nothing does.
+fn Known.warning(k: Known) -> str { if k.cut { "Some note has more than $ITEMS_MOST list items, $FIELDS_MOST fields or a very long item, and the rest of that is not counted." } else { "" } }
+
+/// Says what is missing from an answer, or done in another way than the plugin would.
+priv fn Known.warn(k: Known, p: Paper, mut out: Answer) {
+    if p.cut { out.blocks.push(say("This answer is too long to be shown as a whole.")) }
+    if p.strange > 0 { out.blocks.push(say("${said(p.strange.to_i64(), "row")} without a task ${if p.strange == 1 { "is" } else { "are" }} not shown.")) }
+    if k.cut { out.blocks.push(say(k.warning())) }
+    if !k.look.odd.is_empty() { out.blocks.push(say(k.look.odd)) }
+    if !k.look.odd_ticks.is_empty() && !out.ticks.is_empty() { out.blocks.push(say(k.look.odd_ticks)) }
 }
+
+/// An answer has about this many blocks at most.
+const BLOCKS_MOST: u64 = 5000
 
 /// The blocks of an answer. `this` is the file with the query.
 pub fn Known.show(k: Known, w: base.World, f: Found, this: u64) -> Answer {
     let out = Answer {}
-    if f.total == 0 { out.blocks.push(say("This query found nothing.")) }
+    let p = Paper {}
+    if f.total == 0 && k.look.warn { out.blocks.push(say("This query found nothing.")) }
     match f.shape {
         .Table => if !f.cells.is_empty() && !f.heads.is_empty() {
             let cols = f.heads.len()
             let cells: Vec<note.Text> = []
-            for i in 0..cols { cells.push(plain(if i == 0 && (f.heads[0] == "File" || f.heads[0] == "Group") && f.cells[0].len() == cols { "${f.heads[0]} (${f.total})" } else { f.heads[i] })) }
-            for row in f.cells { for v in row { cells.push(k.value_text(w, v, this)) } }
+            for i in 0..cols { cells.push(plain(if i == 0 && f.counted && k.look.count { "${f.heads[0]} (${f.total})" } else { f.heads[i] })) }
+            for row in f.cells { for v in row { cells.push(k.value_text(w, mut p, v, this)) } }
             out.blocks.push(note.Block { kind: .Table { cols }, start: 0, end: 0, cells, aligns: [note.Align.Left for _ in 0..cols] })
         }
         .List => {
             for row in f.cells {
-                let name = k.value_text(w, row[0], this)
+                if p.cut || out.blocks.len() > BLOCKS_MOST {
+                    p.cut = true
+                    break
+                }
+                let name = k.value_text(w, mut p, row[0], this)
                 if row.len() == 1 { out.blocks.push(bullet(name, 1, .Bullet)); continue }
                 if row[1] is .List { all } {
                     out.blocks.push(bullet(both(name, plain(":")), 1, .Bullet))
-                    for i in 0..std.num.min(all.len(), 200) { out.blocks.push(bullet(k.value_text(w, all[i], this), 2, .Bullet)) }
+                    for i in 0..std.num.min(all.len(), 200) { out.blocks.push(bullet(k.value_text(w, mut p, all[i], this), 2, .Bullet)) }
                     if all.len() > 200 { out.blocks.push(bullet(plain("… and ${all.len() - 200} more"), 2, .None)) }
-                } else { out.blocks.push(bullet(both(both(name, plain(": ")), k.value_text(w, row[1], this)), 1, .Bullet)) }
-                if out.blocks.len() > 5000 { break }
+                } else { out.blocks.push(bullet(both(both(name, plain(": ")), k.value_text(w, mut p, row[1], this)), 1, .Bullet)) }
             }
         }
         .Task => {
             let left = SHOWN_MOST
-            k.put_tasks(w, f.rows, this, 4, false, mut left, mut out)
-            if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks are shown.")) }
+            k.put_tasks(w, mut p, f.rows, this, 4, false, mut left, mut out)
+            if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks and groups are shown.")) }
         }
         .Calendar => k.put_months(w, f, mut out)
     }
     if (f.shape is .Table | .List) && f.total > f.cells.len() { out.blocks.push(say("Only the first ${f.cells.len()} of ${f.total} are shown.")) }
-    if f.left_out > 0 { out.blocks.push(say("${said(f.left_out.to_i64(), "row")} could not be worked out and ${if f.left_out == 1 { "is" } else { "are" }} left out: ${f.why}.")) }
-    k.warn(mut out)
+    if f.left_out > 0 { out.blocks.push(say("${said(f.left_out.to_i64(), "row")} could not be worked out and ${if f.left_out == 1 { "is" } else { "are" }} left out: ${short(f.why)}.")) }
+    k.warn(p, mut out)
     out
 }
 
@@ -171,41 +215,51 @@ priv fn Known.has_above(k: Known, seen: std.Set<(u64, u64)>, at: u64, n: u64) ->
 }
 
 /// Tasks, or groups of them with a heading each. `named` when the heading names the note already.
-priv fn Known.put_tasks(k: Known, w: base.World, rows: Vec<base.Value>, this: u64, level: u64, named: bool, mut left: u64, mut out: Answer) {
+priv fn Known.put_tasks(k: Known, w: base.World, mut p: Paper, rows: Vec<base.Value>, this: u64, level: u64, named: bool, mut left: u64, mut out: Answer) {
     let seen: std.Set<(u64, u64)> = std.Set.new()
     for r in rows { if item_of(r) is .Some(t) { let _ = seen.insert(t) } }
     for r in rows {
         if left == 0 { return }
         if item_of(r) is .Some((at, n)) {
-            if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, named || at == this, mut left, mut out) }
+            if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, named || at == this, mut p, mut left, mut out) }
             continue
         }
+        let r = under_fields(r)
         if r is .Object { keys, all } && keys.len() >= 2 && keys[0] == "key" && all[all.len() - 1] is .List { all: some } {
-            let name = k.value_text(w, all[0], this)
+            left -= 1
             // A list as a name would take several lines.
-            if all[0] is .List { all: names } { name = plain(std.text.join([k.shown(w, one) for one in names], ", ")) }
+            let name = if all[0] is .List { .. } { plain(short(k.text(w, all[0], true))) } else { k.value_text(w, mut p, all[0], this) }
             out.blocks.push(heading(both(name, plain(" (${some.len()})")), level))
-            k.put_tasks(w, some, this, level + 1, named || is_note(w, all[0]), mut left, mut out)
-        }
+            k.put_tasks(w, mut p, some, this, level + 1, named || is_note(w, all[0]), mut left, mut out)
+        } else { p.strange += 1 }
     }
 }
 
+/// A row without the fields it got.
+priv fn under_fields(v: base.Value) -> base.Value { match row_in(v) { .Some(row) => under_fields(row), .None => v.clone() } }
+
 priv fn is_note(w: base.World, v: base.Value) -> bool { v is .Link { to, home, .. } && w.find(to, home) is .Some(_) }
 
+/// What is deeper than this is only said to be there.
+const DEEPEST_ITEM: u64 = 12
+
 /// An item with everything under it.
-priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, depth: u64, named: bool, mut left: u64, mut out: Answer) {
+priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, depth: u64, named: bool, mut p: Paper, mut left: u64, mut out: Answer) {
     let t = k.item(at, n) ?? return
-    if left == 0 { return }
+    if left == 0 || p.cut { return }
     left -= 1
     let words = rich_text(w, tidy(t.text), at)
     if !named { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
-    k.put_box(w, at, t, words, depth, mut out)
-    if depth < 12 { for c in t.kids { k.put_item(w, at, c, depth + 1, true, mut left, mut out) } }
+    let line = plain("")
+    p.put(mut line, words)
+    k.put_box(w, at, t, line, depth, t.is_done() || t.status == .Some("-"), mut out)
+    if depth < DEEPEST_ITEM { for c in t.kids { k.put_item(w, at, c, depth + 1, true, mut p, mut left, mut out) } } else if !t.kids.is_empty() { out.blocks.push(bullet(plain("… and what is under it"), depth + 1, .None)) }
 }
 
-priv fn Known.put_box(k: Known, w: base.World, at: u64, t: Item, text: note.Text, depth: u64, mut out: Answer) {
-    let marker: note.Marker = if t.status is .Some(c) { .Task { done: c == "x" || c == "X" || c == "-" } } else { .Bullet }
-    if t.status is .Some(_) && !t.text.is_empty() { out.ticks.push(Tick { block: out.blocks.len(), path: w.files[at].path.clone(), start: t.start, raw: t.raw.clone() }) }
+priv fn Known.put_box(k: Known, w: base.World, at: u64, t: Item, text: note.Text, depth: u64, done: bool, mut out: Answer) {
+    let marker: note.Marker = if t.status is .Some(_) { .Task { done } } else { .Bullet }
+    // Only a box that a click can change is offered: the letter in some takes more than one byte.
+    if t.status is .Some(_) && note.task_at(t.raw, 0) is .Some(own) && !own.signs.text.is_empty() { out.ticks.push(Tick { block: out.blocks.len(), path: w.files[at].path.clone(), start: t.start, raw: t.raw.clone() }) }
     out.blocks.push(bullet(text, depth, marker))
 }
 
@@ -226,7 +280,7 @@ priv fn Known.put_months(k: Known, w: base.World, f: Found, mut out: Answer) {
             .Date { at, .. } => days.push((base.days_in(at), row[0].clone()))
             .Nothing => {}
             _ => {
-                out.blocks = [say("This calendar cannot be shown: ${k.text(w, row[row.len() - 1])} is not a date.")]
+                out.blocks = [say("This calendar cannot be shown: ${short(k.text(w, row[row.len() - 1]))} is not a date.")]
                 return
             }
         }
@@ -273,33 +327,41 @@ pub fn Known.show_chores(k: Known, w: base.World, q: Chores, c: Chored, this: u6
     let out = Answer {}
     let was: Vec<str> = []
     let left = SHOWN_MOST
+    let p = Paper {}
     for h in c.heaps {
+        if left == 0 { break }
+        if !h.names.is_empty() { left -= 1 }
         let same = true
         for i in 0..h.names.len() {
             if same && i < was.len() && was[i] == h.names[i] { continue }
             same = false
-            out.blocks.push(heading(rich_text(w, h.names[i], this), 4 + i))
+            out.blocks.push(heading(rich_text(w, short(h.names[i]), this), 4 + i))
         }
         was = h.names.clone()
         let seen: std.Set<(u64, u64)> = std.Set.new()
         if q.tree { for t in h.all { let _ = seen.insert(t) } }
         for (at, n) in h.all {
-            if left == 0 { break }
+            if left == 0 || p.cut { break }
             let t = k.item(at, n) ?? continue
             if q.tree {
-                if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks"), mut left, mut out) }
+                if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks"), mut p, mut left, mut out) }
                 continue
             }
             left -= 1
             let line = t.text.lines().get_cloned(0) ?? ""
             let words = rich_text(w, tidy(q.trim(line)), at)
             if !(q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks")) { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
-            k.put_box(w, at, t, words, 1, mut out)
+            let shown = plain("")
+            p.put(mut shown, words)
+            let sign: str = if t.status is .Some(c) { c.clone() } else { " " }
+            let state = k.state_of(sign)
+            k.put_box(w, at, t, shown, 1, state.kind is .Done | .Dropped, mut out)
         }
     }
-    if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks are shown.")) }
+    if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks and groups are shown.")) }
     if !q.hidden.contains("task count") || c.total == 0 { out.blocks.push(say(if c.shown < c.total { "${c.shown} of ${said(c.total.to_i64(), "task")}" } else { said(c.total.to_i64(), "task") })) }
-    k.warn(mut out)
+    if c.cut { out.blocks.push(say("Some task belongs to more than $WAYS_MOST groups, and is not shown in all of them.")) }
+    k.warn(p, mut out)
     out
 }
 
@@ -316,11 +378,18 @@ pub fn Known.show_inline(k: Known, w: base.World, src: str, this: u64) -> Answer
     match k.answer(w, e, this) {
         .Ok(v) => {
             // A list stands in one line here.
-            let t = if v is .List { all } {
-                let line = plain("")
-                for i in 0..std.num.min(all.len(), 100) { line = both(both(line, plain(if i > 0 { ", " } else { "" })), k.value_text(w, all[i], this)) }
-                line
-            } else { k.value_text(w, v, this) }
+            let p = Paper { left: 100000 }
+            let t = plain("")
+            if v is .List { all } {
+                for i in 0..std.num.min(all.len(), LINES_MOST) {
+                    if i > 0 { p.put(mut t, plain(", ")) }
+                    k.put_value(w, mut p, all[i], this, 0, mut t)
+                }
+                if all.len() > LINES_MOST && !p.cut { p.put(mut t, plain(" … and ${all.len() - LINES_MOST} more")) }
+            } else { k.put_value(w, mut p, v, this, 0, mut t) }
+            // What is missing is said right behind the words.
+            let odd = if v is .Date { .. } | .List { .. } | .Object { .. } { k.look.odd.clone() } else { "" }
+            for more in [k.warning(), odd] { if !more.is_empty() { t = both(t, plain(" ($more)")) } }
             Answer { blocks: [para(t)] }
         }
         .Err(why) => Answer { blocks: [say(why)] }

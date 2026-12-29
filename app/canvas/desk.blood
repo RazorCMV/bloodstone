@@ -301,13 +301,13 @@ fn State.tend_canvas(mut s: State) needs { vault.Files } {
                 let name = if part.starts_with("#") { part[1..].clone() } else { part.clone() }
                 if !name.is_empty() {
                     match page.note.find_part(name) {
-                        .Some((from, to)) => { page.note.blocks = [page.note.blocks[n].clone() for n in from..to] }
+                        .Some((from, to)) => { page.keep_blocks(from, to) }
                         .None => { s.pane.canvas.cards[i].why = "There is no part called ${name.replace("^", "")} in this note." }
                     }
                 }
                 // The name of the note stands above it already.
                 let twice = page.note.blocks.len() > 1 && page.note.blocks[0].kind is .Heading { level } && level == 1 && page.note.blocks[0].text.plain == file_title(path)
-                if twice { page.note.blocks = [b.clone() for b in page.note.blocks[1..]] }
+                if twice { page.keep_blocks(1, page.note.blocks.len()) }
                 s.fill_card(i, move page)
             }
             _ => ()

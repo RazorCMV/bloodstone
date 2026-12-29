@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// The vault as links see it. Notes come first in `index`, then pictures, then `others`: what else a tab can show.
-pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new() }
+pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {} }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
     let paths: Vec<str> = []

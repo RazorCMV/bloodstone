@@ -1,0 +1,51 @@
+/// Puts many things in order a step at a time, so that a frame never waits for it.
+namespace dataview
+
+/// Merges runs that double in length. Alike ones stay in the order they had.
+pub struct Sorting {
+    order: Vec<u64>
+    next: Vec<u64> = []
+    /// How long the runs are, and where the two that are merged now go on.
+    wide: u64 = 1
+    a: u64 = 0
+    b: u64 = 0
+}
+
+fn Sorting.new(n: u64) -> Sorting { Sorting { order: [i for i in 0..n], b: 1 } }
+
+fn Sorting.is_done(t: Sorting) -> bool { t.wide >= t.order.len() }
+
+/// Moves one thing to its place. Returns which one that was.
+fn Sorting.step(mut t: Sorting, ask: |u64, u64| -> std.Ordering) -> u64 {
+    let n = t.order.len()
+    // The run that starts at `lo` ends at `mid`, and the other one at `hi`.
+    let lo = t.next.len() / (2 * t.wide) * 2 * t.wide
+    let mid = std.num.min(lo + t.wide, n)
+    let hi = std.num.min(mid + t.wide, n)
+    let first = t.b >= hi || (t.a < mid && ask(t.order[t.a], t.order[t.b]) != .Greater)
+    let one = if first { t.order[t.a] } else { t.order[t.b] }
+    if first { t.a += 1 } else { t.b += 1 }
+    t.next.push(one)
+    if t.next.len() == hi {
+        t.a = hi
+        t.b = std.num.min(hi + t.wide, n)
+    }
+    if t.next.len() == n {
+        std.mem.swap(mut t.order, mut t.next)
+        t.next = []
+        t.wide *= 2
+        t.a = 0
+        t.b = std.num.min(t.wide, n)
+    }
+    one
+}
+
+test "things are put in order a step at a time" {
+    for n in 0u64..40 {
+        let all = [(i * 7919 + 13) % 11 for i in 0..n]
+        let t = Sorting.new(n)
+        while !t.is_done() { let _ = t.step() { a, b => std.Ord.cmp(all[a], all[b]) } }
+        for i in 1..std.num.max(n, 1) { assert all[t.order[i - 1]] < all[t.order[i]] || (all[t.order[i - 1]] == all[t.order[i]] && t.order[i - 1] < t.order[i]) }
+        assert t.order.len() == n
+    }
+}

@@ -40,11 +40,22 @@ pub struct Inside { from: u64, to: u64, name: str, words: str, round: bool }
 /// No note has more of them than this.
 const ITEMS_MOST: u64 = 50000
 const FIELDS_MOST: u64 = 5000
+/// The words of an item that are kept. A query can still make a text of this length.
+const WORDS_MOST: u64 = 60000
 
 priv fn is_key(c: u8) -> bool { is_letter(c) || c == ' ' || c == '-' || c == '/' }
 
+/// No line has more fields in brackets than this.
+const INSIDE_MOST: u64 = 200
+
 /// All `[name:: value]` and `(name:: value)` in a line. Code has none.
 pub fn fields_at(s: str) -> Vec<Inside> {
+    let cut = false
+    fields_in(s, mut cut)
+}
+
+/// The same. `cut` is set when the line has more than what is returned.
+fn fields_in(s: str, mut cut: bool) -> Vec<Inside> {
     let out: Vec<Inside> = []
     if !s.contains("::") { return out }
     let i: u64 = 0
@@ -81,9 +92,13 @@ pub fn fields_at(s: str) -> Vec<Inside> {
         }
         if deep > 0 || end >= s.len() { i += 1; continue }
         out.push(Inside { from: i, to: end + 1, name: s[i + 1..k].trim(), words: s[k + 2..end].trim(), round: c == '(' })
-        if out.len() >= 200 { return out }
         i = end + 1
+        if out.len() >= INSIDE_MOST {
+            if s[i..].contains("::") { cut = true }
+            return out
+        }
     }
+    if i < s.len() { cut = true }
     out
 }
 
@@ -175,16 +190,10 @@ pub fn simple_name(name: str) -> str {
         if c == ' ' || c == '\t' { if !out.is_empty() && !out.ends_with("-") { out.push("-") } } else if is_letter(c) || c == '-' { out.push(low[i..next]) }
         i = next
     }
-    while out.ends_with("-") && !name.ends_with("-") { out = out[0..out.len() - 1].clone() }
-    out
-}
-
-/// Whether a field called `own` is the one that a query calls `name`.
-fn is_called(own: str, name: str) -> bool {
-    if own == name { return true }
-    // Most names differ already in how long they are.
-    if own.len() < name.len() { return false }
-    simple_name(own) == name
+    if name.ends_with("-") { return out }
+    let end = out.len()
+    while end > 0 && out.byte(end - 1) == '-' { end -= 1 }
+    out[0..end].clone()
 }
 
 const SHORT: [(str, str); 9] = [("🗓", "due"), ("📅", "due"), ("📆", "due"), ("✅", "completion"), ("➕", "created"), ("🛫", "start"), ("⏳", "scheduled"), ("⌛", "scheduled"), ("❌", "cancelled")]
@@ -284,6 +293,7 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
                 section = bare[n..].trim()
                 open = []
                 blank = false
+                out.note_fields(bare, home, zone)
                 continue
             }
         }
@@ -309,31 +319,26 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
             if !open.is_empty() {
                 let i = open[open.len() - 1].0
                 out.items[i].count = number - out.items[i].line + 1
-                if out.items[i].text.len() < 20000 { out.items[i].text = "${out.items[i].text}\n$bare" }
+                if out.items[i].text.len() + bare.len() < WORDS_MOST {
+                    out.items[i].text.push("\n")
+                    out.items[i].text.push(bare)
+                } else {
+                    // Its fields count all the same, and that some words are missing is said.
+                    let cut = true
+                    for f in line_fields(bare, home, zone, mut cut) { if out.items[i].fields.len() < FIELDS_MOST { out.items[i].fields.push(f.clone()) } }
+                    out.cut = true
+                }
                 blank = false
                 continue
             }
         }
         blank = false
-        if out.fields.len() < FIELDS_MOST && bare.contains("::") {
-            let some = fields_at(bare)
-            if some.len() >= 200 { out.cut = true }
-            for f in some { out.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
-            if some.is_empty() && line_field(bare) is .Some((name, words)) { out.fields.push((name, read_value(words, home, zone))) }
-        }
+        out.note_fields(bare, home, zone)
     }
     let cut = out.items.len() >= ITEMS_MOST
     for t in mut out.items {
-        let had: u64 = 0
-        if t.text.contains("::") {
-            for part in t.text.lines() {
-                let some = fields_at(part)
-                if some.len() >= 200 { cut = true }
-                for f in some { t.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
-                if some.is_empty() && line_field(part) is .Some((name, words)) { t.fields.push((name, read_value(words, home, zone))) }
-            }
-            had = t.fields.len()
-        }
+        if t.text.contains("::") { for part in t.text.lines() { for f in line_fields(part, home, zone, mut cut) { t.fields.push(f.clone()) } } }
+        let had = t.fields.len()
         // A field of an item that is no task belongs to the note as well.
         if t.status is .None { for n in 0..had { if out.fields.len() < FIELDS_MOST { out.fields.push(t.fields[n].clone()) } } }
         for f in short_fields(t.text) { t.fields.push(f.clone()) }
@@ -342,16 +347,26 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
     out
 }
 
+/// The fields in a line: those in brackets, or else the one that has the line to itself.
+priv fn line_fields(line: str, home: u64, zone: i64, mut cut: bool) -> Vec<(str, base.Value)> {
+    if !line.contains("::") { return [] }
+    let some = fields_in(line, mut cut)
+    if some.is_empty() { return if line_field(line) is .Some((name, words)) { [(name, read_value(words, home, zone))] } else { [] } }
+    [(f.name.clone(), read_value(f.words, home, zone)) for f in some]
+}
+
+priv fn Leaf.note_fields(mut l: Leaf, line: str, home: u64, zone: i64) {
+    if l.fields.len() >= FIELDS_MOST { return }
+    let cut = false
+    for f in line_fields(line, home, zone, mut cut) { l.fields.push(f.clone()) }
+    if cut { l.cut = true }
+}
+
 /// Where a name such as ` ^plan` starts at the end of some words.
 fn last_id(s: str) -> Option<u64> {
     let i = s.len()
     while i > 0 && (std.text.is_ascii_alnum(s.byte(i - 1)) || s.byte(i - 1) == '-') { i -= 1 }
     if i < s.len() && i >= 2 && s.byte(i - 1) == '^' && s.byte(i - 2) == ' ' { .Some(i - 2) } else { .None }
-}
-
-/// All fields of one name as one value: several of them make a list.
-fn fields_called(all: Vec<(str, base.Value)>, name: str, home: u64, mut out: Vec<base.Value>) {
-    for (own, v) in all { if is_called(own, name) { out.push(v.moved(home)) } }
 }
 
 /// The day in a file's name: `2026-05-27` or `20260527`.

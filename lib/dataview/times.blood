@@ -36,7 +36,8 @@ pub fn read_time(text: str, zone: i64) -> Option<base.Value> {
         end = n - 6
     }
     let (at, timed) = base.read_date(s[0..end].clone()) ?? return .None
-    .Some(.Date { at: if shift is .Some(by) { at - by + zone } else { at }, timed })
+    if shift is .Some(by) { at += zone - by }
+    if base.may_show(at) { .Some(.Date { at, timed }) } else { .None }
 }
 
 /// Reads `1 week`, `1d 12h` or `2 hours, 4 minutes`.
@@ -73,6 +74,16 @@ pub fn read_dur(text: str) -> Option<base.Span> {
     .Some(out)
 }
 
+/// No length of time may be longer. Sums and products of two that are allowed stay far below what a number can hold.
+const LONG_MONTHS: f64 = 1000000.0
+const LONG_MS: f64 = 1000000000000000.0
+
+/// A length of time that was worked out, unless it is too long to go on with.
+fn span_made(months: f64, ms: f64) -> base.Value {
+    if !(std.f64.abs(months) <= LONG_MONTHS && std.f64.abs(ms) <= LONG_MS) { return broken("this length of time is too long") }
+    .Span { span: base.Span { months: months.to_i64(), ms: ms.to_i64() } }
+}
+
 fn said(n: i64, what: str) -> str { if n == 1 { "$n $what" } else { "$n ${what}s" } }
 
 /// `1 year, 6 months, 3 days`. Days are not turned into months, because it is not known which months they were.
@@ -94,10 +105,13 @@ pub fn dur_shown(s: base.Span) -> str {
 
 priv fn two(n: i64) -> str { if n < 10 && n >= 0 { "0$n" } else { "$n" } }
 
+/// A number with zeros before it, up to `places` digits.
 fn wide(n: i64, places: u64) -> str {
-    let s = "$n"
-    while s.len() < places { s = "0$s" }
-    s
+    let s = "${if n < 0 { -n } else { n }}"
+    let out: str = if n < 0 { "-" } else { "" }
+    for _ in s.len()..std.num.max(places, s.len()) { out.push("0") }
+    out.push(s)
+    out
 }
 
 const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
@@ -272,7 +286,7 @@ pub fn time_from(text: str, format: str, zone: i64) -> Result<Option<base.Value>
             "SSS" => { milli = n; timed = true }
             _ => {
                 let at = if sign == "X" { n * 1000 } else { n }
-                if k < text.len() || i < format.len() || !base.may_show(at) { return .Ok(.None) }
+                if k < text.len() || i < format.len() || !base.may_show(at + zone) { return .Ok(.None) }
                 return .Ok(.Some(.Date { at: at + zone, timed: true }))
             }
         }

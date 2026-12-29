@@ -62,6 +62,9 @@ const DEEPEST: u64 = 60
 const PARTS_MOST: u64 = 3000
 /// A query longer than this is not read.
 const QUERY_BYTES: u64 = 20000
+/// More columns could not be read, and each GROUP BY puts the rows one level deeper.
+const COLS_MOST: u64 = 100
+const STEPS_IN_QUERY: u64 = 100
 
 fn is_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c >= 128 }
 
@@ -334,7 +337,7 @@ priv fn Parser.atom(mut p: Parser) -> Expr fails { Unclear } {
             loop {
                 p.skip()
                 let key = if p.peek() == '"' { p.quoted()? } else { p.name() }
-                if key.is_empty() { fail unclear("a key is missing before ${p.here()}") }
+                if key != safe_key(key) { fail unclear("a key is missing before ${p.here()}") }
                 p.want(":")?
                 keys.push(key)
                 kids.push(p.expr()?)
@@ -371,7 +374,10 @@ priv fn Parser.atom(mut p: Parser) -> Expr fails { Unclear } {
     }
     p.at += 1
     if (low == "date" || low == "dur") && p.bare() is .Some((words, end)) {
-        let v: Option<base.Value> = if low == "date" { if is_day_word(words) { .Some(.Text { text: "\u{1}$words" }) } else { read_time(words, 0) } } else { match read_dur(words) { .Some(span) => .Some(.Span { span }), .None => .None } }
+        let v: Option<base.Value> = if low == "date" { if is_day_word(words) { .Some(.Text { text: "\u{1}$words" }) } else {
+            // What a time with a zone is here is known only when the query runs, so it is read then, like one in quotes.
+            if read_time(words, 0) is .Some(v) { if words.len() > 16 { .Some(.Text { text: words.clone() }) } else { .Some(v) } } else { .None }
+        } } else { match read_dur(words) { .Some(span) => .Some(.Span { span }), .None => .None } }
         if v is .Some(known) {
             p.at = end
             if known is .Text { text } { return Expr { op: .Call { name: "date" }, kids: [constant(.Text { text: text.clone() })] } }
@@ -497,11 +503,15 @@ pub fn read_query(src: str) -> Query fails { Unclear } {
     if !p.is_done() && !p.starts_step() && !(shape is .Task) {
         q.cols.push(p.named()?)
         while shape is .Table && p.eat(",") { q.cols.push(p.named()?) }
+        if q.cols.len() > COLS_MOST { fail unclear("a table may have no more than $COLS_MOST columns here") }
     }
     if shape is .Table && !q.id && q.cols.is_empty() { fail unclear("TABLE WITHOUT ID needs a column") }
     if shape is .Calendar && q.cols.is_empty() { fail unclear("CALENDAR needs a date, such as file.day") }
     if p.eat_word("from") { q.from = p.from()? }
-    while !p.is_done() { q.steps.push(p.step()?) }
+    while !p.is_done() {
+        q.steps.push(p.step()?)
+        if q.steps.len() > STEPS_IN_QUERY { fail unclear("it has more than $STEPS_IN_QUERY commands") }
+    }
     q
 }
 

@@ -87,3 +87,42 @@ test "signs that are hidden are not shown" {
     let q = read_chores("hide due date\nhide tags\nhide recurrence rule", "a.md", TODAY, Habits {})?
     assert q.trim("Pay 📅 2026-12-15 #home 🔁 every week now") == "Pay  now" || q.trim("Pay 📅 2026-12-15 #home now") == "Pay now"
 }
+
+priv fn with_states(q: str, json: str) -> str {
+    let (k, w) = world_of([("a.md", "- [d] Finished\n- [ ] Open\n- [x] Old\n- [!] Loud\n- [n] Only words\n")])
+    k.states = match read_states(json) { .Ok(all) => all, .Err(why) => return why }
+    let c = try { read_chores(q, "Q.md", TODAY, Habits {})? } catch { Unclear { why } => return "cannot: $why" }
+    let r = ChoreRun { chores: c.clone(), today: TODAY }
+    while k.chore_work(w, mut r, 1) {}
+    match r.done { .Some(.Ok(done)) => lines_in(k.show_chores(w, c, done, 0)), .Some(.Err(why)) => "stops: $why", .None => "never ends" }
+}
+
+test "letters stand for what the plugin was told" {
+    let own = "{\"statusSettings\": {\"coreStatuses\": [{\"symbol\": \" \", \"name\": \"Todo\", \"type\": \"TODO\"}, {\"symbol\": \"x\", \"name\": \"Ready\", \"type\": \"DONE\"}], \"customStatuses\": [{\"symbol\": \"d\", \"name\": \"Shipped\", \"type\": \"DONE\"}, {\"symbol\": \"d\", \"name\": \"Second\", \"type\": \"TODO\"}, {\"symbol\": \"n\", \"name\": \"Words\", \"type\": \"NON_TASK\"}]}}"
+    assert same(with_states("done\nshort\nsort by description", own), "[x] Finished\n[x] Old\n[ ] Only words\n3 tasks")
+    assert same(with_states("not done\nshort\nsort by description", own), "[ ] Loud\n[ ] Open\n2 tasks")
+    assert same(with_states("status.name includes ship\nshort", own), "[x] Finished\n1 task") && same(with_states("status.type is NON_TASK\nshort", own), "[ ] Only words\n1 task")
+    assert same(with_states("done\nshort", "{}"), "[x] Old\n1 task") && same(with_states("status.name includes unknown\nshort\nsort by description", ""), "[ ] Finished\n[ ] Loud\n[ ] Only words\n3 tasks")
+    assert with_states("done", "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"q\", \"type\": \"MAYBE\"}]}}").contains("the type MAYBE for the box [q]")
+    assert with_states("done", "{\"statusSettings\": 5}") == "the settings of the Tasks plugin could not be read"
+}
+
+test "any of three days may be the one that happens" {
+    let (k, w) = world_of([("a.md", "- [ ] Submit 🛫 2026-12-28 📅 2026-12-29\n- [ ] Free\n")])
+    for (q, n) in [("happens on 2026-12-29", 1u64), ("happens on 2026-12-28", 1), ("happens before 2026-12-28", 0), ("happens after 2026-12-28", 1), ("NOT (happens on 2026-12-29)", 1), ("no happens date", 1)] {
+        let r = ChoreRun { chores: read_chores(q, "Q.md", TODAY, Habits {})?, today: TODAY }
+        while k.chore_work(w, mut r, 100) {}
+        let .Some(.Ok(c)) = r.done else { assert false; return }
+        assert same("$q ${c.total}", "$q $n")
+    }
+}
+
+test "a task in a great many groups says so" {
+    let tags = std.text.join(["#t$i" for i in 0..150], " ")
+    let (k, w) = world_of([("a.md", "- [ ] All $tags\n")])
+    let c = read_chores("group by tags", "Q.md", TODAY, Habits {})?
+    let r = ChoreRun { chores: c.clone(), today: TODAY }
+    while k.chore_work(w, mut r, 100) {}
+    let .Some(.Ok(done)) = r.done else { assert false; return }
+    assert done.heaps.len() == 100 && lines_in(k.show_chores(w, c, done, 0)).contains("Some task belongs to more than 100 groups")
+}

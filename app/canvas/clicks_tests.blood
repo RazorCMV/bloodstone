@@ -84,3 +84,27 @@ test "the search and the links to a note know canvases, and lead to the card" {
         assert s.search_all(index.read_query("dig")).is_empty()
     }
 }
+
+test "a task in the answer to a query is ticked in a card as well" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        // The query is in a part of the note, so its boxes move with the blocks.
+        put("/e/q.md", "# q\n\nBefore\n\n# Part\n\n```dataview\nTASK FROM \"far\"\n```\n")
+        put("/e/far.md", "- [ ] dig\n")
+        let s = desk_with("{\"nodes\":[{\"id\":\"b\",\"type\":\"file\",\"file\":\"q.md\",\"subpath\":\"#Part\",\"x\":0,\"y\":0,\"width\":500,\"height\":300}],\"edges\":[]}")
+        s.refresh(vault.list_all("/e"))
+        for _ in 0..30 {
+            let _ = s.run_queries()
+            s.now += 20_000_000
+            tell(mut s, .Noted)
+        }
+        assert s.pane.canvas.cards[0].reader.page.ticks.len() == 1
+        assert !(s.draft_at("far.md") is .Some(_))
+        let hit = click_until(mut s, 0) { t => !t.tasks.jobs.is_empty() || (t.draft_at("far.md") is .Some(i) && t.drafts[i].doc.to_str() == "- [x] dig\n") }
+        assert hit
+        let _ = s.run_tasks()
+        assert s.draft_at("far.md") is .Some(i) && s.drafts[i].doc.to_str() == "- [x] dig\n" && s.notice.contains("takes it back")
+        tell(mut s, .Edit { op: .Undo })
+        for _ in 0..4 { tell(mut s, .Noted) }
+        assert s.draft_at("far.md") is .Some(k) && s.drafts[k].doc.to_str() == "- [ ] dig\n" && s.path() == "b.canvas"
+    }
+}

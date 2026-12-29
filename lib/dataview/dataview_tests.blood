@@ -203,12 +203,17 @@ test "fields of a note, its file and other notes" {
     assert value_of("this.file.tasks.text").starts_with("Tie them up")
 }
 
+priv fn field_of(k: Known, w: base.World, name: str) -> base.Value {
+    let s = Spot { row: .Nothing, this: 0 }
+    k.page_field(w, mut s, 0, name)
+}
+
 test "names of fields are made simple" {
     assert simple_name("Due Date!") == "due-date" && simple_name("**Bold**") == "bold" && simple_name("Größe") == "größe"
     let (k, w) = vault_of([("a.md", "**Due Date**:: 2026-05-01\nDue Date:: 2026-05-02\n> size:: 3\n| x:: y |\n`code:: no`\nstd::vector\n")])
-    assert k.text(w, k.page_field(w, 0, "due-date")) == "May 01, 2026, May 02, 2026"
-    assert k.text(w, k.page_field(w, 0, "Due Date")) == "May 01, 2026, May 02, 2026"
-    assert k.page_field(w, 0, "size") == base.Value.Num { n: 3.0 }
+    assert k.text(w, field_of(k, w, "due-date")) == "May 01, 2026, May 02, 2026"
+    assert k.text(w, field_of(k, w, "Due Date")) == "May 01, 2026, May 02, 2026"
+    assert field_of(k, w, "size") == base.Value.Num { n: 3.0 }
 }
 
 test "what a field says decides its kind" {
@@ -276,5 +281,5 @@ test "comments and field names that look like commands" {
 
 test "a note that is too large for a whole answer is named" {
     let (k, w) = vault_of([("a.md", std.text.join(["- [ ] t" for _ in 0..60000], "\n"))])
-    assert ask("TABLE WITHOUT ID length(file.tasks) AS n", k, w, 0) == "n\n50000\nSome note has more than 50000 list items or 5000 fields, and the rest of them is not counted."
+    assert ask("TABLE WITHOUT ID length(file.tasks) AS n", k, w, 0) == "n\n50000\nSome note has more than 50000 list items, 5000 fields or a very long item, and the rest of that is not counted."
 }

@@ -16,8 +16,9 @@ pub enum TaskRow { Head { when: note.When, count: u64 }, One { at: u64 } }
 priv struct Stay { path: str, nth: u64, when: note.When, day: Option<i64> }
 
 /// What to do to a task in a file, before the next frame.
+/// `found` is a tick in the answer to a query.
 @derive(Eq, Show)
-pub struct Turning { path: str, raw: str, start: u64, nth: u64, when: note.When, day: Option<i64>, what: TaskChange = .Turn }
+pub struct Turning { path: str, raw: str, start: u64, nth: u64, when: note.When, day: Option<i64>, what: TaskChange = .Turn, found: bool = false }
 
 pub struct Tasks {
     on: bool = false
@@ -155,7 +156,7 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
         }
         // A task in the answer to a query.
         .TurnAt { path, raw, start } => {
-            if s.may_edit { s.tasks.jobs.push(Turning { path: path.clone(), raw: raw.clone(), start, nth: 0, when: .Someday, day: .None }) } else { s.notice = "This vault is open for reading only." }
+            if s.may_edit { s.tasks.jobs.push(Turning { path: path.clone(), raw: raw.clone(), start, nth: 0, when: .Someday, day: .None, found: true }) } else { s.notice = "This vault is open for reading only." }
         }
         .TurnChosen => {
             let row = s.tasks.chosen
@@ -278,6 +279,15 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         // The next one of a task that comes again stands above it, so all below it count one more.
         let added: Option<u64> = if note.tasks_of(after).len() > note.tasks_of(before).len() { note.tasks_of(before).find_index() { o => o.start == now.start } } else { .None }
         if added is .Some(nth) { s.tasks.shift_stays(t.path, nth, true) }
+        if t.found {
+            s.changed_draft(i)
+            // In the open note its own undo takes the tick back, and in another one the undo for changes elsewhere.
+            if t.path == s.path() { continue }
+            s.may_go_back(Swept { notes: [Followed { path: t.path.clone(), after, back: index.back(before, [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in patches]) }] })
+            s.notice = keys("Changed in ${file_title(t.path)}. Ctrl+Z takes it back.")
+            s.tell_odd_rule(now)
+            continue
+        }
         s.tasks.turned.push((t.path.clone(), before, after, added))
         if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
         s.changed_draft(i)
