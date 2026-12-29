@@ -1,0 +1,195 @@
+/// Tasks, the month and boards, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+priv fn day_step(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    for _ in 0..4 {
+        s.run_ops()
+        let _ = s.load()
+        s.run_ops()
+        s.prepare()
+        let _ = s.run_days()
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        let _ = s.run_jobs()
+        s.now += 1000
+    }
+}
+
+priv fn file(path: str) -> str needs { std.sys.Fs } { on_disk(path) ?? "" }
+
+priv fn listed(s: State) -> Vec<str> {
+    [match r { .Head { when, count } => "${when_name(when)} $count", .One { at } => "${if s.tasks.all[at].task.done { "x" } else { "-" }} ${s.tasks.all[at].task.signs.text}" } for r in s.tasks.rows]
+}
+
+const TODAY: i64 = 20803
+
+test "tasks are listed, ticked and taken back, and nothing else changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let day = note.day_text(TODAY)
+            let other = "Intro\r\n\r\n- [ ] late 📅 ${note.day_text(TODAY - 3)}  \r\n- [ ] now 📅 $day\r\n- [x] old"
+            put("/e/list.md", other)
+            let s = desk("- [ ] plain\n- [ ] soon [due:: ${note.day_text(TODAY + 2)}]\n")
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Tasks { act: .Open })
+            assert listed(s) == ["Overdue 1", "- late", "Today 1", "- now", "Next 1", "- soon", "No date 1", "- plain", "Done 1"]
+            assert s.tasks.chosen == 1
+            day_step(mut s, .Tasks { act: .TurnChosen })
+            assert file("/e/list.md") == other.replace("[ ] late 📅 ${note.day_text(TODAY - 3)}", "[x] late 📅 ${note.day_text(TODAY - 3)} ✅ $day")
+            // It stays where it was, ticked, until the panel closes.
+            assert listed(s)[1] == "x late"
+            // The open note is ticked as well, and has no sign, so it gets no day.
+            day_step(mut s, .Tasks { act: .Turn { row: 7 } })
+            assert file("/e/n.md").starts_with("- [x] plain\n") && draft_text(s) == file("/e/n.md")
+            day_step(mut s, .Tasks { act: .Undo })
+            day_step(mut s, .Tasks { act: .Undo })
+            assert file("/e/list.md") == other && file("/e/n.md").starts_with("- [ ] plain\n") && listed(s)[1] == "- late"
+            day_step(mut s, .Tasks { act: .Type { text: "LIST no" } })
+            assert listed(s) == ["Today 1", "- now"]
+            day_step(mut s, .Tasks { act: .Enter })
+            assert !s.tasks.on && s.path() == "list.md" && s.pane.found is .Some((from, _)) && other[from..].trim_start().starts_with("now")
+        }
+    }
+}
+
+test "a tick goes to the newest text, and never to another task" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/list.md", "- [ ] a\n- [ ] b\n")
+            let s = desk("One")
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Tasks { act: .Open })
+            // Another program writes, and the app has not heard of it yet.
+            put("/e/list.md", "New words\n\n- [ ] a\n- [ ] c\n")
+            day_step(mut s, .Tasks { act: .Turn { row: 1 } })
+            assert file("/e/list.md") == "New words\n\n- [x] a\n- [ ] c\n"
+            put("/e/list.md", "- [ ] other\n")
+            s.heard(["list.md"])
+            let stale = Turning { path: "list.md", raw: "- [ ] b", start: 8, nth: 1, when: .Someday, day: .None }
+            s.tasks.jobs.push(stale)
+            day_step(mut s, .Noted)
+            assert file("/e/list.md") == "- [ ] other\n"
+        }
+    }
+}
+
+test "the month shows the days with notes, and opens or makes them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/.obsidian/daily-notes.json", "{\"folder\": \"Diary\", \"template\": \"Day\"}")
+            put("/e/Day.md", "# {{date}}\n")
+            put("/e/Diary/${note.day_text(TODAY)}.md", "Here")
+            let s = desk("One")
+            s.vault = vault.read_settings("/e")
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            let before = s.tree.list.offset()
+            day_step(mut s, .Noted)
+            assert s.calendar.used && s.calendar_high() > 100.0 && [h for h in s.calendar.have if h].len() == 1 && before == s.tree.list.offset()
+            day_step(mut s, .Calendar { act: .Day { day: TODAY } })
+            assert s.path() == "Diary/${note.day_text(TODAY)}.md"
+            day_step(mut s, .Calendar { act: .Day { day: TODAY + 1 } })
+            assert file("/e/Diary/${note.day_text(TODAY + 1)}.md") == "# ${note.day_text(TODAY + 1)}\n" && [h for h in s.calendar.have if h].len() == 2
+            let first = s.calendar.first
+            day_step(mut s, .Calendar { act: .Month { by: 1 } })
+            assert s.calendar.first == note.month_beside(first, 1) && ![h for h in s.calendar.have if h].is_empty() == (s.calendar.weeks[0] <= TODAY + 1)
+            day_step(mut s, .Calendar { act: .Today })
+            assert s.calendar.first == first
+            day_step(mut s, .Calendar { act: .Toggle })
+            assert s.calendar_high() == 0.0
+            let again = State.new("/e", vault.list_all("/e"), Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }, 1200.0, 800.0)
+            again.restore(s.to_save())
+            assert again.calendar.wish == .Some(false)
+            // Without `--edit` a day without a note only says so.
+            s.may_edit = false
+            day_step(mut s, .Calendar { act: .Day { day: TODAY + 2 } })
+            assert file("/e/Diary/${note.day_text(TODAY + 2)}.md") == "" && s.notice.contains("reading only")
+        }
+    }
+}
+
+const PLAN: str = "---\n\nkanban-plugin: board\n\n---\n\n## To do\n\n- [ ] one\n- [ ] two [[other]]\n\n\n## Done\n\n**Complete**\n\n\n%% kanban:settings\n```\n{}\n```\n%%\n"
+
+priv fn window_step(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    day_step(mut s, .Noted)
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "cards are dragged, ticked, written and added with the pointer and the keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(PLAN)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            assert s.on_board(s.pane) && s.pane.board.lanes.len() == 2
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let (left, top) = (s.pane_box(false).0, s.look.space.tabs)
+            let one = s.card_at(s.pane.board, 0, 0)
+            let (x, y) = (left + one.x + one.w - 12.0, top + one.y + 14.0)
+            // To the lane of what is done.
+            window_step(mut s, mut w, .Down { x, y })
+            window_step(mut s, mut w, .Move { x: x + 200.0, y })
+            window_step(mut s, mut w, .Move { x: x + s.pane.board.wide, y })
+            assert file("/e/n.md") == PLAN
+            window_step(mut s, mut w, .Up { x: x + s.pane.board.wide, y })
+            let moved = PLAN.replace("- [ ] one\n", "").replace("**Complete**\n\n", "**Complete**\n\n- [x] one\n")
+            assert note.read_board(file("/e/n.md")).lanes[1].cards[0].done && file("/e/n.md").len() == moved.len()
+            window_step(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert draft_text(s) == PLAN
+            // A click on the box ticks, and a click on the words writes.
+            window_step(mut s, mut w, .Down { x: left + one.x + 16.0, y })
+            window_step(mut s, mut w, .Up { x: left + one.x + 16.0, y })
+            assert file("/e/n.md") == PLAN.replace("[ ] one", "[x] one")
+            window_step(mut s, mut w, .Down { x, y })
+            window_step(mut s, mut w, .Up { x, y })
+            assert s.writes_card()
+            let _ = update(mut s, .Board { act: .Type { text: "won" } }, ui.Cmds.new<Msg>())
+            window_step(mut s, mut w, .Key { key: .Enter })
+            assert !s.writes_card() && file("/e/n.md") == PLAN.replace("[ ] one", "[x] won")
+            // New cards, one after another.
+            let foot = 8.0 + s.pane.board.lane_high(0, s.board_room(), LANE_FOOT) - 12.0
+            window_step(mut s, mut w, .Down { x, y: top + foot })
+            window_step(mut s, mut w, .Up { x, y: top + foot })
+            window_step(mut s, mut w, .Commit { text: "new" })
+            window_step(mut s, mut w, .Key { key: .Enter })
+            assert file("/e/n.md") == PLAN.replace("[ ] one", "[x] won").replace("[[other]]\n", "[[other]]\n- [ ] new\n")
+            // The keys of the window do not reach through the field: this would ask to delete the note.
+            window_step(mut s, mut w, .Key { key: .Delete })
+            assert s.writes_card() && s.ask.on is .None
+            window_step(mut s, mut w, .Key { key: .Escape })
+            assert !s.writes_card()
+            window_step(mut s, mut w, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true, shift: true } })
+            assert !s.on_board(s.pane) && s.pane.board.on
+        }
+    }
+}
+
+test "writing shows the Markdown, and leaving it the board" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(PLAN)
+            day_step(mut s, .Noted)
+            day_step(mut s, .Begin)
+            assert s.pane.editing && !s.on_board(s.pane)
+            day_step(mut s, .Edit { op: .Leave })
+            assert s.on_board(s.pane)
+            // Without `--edit` it is a board as well, which cannot be changed.
+            s.may_edit = false
+            s.drafts = []
+            s.pane.board.stale = true
+            day_step(mut s, .Noted)
+            let r = s.card_at(s.pane.board, 0, 0)
+            day_step(mut s, .Board { act: .Press { x: r.x + 16.0, y: r.y + 14.0 } })
+            day_step(mut s, .Board { act: .Release })
+            assert s.on_board(s.pane) && s.pane.board.jobs.is_empty() && file("/e/n.md") == PLAN
+        }
+    }
+}
