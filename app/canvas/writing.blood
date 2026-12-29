@@ -126,13 +126,15 @@ fn State.hear_card_disk(mut s: State) -> bool needs { vault.Files } {
     // What was typed counts before the disk is asked, so that a change of both is seen as a conflict.
     s.keep_cards()
     let c = s.draft_at(path) ?? return false
-    let news = s.drafts[c].hear(match vault.read_note(s.lib.root, path) { .Ok(t) => .Some(t), .Err(_) => .None })
+    let theirs: Option<str> = match vault.read_note(s.lib.root, path) { .Ok(t) => .Some(t), .Err(_) => .None }
+    let news = s.drafts[c].hear(theirs)
     if news is .Clashing {
         s.stop_writing()
         s.shut_card(path)
         return true
     }
-    if news is .Newer && vault.read_note(s.lib.root, path) is .Ok(src) {
+    if news is .Newer && theirs is .Some(src) {
+        s.keep_outgoing(c, .Some(src.clone()))
         s.drafts[c].replace_all(src)
         s.canvas_changed(c)
         let d = s.draft_at(place) ?? return true
