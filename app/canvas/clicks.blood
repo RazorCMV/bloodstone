@@ -4,6 +4,9 @@ namespace bloodsidian
 /// A task that was ticked in a card that shows a note.
 priv struct CardTick { path: str, raw: str, start: u64 }
 
+/// A task that was ticked in a card with words of its own. `src` is what the card said.
+priv struct OwnTick { path: str, node: u64, src: str, start: u64 }
+
 /// Canvases as the search sees them. They are kept apart from the notes, because nothing else may take them for notes.
 pub struct Shelf {
     books: index.Books = index.Books {}
@@ -11,6 +14,7 @@ pub struct Shelf {
     /// What a search led to: a canvas, and a byte of its words.
     goal: Option<(str, u64)> = .None
     ticks: Vec<CardTick> = []
+    own: Vec<OwnTick> = []
 }
 
 /// What lies under a point of a card.
@@ -26,10 +30,11 @@ priv fn Reader.under(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<Und
         let b = r.page.note.blocks.get_view(row.block) ?? return .None
         let (dy, left) = (y + top - row.above - row.pad_top, r.sides(b, look).0)
         let edge = if b.kind is .Title && b.group is .Some(own) { r.spans[own].left } else { left }
-        if row.line == 0 && b.marker is .Task { .. } && x >= edge - look.space.list_indent && x < edge && dy >= 0.0 && dy < look.text.body.line {
+        let found = r.page.tick_at(row.block)
+        if row.line == 0 && !(b.marker is .None) && x >= edge - look.space.list_indent && x < edge + (if found is .Some(_) { written_box(b, look) } else { 0.0 }) && dy >= 0.0 && dy < look.text.body.line {
             // A task in the answer to a query is ticked where it is written.
-            if r.page.tick_at(row.block) is .Some(tick) { return .Some(.Found { tick }) }
-            if !r.page.note.is_embedded(b) { return .Some(.Tick { start: b.start }) }
+            if found is .Some(tick) { return .Some(.Found { tick }) }
+            if b.marker is .Task { .. } && !r.page.note.is_embedded(b) { return .Some(.Tick { start: b.start }) }
         }
         if b.kind is .Code || b.kind is .Rule || row.extra.picture is .Some(_) || row.extra.diff is .Some(_) || row.extra.panel is .Some(_) || row.extra.base { return .None }
         for n in 0..row.placed.len() {
@@ -70,7 +75,7 @@ fn State.click_in_card(mut s: State, n: u64) -> bool {
             .Missing => { if linked_name(src, spot) is .Some(name) { s.jobs.push(.Grow { from, name, spot: .None }) } else { s.notice = "This address is not opened from a note." } }
             .None => ()
         }
-        .Found { tick } => { let _ = s.act_on_tasks(.TurnAt { path: tick.path.clone(), raw: tick.raw.clone(), start: tick.start }) }
+        .Found { tick } => { let _ = s.act_on_tasks(tick_act(tick)) }
         .Tick { start } => {
             if !s.may_edit {
                 s.notice = "This vault is open for reading only."
@@ -81,11 +86,7 @@ fn State.click_in_card(mut s: State, n: u64) -> bool {
                 s.shelf.ticks.push(CardTick { path: path.clone(), raw: task.raw.clone(), start: task.start })
                 return true
             }
-            let i = s.draft_at(s.path()) ?? return true
-            if s.drafts[i].needs_care() { return true }
-            let said = index.apply(src, ticked(task, s.days.today, note.break_of(src)))
-            s.change_canvas(s.pane.canvas.board.say(n, said))
-            s.tell_odd_rule(task)
+            s.shelf.own.push(OwnTick { path: s.path(), node: n, src, start: task.start })
         }
     }
     true
@@ -98,8 +99,25 @@ priv fn ticked(t: note.Task, today: i64, eol: str) -> Vec<index.Edit> {
     [index.Edit { from: t.mark, to: t.mark + 1, text: if on { " " } else { "x" } }]
 }
 
+/// Ticks a task in the words of a card, as long as the card still says the same.
+priv fn State.tick_own(mut s: State, t: OwnTick) needs { vault.Files } {
+    if s.path() != t.path || t.node >= s.pane.canvas.board.nodes.len() { return }
+    if !(s.pane.canvas.board.nodes[t.node].what is .Text { text } && text == t.src) { return }
+    let i = s.draft_at(t.path) ?? return
+    if s.drafts[i].needs_care() { return }
+    let task = note.task_at(t.src, t.start) ?? return
+    if !task.signs.repeats.is_empty() {
+        match s.meant(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; return } }
+    }
+    s.change_canvas(s.pane.canvas.board.say(t.node, index.apply(t.src, ticked(task, s.days.today, note.break_of(t.src)))))
+    s.tell_odd_rule(task)
+}
+
 /// Ticks in the notes what was ticked in cards, and shows the card that a search led to.
 fn State.tend_shelf(mut s: State) needs { vault.Files } {
+    let own: Vec<OwnTick> = []
+    std.mem.swap(mut own, mut s.shelf.own)
+    for t in own { s.tick_own(t) }
     let ticks: Vec<CardTick> = []
     std.mem.swap(mut ticks, mut s.shelf.ticks)
     for t in move ticks {
@@ -111,6 +129,9 @@ fn State.tend_shelf(mut s: State) needs { vault.Files } {
         let .Some(task) = note.find_task(before, t.raw, t.start) else {
             s.notice = "This task changed in the meantime, so it was left alone."
             continue
+        }
+        if !task.signs.repeats.is_empty() {
+            match s.meant(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; continue } }
         }
         let edits = ticked(task, s.days.today, s.drafts[i].line_break())
         s.drafts[i].change(edits)

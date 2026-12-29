@@ -126,3 +126,25 @@ test "a task in a great many groups says so" {
     let .Some(.Ok(done)) = r.done else { assert false; return }
     assert done.heaps.len() == 100 && lines_in(k.show_chores(w, c, done, 0)).contains("Some task belongs to more than 100 groups")
 }
+
+test "a tree of tasks goes by what the plugin was told, also below" {
+    let own = "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"d\", \"type\": \"DONE\"}, {\"symbol\": \"x\", \"type\": \"TODO\"}]}}"
+    let (k, w) = world_of([("a.md", "- [d] Finished\n    - [d] Below\n    - [x] Not yet\n")])
+    k.states = match read_states(own) { .Ok(all) => all, .Err(why) => { std.test.fail_msg(why); return } }
+    let c = read_chores("description includes finished\nshow tree\nshort", "Q.md", TODAY, Habits {})?
+    let r = ChoreRun { chores: c.clone(), today: TODAY }
+    while k.chore_work(w, mut r, 100) {}
+    let .Some(.Ok(done)) = r.done else { assert false; return }
+    assert same(lines_in(k.show_chores(w, c, done, 0)), "[x] Finished\n  [x] Below\n  [ ] Not yet\n1 task")
+}
+
+test "a click ends or opens a task only when both letters are clear" {
+    let one = State { sign: "d", name: "", kind: .Done }
+    assert after_click(.Ok([one.clone()]), "d") == .Ok(true) && after_click(.Ok([one.clone()]), "/") == .Ok(false) && after_click(.Ok([]), "x") == .Ok(true) && after_click(.Ok([]), " ") == .Ok(false)
+    for (letter, kind, sign) in [("n", Kind.Plain, "n"), ("x", .Going, " "), (" ", .Done, "-")] {
+        let all: Vec<State> = [State { sign: letter.clone(), name: "", kind: kind.clone() }]
+        assert after_click(.Ok(all.clone()), sign) is .Err(_)
+    }
+    // Settings that cannot be read leave only the letters that are the same everywhere.
+    assert after_click(.Err("no"), "d") is .Err(_) && after_click(.Err("no"), "x") == .Ok(true) && after_click(.Err("no"), " ") == .Ok(false)
+}

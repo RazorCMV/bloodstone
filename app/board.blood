@@ -383,10 +383,10 @@ priv fn State.go_to_link(mut s: State, link: note.Link) {
 priv fn says(b: note.Board, src: str, lane: u64, card: u64, was: str) -> bool { lane < b.lanes.len() && card < b.lanes[lane].cards.len() && b.lanes[lane].cards[card].words(src) == was }
 
 /// The changes a job makes, if its card still says what it said.
-priv fn job_edits(b: note.Board, src: str, job: BoardJob, today: i64) -> Option<Vec<note.Patch>> {
+priv fn State.job_edits(s: State, b: note.Board, src: str, job: BoardJob) -> Option<Vec<note.Patch>> {
     match job {
-        .Shift { lane, card, was, to, at } => if says(b, src, lane, card, was) { .Some(b.shift(src, lane, card, to, at, today)) } else { .None }
-        .Turn { lane, card, was } => if says(b, src, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(t.turn(today, note.break_of(src))) } else { .None }
+        .Shift { lane, card, was, to, at } => if says(b, src, lane, card, was) { .Some(b.shift(src, lane, card, to, at, s.days.today)) } else { .None }
+        .Turn { lane, card, was } => if says(b, src, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(note.Task { done: b.lanes[lane].cards[card].done, ..t.clone() }.turn(s.days.today, note.break_of(src))) } else { .None }
         .Word { lane, card, was, text } => if says(b, src, lane, card, was) { .Some(b.lanes[lane].cards[card].rewrite(src, text)) } else { .None }
         .Add { lane, text } => if lane < b.lanes.len() { .Some(b.add(src, lane, text)) } else { .None }
         _ => lane_edits(b, src, job)
@@ -408,12 +408,29 @@ priv fn State.run_board_jobs(mut s: State) -> bool needs { vault.Files } {
     changed
 }
 
+/// Why a card that would be ticked has to stay as it is.
+priv fn State.unclear_card(s: State, b: note.Board, src: str, job: BoardJob) -> Option<str> needs { vault.Files } {
+    let (lane, card, was) = match job {
+        .Turn { lane, card, was } => (lane, card, was.clone())
+        .Shift { lane, card, was, to, .. } => if to < b.lanes.len() && b.lanes[to].complete && to != lane { (lane, card, was.clone()) } else { return .None }
+        _ => return .None
+    }
+    if !says(b, src, lane, card, was) { return .None }
+    let t = note.task_at(src, b.lanes[lane].cards[card].start) ?? return .None
+    match s.meant(t) { .Ok(_) => .None, .Err(why) => .Some(why) }
+}
+
 /// Does one thing to the board in draft `i`. Words that no longer have their card become a new one, so that none are lost.
-priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { vault.Files } {
+fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { vault.Files } {
     let src = s.drafts[i].doc.to_str()
-    let b = note.read_board(src)
+    let b = s.board_of(src)
+    // A card whose letter is not clear is neither ticked nor put with what is done.
+    if s.unclear_card(b, src, job) is .Some(why) {
+        s.notice = why
+        return false
+    }
     let edits: Vec<note.Patch> = []
-    match job_edits(b, src, job, s.days.today) {
+    match s.job_edits(b, src, job) {
         .Some(e) => { edits = e.clone() }
         .None => {
             s.notice = if job.on_lane() { "This lane changed in the meantime, so it was left alone." } else { "This card changed in the meantime, so it was left alone." }
@@ -434,7 +451,7 @@ priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { 
     }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
     s.changed_draft(i)
-    if job.ticks(b) is .Some((lane, card)) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { s.tell_odd_rule(t) }
+    if job.ticks(b) is .Some((lane, card)) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { s.tell_odd_rule(note.Task { done: b.lanes[lane].cards[card].done, ..t.clone() }) }
     true
 }
 
@@ -467,7 +484,7 @@ priv fn State.lay_board(mut s: State) -> bool needs { vault.Files, Ruler } {
         s.pane.board.lanes = []
         return fresh
     }
-    let b = note.read_board(src)
+    let b = s.board_of(src)
     let n = std.num.max(b.lanes.len(), 1).to_f32()
     let side = s.board_side()
     // On a phone a lane leaves room for a glimpse of the next one.

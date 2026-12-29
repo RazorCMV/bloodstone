@@ -122,3 +122,42 @@ test "a search says how much it leaves out" {
         }
     }
 }
+
+test "what is done for the Tasks plugin is opened again by a click, and what is not clear is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/.obsidian/plugins/obsidian-tasks-plugin/data.json", "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"d\", \"type\": \"DONE\"}, {\"symbol\": \"n\", \"type\": \"NON_TASK\"}]}}")
+            let src = "- [d] Water 🔁 every day 📅 2026-12-29\n- [n] Words 🔁 every day 📅 2026-12-29\n- [✓] Seen\n"
+            put("/v/a.md", src)
+            put("/v/q.md", "```tasks\npath includes a.md\n```\n")
+            let s = query_shelf()
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            s.open("q.md", "", false)
+            settle_query(mut s)
+            tick_found(mut s, "- [n] Words 🔁 every day 📅 2026-12-29")
+            assert file_says("/v/a.md") == src && s.notice.contains("[n] is no task")
+            for t in s.pane.reader.page.ticks { if t.tick.raw == "- [✓] Seen" { let _ = s.act_on_tasks(tick_act(t.tick)) } }
+            assert s.notice.contains("[✓] is not a plain one")
+            tick_found(mut s, "- [d] Water 🔁 every day 📅 2026-12-29")
+            let open = src.replace("[d]", "[ ]")
+            assert file_says("/v/a.md") == open
+            // The same in the note itself.
+            put("/v/b.md", src)
+            s.refresh(vault.list_all("/v"))
+            s.open("b.md", "", false)
+            settle_query(mut s)
+            let i = s.fresh_draft("b.md") ?? 99
+            assert s.turn_repeating(i, 0) && s.drafts[i].doc.to_str() == open
+            let n = open.find("- [n]") ?? 0
+            assert s.turn_repeating(i, n) && s.drafts[i].doc.to_str() == open
+            // The list of all tasks knows it as well, and a board leaves no next one behind.
+            put("/v/k.md", "---\nkanban-plugin: board\n---\n\n## Now\n\n- [d] Water 🔁 every day 📅 2026-12-29\n- [n] Words 🔁 every day 📅 2026-12-29\n\n## Done\n\n**Complete**\n")
+            let b = file_says("/v/k.md")
+            let k = s.fresh_draft("k.md") ?? 99
+            assert s.do_board_job(k, .Shift { lane: 0, card: 0, was: s.board_of(b).lanes[0].cards[0].words(b), to: 1, at: 0 })
+            assert s.drafts[k].doc.to_str().split("Water").len() == 2 && s.drafts[k].doc.to_str().contains("- [d] Water")
+            let now = s.drafts[k].doc.to_str()
+            assert !s.do_board_job(k, .Turn { lane: 0, card: 0, was: s.board_of(now).lanes[0].cards[0].words(now) }) && s.drafts[k].doc.to_str() == now
+        }
+    }
+}
