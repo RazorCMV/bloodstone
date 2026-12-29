@@ -324,7 +324,7 @@ fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, v
     s.tools.unused.hunt = .None
     while s.run_unused() {}
     let (gone, kept): (Vec<str>, Vec<str>) = ([], [])
-    let why = ""
+    let (why, doubt) = ("", "")
     for p in paths {
         if !(s.tools.unused.files.contains(p) || s.tools.unused.notes.contains(p)) || !s.is_settled(p) || (save.is_attachment(p) && s.keeps_files()) {
             kept.push(p.clone())
@@ -332,6 +332,10 @@ fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, v
         }
         match save.Notes.trash(p) {
             .Done => gone.push(p.clone())
+            .Unsure => {
+                doubt = unsure(.Unsure)
+                gone.push(p.clone())
+            }
             .Failed { why: w } => {
                 why = " (${w})"
                 kept.push(p.clone())
@@ -346,7 +350,7 @@ fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, v
     s.heard(gone)
     s.tools.unused.rev = .None
     s.refresh(vault.list_all(s.lib.root))
-    let told = "Moved ${count_of(gone.len(), "file")} to the folder .trash in the vault."
+    let told = "Moved ${count_of(gone.len(), "file")} to the folder .trash in the vault.$doubt"
     s.notice = if kept.is_empty() { told } else { "$told Left where they are, because something uses them now or they cannot be moved$why: ${some_names(kept)}." }
     !gone.is_empty()
 }

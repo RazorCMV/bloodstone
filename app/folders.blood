@@ -77,6 +77,24 @@ fn State.as_on_disk(s: State, path: str) -> str needs { vault.Files } {
     path.clone()
 }
 
+/// Whether a folder in front of `path` is a link, whatever its capitals.
+fn State.meets_link(s: State, path: str) -> bool needs { vault.Files } {
+    let at = s.lib.root.clone()
+    for part in (std.path.parent(path) ?? "").split("/") {
+        let all = try { vault.Files.list(at)? } catch { std.sys.IoError { .. } => return false }
+        let i = all.find_index() { e => e.name == part }
+        if i is .None { i = all.find_index() { e => std.text.lower(e.name) == std.text.lower(part) } }
+        let .Some(n) = i else {
+            // An accent can be written in two ways, so a name that is found all the same may be that of a link.
+            let there = try { !vault.Files.resolve("$at/$part")?.is_empty() } catch { std.sys.IoError { .. } => false }
+            return there && all.any({ e => e.kind is .Symlink })
+        }
+        if all[n].kind is .Symlink { return true }
+        at = "$at/${all[n].name}"
+    }
+    false
+}
+
 /// Whether `path` lies in `folder`, or is it.
 fn lies_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
 

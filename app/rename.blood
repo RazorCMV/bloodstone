@@ -34,8 +34,7 @@ pub fn State.run_ask(mut s: State) -> bool needs { vault.Files } {
     if s.ask.counted == to { return false }
     s.ask.counted = to.clone()
     s.sync_books()
-    let files = s.lib.all_files()
-    let m = if folder { index.Move.folder(files, path, to) } else { index.Move.new(files, path, to) }
+    let m = if folder { index.Move.folder(s.lib.index.paths, path, to, s.lib.hidden) } else { index.Move.new(s.lib.index.paths, path, to, s.lib.hidden) }
     let (links, notes) = (0u64, 0u64)
     for d in s.books.docs {
         let n = m.count(d.links, d.path)
@@ -58,7 +57,8 @@ fn State.rename_hint(s: State, what: str = "note") -> str {
 /// True when files changed.
 fn State.rename_note(mut s: State, from: str, typed: str, undo: Vec<Followed>) -> bool needs { save.Notes, vault.Files } {
     let whole = s.is_folder(from)
-    let to = s.as_on_disk(typed)
+    // A link is not taken for the folder it leads to: `save` refuses to move a folder through one.
+    let to = if whole && s.meets_link(typed) { typed.clone() } else { s.as_on_disk(typed) }
     let what = if whole { "folder" } else { "note" }
     let open: Vec<str> = if whole { s.open_in(from) } else { [from.clone()] }
     let waits = false
@@ -74,8 +74,7 @@ fn State.rename_note(mut s: State, from: str, typed: str, undo: Vec<Followed>) -
     s.find.used = s.now
     while s.read_books() {}
     s.sync_books()
-    let files = s.lib.all_files()
-    let m = if whole { index.Move.folder(files, from, to) } else { index.Move.new(files, from, to) }
+    let m = if whole { index.Move.folder(s.lib.index.paths, from, to, s.lib.hidden) } else { index.Move.new(s.lib.index.paths, from, to, s.lib.hidden) }
     let who = [d.path.clone() for d in s.books.docs if m.count(d.links, d.path) > 0]
     for p in s.lib.others { if s.canvas_follows(p, m) { who.push(p.clone()) } }
     for u in undo { if !who.contains(u.path) { who.push(u.path.clone()) } }
