@@ -1,0 +1,22 @@
+{
+	"nodes":[
+		{"id":"0120a4f9196a5f9e","type":"group","label":"This week","color":"4","x":-60,"y":-80,"width":740,"height":660},
+		{"id":"e1c80488853d86ab","type":"group","label":"Later","x":820,"y":-80,"width":580,"height":660},
+		{"id":"a38985738a48f969","type":"text","text":"## Beans first\n\nThe **south wall** is warm enough. Herbs can wait until the door is painted.","color":"4","x":-20,"y":-40,"width":300,"height":200},
+		{"id":"ea5cb8ff0abf6b4c","type":"text","text":"### To do\n\n- [x] Clear the old roots\n- [x] Buy stakes\n- [ ] Turn in the compost\n- [ ] Ask about the ladder\n\n> [!tip] Water in the evening\n> Then less of it dries up.","x":-20,"y":220,"width":300,"height":320},
+		{"id":"5fc25157650d0cb2","type":"file","file":"Garden plan.md","subpath":"#Beds","x":380,"y":-40,"width":260,"height":300},
+		{"id":"ed09636a6ea24a29","type":"file","file":"attachments/square.png","x":420,"y":320,"width":180,"height":180},
+		{"id":"debdaaf9782ba71f","type":"text","text":"**Herbs**\nThyme, sage and `mint` in a pot of its own.","color":"3","x":860,"y":-40,"width":240,"height":140},
+		{"id":"dc1d71bbb5c4d2a5","type":"file","file":"Watering log.md","x":860,"y":160,"width":500,"height":380},
+		{"id":"7694f4a66316e53c","type":"text","text":"Is there room for *squash*?","color":"1","x":1140,"y":-40,"width":220,"height":140},
+		{"id":"2a304a1348456ccd","type":"link","url":"https://example.com/weather","x":420,"y":660,"width":340,"height":120}
+	],
+	"edges":[
+		{"id":"371ceb9ac925aff6","fromNode":"a38985738a48f969","fromSide":"right","toNode":"5fc25157650d0cb2","toSide":"left","label":"needs"},
+		{"id":"a9a6717bffb0c737","fromNode":"a38985738a48f969","fromSide":"bottom","toNode":"ea5cb8ff0abf6b4c","toSide":"top"},
+		{"id":"8552e36ac3ca0f4e","fromNode":"5fc25157650d0cb2","fromSide":"right","toNode":"debdaaf9782ba71f","toSide":"left","label":"then","color":"3"},
+		{"id":"d2e089192a2339a8","fromNode":"debdaaf9782ba71f","fromSide":"bottom","toNode":"dc1d71bbb5c4d2a5","toSide":"top"},
+		{"id":"c23eb8d2812e2e7e","fromNode":"7694f4a66316e53c","fromSide":"left","toNode":"debdaaf9782ba71f","toSide":"right","toEnd":"none","color":"1"},
+		{"id":"5118058db2a6c085","fromNode":"2a304a1348456ccd","fromSide":"right","toNode":"dc1d71bbb5c4d2a5","toSide":"bottom","label":"rain counts"}
+	]
+}

@@ -1,0 +1,115 @@
+namespace canvas
+
+const SAMPLE: str = r##"{
+	"nodes":[
+		{"id":"g","type":"group","x":-20,"y":-20,"width":400,"height":300,"label":"Beds"},
+		{"id":"a","type":"text","text":"# Beans\n\"tall\" \u00e9\ud83c\udf31","x":0,"y":0,"width":160,"height":80,"color":"4","styleAttributes":{"shape":"pill"}},
+		{"id":"b","type":"file","file":"Garden plan.md","subpath":"#Beans","x":200.5,"y":0,"width":160,"height":80,"color":"#fF8800"},
+		{"id":"c","type":"link","url":"https://example.org","x":600,"y":0,"width":160,"height":80},
+		{"id":"q","type":"clock","x":600,"y":200,"width":160,"height":80,"zone":"UTC"},
+		{"id":"half","type":"text"}
+	],
+	"edges":[
+		{"id":"1","fromNode":"a","fromSide":"right","toNode":"b","toSide":"left","label":"then"},
+		{"id":"2","fromNode":"b","toNode":"c","fromEnd":"arrow","toEnd":"none","color":"1"},
+		{"id":"3","fromNode":"b","toNode":"nowhere"}
+	],
+	"metadata":{"version":"1.0-1.0"}
+}"##
+
+priv fn board(src: str) -> Board { match read(src) { .Ok(b) => move b, .Err(t) => { dbg(t); assert false; Board {} } } }
+
+priv fn why(src: str) -> Trouble { match read(src) { .Ok(_) => Trouble { line: 0, why: "" }, .Err(t) => t } }
+
+test "a canvas is read with its kinds, colours, sides and ends" {
+    let b = board(SAMPLE)
+    assert [n.id.clone() for n in b.nodes] == ["g", "a", "b", "c", "q"]
+    assert b.nodes[0].what == .Group { label: "Beds", picture: "" }
+    assert b.nodes[1].what == .Text { text: "# Beans\n\"tall\" é🌱" }
+    assert b.nodes[1].color == .Some(.Preset { n: 3 })
+    assert b.nodes[2].what == .File { path: "Garden plan.md", part: "#Beans" }
+    assert b.nodes[2].color == .Some(.Own { rgb: 0xff8800 }) && b.nodes[2].at.x == 200.5
+    assert b.nodes[4].what == .Other { name: "clock" }
+    assert b.edges.len() == 2 && b.left_out == 2
+    assert b.edges[0].from_side == .Some(.Right) && b.edges[0].to_arrow && !b.edges[0].from_arrow && b.edges[0].label == "then"
+    assert b.edges[1].from_arrow && !b.edges[1].to_arrow && b.edges[1].from_side is .None
+    assert b.with_inside(0) == [0, 1, 2] && b.with_inside(1) == [1]
+    assert b.bounds() == .Some(Area { x: -20.0, y: -20.0, w: 780.0, h: 300.0 })
+    assert b.files() == ["Garden plan.md"]
+}
+
+test "damaged files are refused with a reason and a line" {
+    assert why("{\n\"nodes\":[\n{\"id\":\"a\" \"type\":1}]}") == Trouble { line: 3, why: "A comma or } is missing." }
+    assert why("{\"nodes\":[").why == "The file ends too early."
+    assert why("[]").why.contains("something else")
+    assert why("{\"nodes\":{}}").why.contains("not a list")
+    assert why("{} {}").why == "There is more after its end."
+    assert why("# A note").line == 1 && why("{\"a\":tru}").line == 1 && why("{\"a\":\"\\x\"}").line == 1 && why("{\"a\":1-2}").line == 1
+    assert why("{\"a\":\"\\ud83").line == 1
+    let deep = ""
+    for _ in 0..5000 { deep.push("[") }
+    assert why(deep).why == "It is nested too deeply."
+    for empty in ["", "  \n", "{}", "{\"nodes\":[],\"edges\":[]}"] { assert board(empty).nodes.is_empty() }
+}
+
+test "a change leaves all other bytes alone" {
+    let b = board(SAMPLE)
+    let moved = index.apply(SAMPLE, b.place([(1, Area { x: 20.0, ..b.nodes[1].at }), (2, Area { x: -40.4, y: 10.0, ..b.nodes[2].at })]))
+    assert moved == SAMPLE.replace("\"x\":0,", "\"x\":20,").replace("\"x\":200.5,\"y\":0", "\"x\":-40,\"y\":10")
+    assert b.place([(1, b.nodes[1].at)]).is_empty()
+    let said = index.apply(SAMPLE, b.say(1, "New \"words\"\n\\ and\ttabs"))
+    assert board(said).nodes[1].what == .Text { text: "New \"words\"\n\\ and\ttabs" }
+    assert said.contains("\"styleAttributes\":{\"shape\":\"pill\"}") && said.contains("\"half\"") && said.contains("\"metadata\"")
+    assert b.say(1, "# Beans\n\"tall\" é🌱").is_empty()
+    // A field that is not there yet, and one that goes.
+    let red = index.apply(SAMPLE, b.paint_node(3, .Some(.Preset { n: 0 })))
+    assert red == SAMPLE.replace("\"url\":\"https://example.org\",\"x\":600,\"y\":0,\"width\":160,\"height\":80}", "\"url\":\"https://example.org\",\"x\":600,\"y\":0,\"width\":160,\"height\":80,\"color\":\"1\"}")
+    assert index.apply(red, board(red).paint_node(3, .None)) == SAMPLE
+    assert index.apply(SAMPLE, b.label(0, "")) == SAMPLE.replace(",\"label\":\"then\"", "")
+    assert index.apply(SAMPLE, b.moved("Garden plan.md", "Old/Garden.md")) == SAMPLE.replace("Garden plan.md", "Old/Garden.md")
+}
+
+test "nodes and lines come and go with their commas" {
+    let b = board(SAMPLE)
+    let less = index.apply(SAMPLE, b.remove_nodes([2, 0]))
+    let l = board(less)
+    assert [n.id.clone() for n in l.nodes] == ["a", "c", "q"] && l.edges.is_empty()
+    assert less.contains("\"nowhere\"") && less.contains("\"half\"") && less.contains("\"nodes\":[\n\t\t{\"id\":\"a\"")
+    let none = index.apply("{\"nodes\":[{\"id\":\"a\",\"type\":\"link\",\"url\":\"\",\"x\":1,\"y\":1,\"width\":9,\"height\":9}]}", board("{\"nodes\":[{\"id\":\"a\",\"type\":\"link\",\"url\":\"\",\"x\":1,\"y\":1,\"width\":9,\"height\":9}]}").remove_nodes([0]))
+    assert none == "{\"nodes\":[]}"
+    assert board(index.apply(SAMPLE, b.remove_edge(0))).edges.len() == 1
+    let new = NewNode { id: b.free_id(1), what: .Text { text: "Hi" }, at: Area { x: 1.0, y: 2.0, w: 250.0, h: 60.0 } }
+    let more = index.apply(SAMPLE, b.add_node(new))
+    let m = board(more)
+    assert m.nodes[5].what == .Text { text: "Hi" } && m.nodes[5].at == new.at && more.contains("},\n\t\t{\"id\":\"${new.id}\"")
+    let tied = index.apply(more, m.connect("e9", 5, .Top, 1, .Bottom))
+    assert board(tied).edges[2] == Edge { id: "e9", from: 5, to: 1, from_side: .Some(.Top), to_side: .Some(.Bottom), item: 3 }
+}
+
+test "an empty canvas gets its lists when something is added" {
+    for empty in ["", "{}", "{\"nodes\":[],\"edges\":[]}", "{\n\t\"nodes\":[],\n\t\"edges\":[]\n}", "{\"other\":1}", "\u{feff}", "\n"] {
+        let b = board(empty)
+        let one = index.apply(empty, b.add_node(NewNode { id: "n", what: .File { path: "a \"b\".md", part: "#x" }, at: Area { w: 10.0, h: 10.0 } }))
+        let o = board(one)
+        assert o.nodes[0].what == .File { path: "a \"b\".md", part: "#x" }
+        let two = board(index.apply(one, o.connect("e", 0, .Left, 0, .Right)))
+        assert two.edges.len() == 1 && two.left_out == 0
+    }
+}
+
+test "every cut and every changed letter is read or refused, never worse" {
+    for n in 0..SAMPLE.len() {
+        if !SAMPLE.is_char_boundary(n) { continue }
+        assert read(SAMPLE[0..n].clone()).is_ok() == (n == 0)
+        for c in ["\"", "{", "]", "\\", "9", ","] { let _ = read("${SAMPLE[0..n]}$c${SAMPLE[n..]}") }
+    }
+}
+
+test "curves leave a card at its side" {
+    let (a, b) = (Area { w: 100.0, h: 100.0 }, Area { x: 300.0, y: 20.0, w: 100.0, h: 100.0 })
+    assert facing(a, b) is .Right && facing(b, a) is .Left
+    assert facing(a, Area { y: 400.0, w: 100.0, h: 50.0 }) is .Bottom
+    let c = curve_between(a.side(.Right), .Right, b.side(.Left), .Left)
+    assert c.at(0.0) == Spot { x: 100.0, y: 50.0 } && c.at(1.0) == Spot { x: 300.0, y: 70.0 } && c.p.x > 100.0 && c.q.x < 300.0
+    assert c.far(200.0, 60.0) < 1.0 && c.far(200.0, 160.0) > 80.0
+}

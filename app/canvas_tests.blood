@@ -1,0 +1,239 @@
+/// Canvases: opened, moved, written, joined, undone, and changed by others, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+const BOARD: str = "{\n\t\"nodes\":[\n\t\t{\"id\":\"g\",\"type\":\"group\",\"x\":0,\"y\":0,\"width\":400,\"height\":300,\"label\":\"Beds\",\"later\":[1, 2]},\n\t\t{\"id\":\"a\",\"type\":\"text\",\"text\":\"See [[n]]\",\"x\":40,\"y\":40,\"width\":200,\"height\":100},\n\t\t{\"id\":\"b\",\"type\":\"file\",\"file\":\"n.md\",\"x\":600,\"y\":40,\"width\":300,\"height\":200}\n\t],\n\t\"edges\":[],\n\t\"own\":  true\n}"
+
+priv fn board_desk() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/b.canvas", BOARD)
+    let s = desk("# One\n\nWords")
+    s.open("b.canvas", "", false)
+    tell(mut s, .Noted)
+    s
+}
+
+/// A point of the canvas in the pane.
+priv fn at_spot(s: State, x: f32, y: f32) -> canvas.Spot {
+    let (w, h) = s.canvas_room(s.right)
+    s.pane.canvas.cam.shown(canvas.Spot { x, y }, w, h)
+}
+
+priv fn hit(mut s: State, x: f32, y: f32, clicks: u32) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let p = at_spot(s, x, y)
+    tell(mut s, .Canvas { act: .Move { x: p.x, y: p.y } })
+    tell(mut s, .Canvas { act: .Down { x: p.x, y: p.y, clicks: 1, more: false } })
+    tell(mut s, .Canvas { act: .Up })
+    if clicks == 2 {
+        tell(mut s, .Canvas { act: .Down { x: p.x, y: p.y, clicks: 2, more: false } })
+        tell(mut s, .Canvas { act: .Up })
+    }
+}
+
+priv fn pull(mut s: State, x: f32, y: f32, to_x: f32, to_y: f32) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (p, q) = (at_spot(s, x, y), at_spot(s, to_x, to_y))
+    tell(mut s, .Canvas { act: .Move { x: p.x, y: p.y } })
+    tell(mut s, .Canvas { act: .Down { x: p.x, y: p.y, clicks: 1, more: false } })
+    tell(mut s, .Canvas { act: .Move { x: (p.x + q.x) / 2.0, y: (p.y + q.y) / 2.0 } })
+    tell(mut s, .Canvas { act: .Move { x: q.x, y: q.y } })
+    tell(mut s, .Canvas { act: .Up })
+}
+
+priv fn keep_now(mut s: State) -> str needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    s.save_soon()
+    tell(mut s, .Noted)
+    on_disk("/e/b.canvas") ?? "(gone)"
+}
+
+test "a canvas is in the tree and in quick open, and is no note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            assert s.path() == "b.canvas" && s.pane.canvas.board.nodes.len() == 3 && s.pane.canvas.cards[2].reader.rows.len() == 2
+            assert s.tree.find("b.canvas") is .Some(i) && s.tree.entries[i].kind is .File && s.tree.entries[i].name == "b"
+            assert !s.notes().contains("b.canvas") && s.openable().contains("b.canvas") && file_title("x/b.canvas") == "b"
+            s.search("b")
+            assert s.quick.hits.contains("b.canvas")
+            // What only notes can do is refused in words.
+            tell(mut s, .QuickClose)
+            tell(mut s, .Reveal { act: .Toggle })
+            assert s.notice.contains("notes only")
+            assert keep_now(mut s) == BOARD
+        }
+    }
+}
+
+test "cards move on the grid, a group takes its cards along, and nothing else in the file changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            pull(mut s, 700.0, 200.0, 763.0, 238.0)
+            assert keep_now(mut s) == BOARD.replace("\"x\":600,\"y\":40", "\"x\":660,\"y\":80")
+            tell(mut s, .Edit { op: .Undo })
+            assert keep_now(mut s) == BOARD
+            pull(mut s, 300.0, 200.0, 341.0, 200.0)
+            assert keep_now(mut s) == BOARD.replace("\"x\":0,", "\"x\":40,").replace("\"x\":40,\"y\":40,", "\"x\":80,\"y\":40,")
+            tell(mut s, .Edit { op: .Undo })
+            // The corner of the chosen card makes it larger, but never too small.
+            hit(mut s, 700.0, 200.0, 1)
+            pull(mut s, 900.0, 240.0, 941.0, 300.0)
+            assert keep_now(mut s) == BOARD.replace("\"width\":300,\"height\":200", "\"width\":340,\"height\":260")
+            tell(mut s, .Canvas { act: .Nudge { x: 1.0, y: 0.0 } })
+            assert keep_now(mut s).contains("\"x\":620,\"y\":40,\"width\":340")
+            // The ground moves the view and not the file.
+            let (was, x) = (keep_now(mut s), s.pane.canvas.cam.x)
+            pull(mut s, 480.0, 400.0, 500.0, 420.0)
+            assert s.pane.canvas.cam.x < x && keep_now(mut s) == was
+        }
+    }
+}
+
+test "a card is written like a note, as one step, and an empty new one goes away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            hit(mut s, 100.0, 100.0, 2)
+            assert s.pane.canvas.writing is .Some(_) && s.pane.editing
+            type_in(mut s, " and\n\"more\"")
+            tell(mut s, .Edit { op: .Enter })
+            type_in(mut s, "end")
+            // It is in the canvas at once, also while the cursor is still in the card.
+            assert keep_now(mut s) == BOARD.replace("See [[n]]", "See [[n]] and\\n\\\"more\\\"\\nend")
+            assert s.pane.canvas.writing is .Some(_) && s.drafts.len() == 2
+            tell(mut s, .Edit { op: .Leave })
+            assert s.pane.canvas.writing is .None && s.drafts.len() == 1 && s.pane.canvas.chosen == [1]
+            tell(mut s, .Edit { op: .Undo })
+            assert keep_now(mut s) == BOARD
+            tell(mut s, .Edit { op: .Redo })
+            assert keep_now(mut s).contains("\\nend")
+            tell(mut s, .Edit { op: .Undo })
+            hit(mut s, 480.0, 400.0, 2)
+            assert s.pane.canvas.board.nodes.len() == 4 && s.pane.editing
+            hit(mut s, 480.0, 700.0, 1)
+            assert s.pane.canvas.writing is .None && keep_now(mut s) == BOARD
+            // Going to another tab keeps what was typed.
+            hit(mut s, 480.0, 400.0, 2)
+            type_in(mut s, "Kept")
+            s.open("n.md", "", true)
+            tell(mut s, .Noted)
+            assert s.path() == "n.md" && keep_now(mut s).contains("\"text\":\"Kept\"") && s.drafts.len() == 2
+        }
+    }
+}
+
+test "lines are pulled from card to card, or to a new card" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            pull(mut s, 240.0, 90.0, 610.0, 150.0)
+            assert s.pane.canvas.board.edges.len() == 1 && s.pane.canvas.line == .Some(0)
+            assert keep_now(mut s).contains("\"fromNode\":\"a\",\"fromSide\":\"right\",\"toNode\":\"b\",\"toSide\":\"left\"")
+            tell(mut s, .Canvas { act: .Enter })
+            tell(mut s, .AskType { text: "then" })
+            tell(mut s, .AskEnter)
+            assert s.pane.canvas.board.edges[0].label == "then"
+            tell(mut s, .Canvas { act: .Paint { color: .Some(.Preset { n: 0 }) } })
+            assert s.pane.canvas.board.edges[0].color == .Some(.Preset { n: 0 })
+            tell(mut s, .Canvas { act: .Delete })
+            assert s.pane.canvas.board.edges.is_empty()
+            pull(mut s, 750.0, 240.0, 750.0, 400.0)
+            type_in(mut s, "New")
+            tell(mut s, .Edit { op: .Leave })
+            assert s.pane.canvas.board.nodes.len() == 4 && s.pane.canvas.board.edges.len() == 1
+            // Deleting a card takes its line along, and one step brings both back.
+            tell(mut s, .Canvas { act: .Delete })
+            assert s.pane.canvas.board.nodes.len() == 3 && s.pane.canvas.board.edges.is_empty()
+            tell(mut s, .Edit { op: .Undo })
+            assert s.pane.canvas.board.nodes.len() == 4 && s.pane.canvas.board.edges.len() == 1
+        }
+    }
+}
+
+test "what another program writes is taken over, or asked about, and never lost" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            // Nothing is unsaved here, so the card being written shows the new text.
+            hit(mut s, 100.0, 100.0, 2)
+            put("/e/b.canvas", BOARD.replace("See [[n]]", "Theirs"))
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.pane.canvas.writing is .Some(_) && s.drafts[s.open_draft() ?? 0].doc.to_str() == "Theirs"
+            type_in(mut s, "Mine ")
+            let theirs = BOARD.replace("Beds", "Paths")
+            put("/e/b.canvas", theirs)
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.open_clash() is .Some(_) && s.pane.canvas.writing is .None
+            // Until the choice is made nothing changes, here or there.
+            tell(mut s, .Canvas { act: .AddText })
+            assert s.pane.canvas.board.nodes.len() == 3 && keep_now(mut s) == theirs
+            tell(mut s, .Settle { choice: .Both })
+            assert on_disk("/e/b.canvas") == .Some(theirs.clone()) && s.pane.canvas.board.src == theirs
+            assert on_disk("/e/b (my version).canvas") is .Some(mine) && mine.contains("Mine ")
+            // The card is gone from the file while it is open for writing.
+            hit(mut s, 100.0, 100.0, 2)
+            put("/e/b.canvas", "{}")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.pane.canvas.writing is .None && s.pane.canvas.board.nodes.is_empty() && !s.pane.editing
+        }
+    }
+}
+
+test "a damaged canvas is left alone, and reading only changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            let half = BOARD[0..120].clone()
+            put("/e/b.canvas", half)
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.pane.canvas.why.contains("line 4")
+            for act in [CanvasAct.AddText, .AddGroup, .Delete, .Enter, .Fit] { tell(mut s, .Canvas { act }) }
+            hit(mut s, 0.0, 0.0, 2)
+            assert keep_now(mut s) == half
+            put("/e/b.canvas", BOARD)
+            s.may_edit = false
+            s.drafts = []
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert s.pane.canvas.board.nodes.len() == 3
+            hit(mut s, 100.0, 100.0, 2)
+            pull(mut s, 700.0, 200.0, 800.0, 200.0)
+            assert s.pane.canvas.writing is .None && on_disk("/e/b.canvas") == .Some(BOARD)
+        }
+    }
+}
+
+test "renaming a note follows into canvases, and canvases are made, renamed and deleted like notes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = board_desk()
+            // Also while one of its cards is written.
+            hit(mut s, 100.0, 100.0, 2)
+            type_in(mut s, "!")
+            tell(mut s, .Ask { question: .Rename { path: "n.md" } })
+            tell(mut s, .AskType { text: "New name" })
+            tell(mut s, .AskEnter)
+            tell(mut s, .Noted)
+            let now = keep_now(mut s)
+            assert now.contains("\"file\":\"New name.md\"") && now.contains("See [[New name]]!")
+            tell(mut s, .Edit { op: .Leave })
+            tell(mut s, .Ask { question: .Rename { path: "b.canvas" } })
+            assert s.ask.text == "b"
+            tell(mut s, .AskType { text: "Beds" })
+            tell(mut s, .AskEnter)
+            tell(mut s, .Noted)
+            assert s.path() == "Beds.canvas" && on_disk("/e/Beds.canvas") is .Some(_) && on_disk("/e/b.canvas") is .None
+            tell(mut s, .Ask { question: .NewCanvas })
+            tell(mut s, .AskType { text: "Fresh" })
+            tell(mut s, .AskEnter)
+            assert s.path() == "Fresh.canvas" && s.pane.canvas.ready && s.pane.canvas.board.nodes.is_empty()
+            tell(mut s, .Canvas { act: .AddText })
+            type_in(mut s, "First")
+            tell(mut s, .Ask { question: .Delete { path: "Fresh.canvas" } })
+            tell(mut s, .AskEnter)
+            tell(mut s, .Noted)
+            assert on_disk("/e/Fresh.canvas") is .None && on_disk("/e/.trash/Fresh.canvas") is .Some(t) && t.contains("First")
+        }
+    }
+}

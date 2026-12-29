@@ -1,0 +1,214 @@
+/// Writing the text of a card. It is a draft of its own, so everything that works in notes works here; what is typed goes
+/// into the draft of the canvas at once, and only that is saved.
+namespace bloodsidian
+
+/// The path under which the draft of the pane is known: the open file, or the card being written.
+fn State.writes_in(s: State) -> str { match s.pane.canvas.writing { .Some(p) => p.clone(), .None => s.path() } }
+
+/// Begins to write in card `n`. `fresh` cards go away again when nothing is typed.
+fn State.write_card(mut s: State, n: u64, fresh: bool) {
+    let path = s.path()
+    let node = s.pane.canvas.board.nodes.get_cloned(n) ?? return
+    let .Text { text } = node.what else { return }
+    if node.id.is_empty() || s.draft_at(path) is .None { return }
+    // Small text is made large enough to write.
+    let cam = s.pane.canvas.cam
+    let (w, _) = s.canvas_room(s.right)
+    let least = std.num.min(0.8, (w - 24.0) / node.at.w)
+    if cam.scale < least { s.pane.canvas.cam = Camera { x: node.at.x + node.at.w / 2.0, y: node.at.y + node.at.h / 2.0, scale: least } }
+    s.reveal_area(node.at)
+    let place = "$path#${node.id}"
+    s.drafts.retain() { d => d.path != place }
+    let d = Draft.new(place, text)
+    d.card = .Some(CardOf { canvas: path, id: node.id.clone(), said: text.clone(), fresh })
+    s.drafts.push(move d)
+    s.pane.canvas.writing = .Some(place.clone())
+    s.pane.canvas.chosen = [n]
+    s.pane.canvas.line = .None
+    s.pane.canvas.hold = .Nothing
+    s.pane.reader = Reader.say("")
+    s.pane.reader.snug = .Some(theme.CARD_PAD * s.pane.canvas.cam.scale * 0.8)
+    s.pane.reader.page.path = place
+    s.pane.shown = Shown {}
+    s.pane.editing = true
+    s.add_op(.Select { from: text.len(), to: text.len() })
+}
+
+/// Ends the writing of a card, if there is any.
+fn State.leave_card(mut s: State) { if s.pane.canvas.writing is .Some(_) { s.stop_writing() } }
+
+/// True when the canvas at `path` had a card open. Its text comes first.
+fn State.leaves_card(mut s: State, path: str) -> bool {
+    if s.pane.canvas.writing is .None || s.path() != path || !s.pane.editing { return false }
+    s.stop_writing()
+    true
+}
+
+/// Where the text of the card being written is in the pane.
+fn State.card_text(s: State) -> Option<ui.Rect> { s.card_text_in(s.pane) }
+
+fn State.card_text_in(s: State, p: Pane) -> Option<ui.Rect> {
+    let at = s.card_box(p)?
+    let box = text_box(at, .Text { text: "" }, p.canvas.cam.scale)
+    .Some(ui.Rect { x: at.x + box.x, y: at.y + box.y, w: box.w, h: box.h })
+}
+
+/// The box around it. It never leaves the pane.
+fn State.card_box(s: State, p: Pane) -> Option<ui.Rect> {
+    let place = p.canvas.writing ?? return .None
+    let n = p.canvas.board.nodes.find_index() { n => place.ends_with("#${n.id}") }?
+    let right = if s.other is .Some(_) && s.pane.canvas.writing != p.canvas.writing { !s.right } else { s.right }
+    let (w, h) = s.canvas_room(right)
+    let r = p.canvas.cam.rect(p.canvas.board.nodes[n].at, w, h)
+    let (x, y) = (std.num.clamp(r.x, 0.0, std.num.max(w - 60.0, 0.0)), std.num.clamp(r.y, 0.0, std.num.max(h - 60.0, 0.0)))
+    .Some(ui.Rect { x, y, w: std.num.max(std.num.min(r.x + r.w, w) - x, 40.0), h: std.num.max(std.num.min(r.y + r.h, h) - y, 40.0) })
+}
+
+/// Puts what was typed in cards into their canvases, and lets go of cards that nobody writes in any more.
+fn State.keep_cards(mut s: State) {
+    let i: u64 = 0
+    while i < s.drafts.len() {
+        let .Some(card) = s.drafts[i].card else {
+            i += 1
+            continue
+        }
+        let (place, path, id, said, fresh) = (s.drafts[i].path.clone(), card.canvas.clone(), card.id.clone(), card.said.clone(), card.fresh)
+        let text = s.drafts[i].doc.to_str()
+        if text != said {
+            s.drafts[i].card = .Some(CardOf { canvas: path.clone(), id: id.clone(), said: text.clone(), fresh: false })
+            fresh = false
+            if s.draft_at(path) is .Some(c) && canvas.read(s.drafts[c].doc.to_str()) is .Ok(b) && b.node_called(id) is .Some(n) {
+                s.drafts[c].change(b.say(n, text), .Card)
+                s.canvas_changed(c)
+            }
+        }
+        if s.pane.canvas.writing == .Some(place.clone()) && s.pane.editing {
+            i += 1
+            continue
+        }
+        // The whole writing is one step for undo. A new card without a word was not meant.
+        if s.draft_at(path) is .Some(c) {
+            if fresh {
+                s.drafts[c].undo()
+                s.canvas_changed(c)
+            }
+            let at = s.drafts[c].sel.caret
+            s.drafts[c].go(at, false)
+            s.drafts[c].due_ns = 1
+        }
+        if s.pane.canvas.writing == .Some(place.clone()) { s.shut_card(path) }
+        s.drafts.retain() { d => d.path != place }
+    }
+}
+
+priv fn State.shut_card(mut s: State, path: str) {
+    s.pane.canvas.writing = .None
+    s.pane.editing = false
+    s.pane.shown = Shown {}
+    s.pane.reader = Reader.say("")
+    // The tab may show something else by now, which is still to be read.
+    s.pane.reader.page.path = path.clone()
+}
+
+/// Looks at the canvas's file again while a card is written. False when none is.
+fn State.hear_card_disk(mut s: State) -> bool needs { vault.Files } {
+    if s.pane.canvas.writing is .None { return false }
+    let place = s.writes_in()
+    let path = s.path()
+    // What was typed counts before the disk is asked, so that a change of both is seen as a conflict.
+    s.keep_cards()
+    let c = s.draft_at(path) ?? return false
+    let news = s.drafts[c].hear(match vault.read_note(s.lib.root, path) { .Ok(t) => .Some(t), .Err(_) => .None })
+    if news is .Clashing {
+        s.stop_writing()
+        s.shut_card(path)
+        return true
+    }
+    if news is .Newer && vault.read_note(s.lib.root, path) is .Ok(src) {
+        s.drafts[c].replace_all(src)
+        s.canvas_changed(c)
+        let d = s.draft_at(place) ?? return true
+        let id = if s.drafts[d].card is .Some(k) { k.id.clone() } else { "" }
+        let new: Option<str> = .None
+        for n in s.pane.canvas.board.nodes { if n.id == id && n.what is .Text { text } { new = .Some(text.clone()) } }
+        match new {
+            .Some(text) => {
+                if text != s.drafts[d].doc.text() {
+                    s.drafts[d].replace_all(text)
+                    s.drafts[d].card = .Some(CardOf { canvas: path, id, said: text.clone() })
+                    let bare = s.wear_card()
+                    s.show_draft(d, true)
+                    s.take_off(bare)
+                }
+            }
+            .None => {
+                // The card is gone, and nothing typed in it was unsaved.
+                s.stop_writing()
+                s.shut_card(path)
+            }
+        }
+    }
+    true
+}
+
+/// The changes that a renaming asks for: in cards that show files, and in links in the text of others.
+fn canvas_edits(m: index.Move, old: str, text: str) -> Vec<index.Edit> { canvas_led(m.from, m.to, text, { said => m.edits(old, said) }) }
+
+/// The same for any change of links: cards that show `from` show `to`, and `links` says what changes in the text of a card.
+fn canvas_led(from: str, to: str, text: str, links: str -> Vec<index.Edit>) -> Vec<index.Edit> {
+    let .Ok(b) = canvas.read(text) else { return [] }
+    let out: Vec<index.Edit> = [e.clone() for e in b.moved(from, to)]
+    for i in 0..b.nodes.len() {
+        let .Text { text: said } = b.nodes[i].what else { continue }
+        let inner = links(said)
+        if inner.is_empty() { continue }
+        for e in b.say(i, index.apply(said, inner)) { out.push(e.clone()) }
+    }
+    out.sort_by { x, y => std.Ord.cmp(x.from, y.from) }
+    out
+}
+
+fn State.canvas_follows(s: State, path: str, m: index.Move) -> bool needs { vault.Files } {
+    let text = if s.draft_at(path) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => return false } }
+    !canvas_edits(m, path, text).is_empty()
+}
+
+/// A canvas in plain lines, so that two versions of it can be compared.
+fn canvas_in_words(src: str) -> str {
+    let .Ok(b) = canvas.read(src) else { return src.clone() }
+    let out: Vec<str> = []
+    for n in b.nodes {
+        let kind = match n.what { .Text { .. } => "Card", .File { .. } => "File", .Link { .. } => "Address", .Group { .. } => "Group", .Other { .. } => "Other" }
+        let at = "${n.at.x.to_i64()}, ${n.at.y.to_i64()}, ${n.at.w.to_i64()} × ${n.at.h.to_i64()}"
+        if n.what is .Text { text } {
+            out.push("$kind at $at")
+            for l in text.split("\n") { out.push("    $l") }
+        } else { out.push("$kind ${title_of(n.what)} at $at") }
+    }
+    for e in b.edges { out.push("Line from ${title_of(b.nodes[e.from].what)} to ${title_of(b.nodes[e.to].what)}${if e.label.is_empty() { "" } else { ": ${e.label}" }}") }
+    std.text.join(out, "\n")
+}
+
+/// Brings up a moment for a picture.
+fn State.show_canvas(mut s: State, name: str) {
+    if name == "badcanvas" {
+        s.pane.canvas.take("{\n  \"nodes\": [\n    { \"id\": \"a\", \"type\": \"text\"\n")
+        return
+    }
+    if !s.pane.canvas.ready || s.pane.canvas.board.nodes.is_empty() { return }
+    s.fit_canvas()
+    let board = s.pane.canvas.board.nodes
+    let text = board.find_index() { n => n.what is .Text { .. } } ?? 0
+    match name {
+        "card" => {
+            s.pane.canvas.chosen = [text]
+            s.pane.canvas.cam.scale = 1.0
+            s.reveal_area(board[text].at)
+        }
+        "group" => { if (board.find_index() { n => n.is_group() }) is .Some(g) { s.pane.canvas.chosen = [g] } }
+        "line" => { if !s.pane.canvas.board.edges.is_empty() { s.pane.canvas.line = .Some(0) } }
+        "write" => s.write_card(text, false)
+        "far" => s.pane.canvas.cam.scale *= 0.4
+        _ => ()
+    }
+}

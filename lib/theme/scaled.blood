@@ -1,0 +1,61 @@
+/// The look for notes that are drawn smaller or larger, as on a canvas.
+namespace theme
+
+fn TextSize.by(t: TextSize, f: f32) -> TextSize { TextSize { size: t.size * f, line: t.line * f } }
+
+/// Letters, and the space around them in notes, `by` times as large.
+pub fn Theme.scaled(t: Theme, by: f32) -> Theme {
+    let (x, s) = (t.text.clone(), t.space.clone())
+    Theme {
+        text: Texts {
+            body: x.body.by(by), title: x.title.by(by), heading2: x.heading2.by(by), heading3: x.heading3.by(by), table: x.table.by(by), code:
+            x.code.by(by), sidebar: x.sidebar.by(by), tab: x.tab.by(by), vault: x.vault.by(by), small: x.small.by(by), section: x.section.by(by), field:
+            x.field.by(by), hit: x.hit.by(by), found: x.found.by(by), chart: x.chart.by(by), chart_title: x.chart_title.by(by), control: x.control.by(by),
+            diff: x.diff.by(by), comment: x.comment.by(by),
+            ..x
+        }
+        space: Spaces {
+            note_top: s.note_top * by, note_bottom: s.note_bottom * by, block: s.block * by, tight: s.tight * by, title_below:
+            s.title_below * by, heading2_above: s.heading2_above * by, heading2_below: s.heading2_below * by, heading3_above:
+            s.heading3_above * by, heading3_below: s.heading3_below * by, list_indent: s.list_indent * by, quote_indent:
+            s.quote_indent * by, code_pad: s.code_pad * by, cell_x: s.cell_x * by, cell_y: s.cell_y * by, box_x: s.box_x * by,
+            box_y: s.box_y * by, icon: s.icon * by, icon_gap: s.icon_gap * by, quote_bar: s.quote_bar * by, highlight: s.highlight
+            * by, jump: s.jump * by, caret: s.caret * by, corner: s.corner * by, row_corner: s.row_corner * by,
+            icon_line: std.num.max(s.icon_line * by, 0.8), ..s
+        }
+        zoom: t.zoom * by, ..t.clone()
+    }
+}
+
+/// The six colours that cards may have, in the order of their numbers: red, orange, yellow, green, cyan, purple.
+const CARDS_ON_DARK: [u32; 6] = [0xe5484d, 0xe8894a, 0xd9b84a, 0x5fb87a, 0x4fb3bf, 0xa884e0]
+const CARDS_ON_LIGHT: [u32; 6] = [0xc9302f, 0xc4661a, 0x9a7a00, 0x23824a, 0x137c8b, 0x7a4fc0]
+
+/// The measures of a canvas at full size: the space in a card, its title, the corners, the dots of the ground, a line's
+/// width and its arrow, and the points that lines are pulled from.
+pub const CARD_PAD: f32 = 18.0
+pub const CARD_HEAD: f32 = 40.0
+pub const CARD_CORNER: f32 = 10.0
+pub const GROUND_STEP: f32 = 40.0
+pub const LINE_WIDTH: f32 = 2.0
+pub const ARROW: f32 = 11.0
+pub const KNOB: f32 = 5.0
+
+/// How bright a colour is, from 0 to 1.
+pub fn brightness(rgb: u32) -> f32 {
+    (0.299 * ((rgb >> 16) & 255).to_f32() + 0.587 * ((rgb >> 8) & 255).to_f32() + 0.114 * (rgb & 255).to_f32()) / 255.0
+}
+
+/// A card's colour by its number, from 0, for this look's ground.
+pub fn Theme.card_color(t: Theme, n: u64) -> u32 {
+    let i = std.num.min(n, 5)
+    if brightness(t.color.ground) > 0.5 { CARDS_ON_LIGHT[i] } else { CARDS_ON_DARK[i] }
+}
+
+test "a scaled look keeps its colours and its proportions" {
+    let t = Theme.plain()
+    let half = t.scaled(0.5)
+    assert half.zoom == 0.5 && half.text.body.size == t.text.body.size / 2.0 && half.text.body.line == t.text.body.line / 2.0 && half.color.text == t.color.text
+    assert half.space.block == t.space.block / 2.0 && half.space.sidebar == t.space.sidebar
+    assert t.card_color(0) == CARDS_ON_DARK[0] && t.card_color(99) == CARDS_ON_DARK[5]
+}

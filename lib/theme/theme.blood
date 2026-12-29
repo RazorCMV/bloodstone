@@ -175,7 +175,9 @@ pub struct Layout { sidebar_right: bool = false, hidden: Vec<str> = [] }
 pub struct Motion { gentle: f32 = 0.22 }
 
 @derive(Eq, Show)
-pub struct Theme { color: Colors = Colors {}, text: Texts = Texts {}, space: Spaces = Spaces {}, motion: Motion = Motion {}, layout: Layout = Layout {} }
+pub struct Theme { color: Colors = Colors {}, text: Texts = Texts {}, space: Spaces = Spaces {}, motion: Motion = Motion {}, layout: Layout = Layout {}
+    /// How much larger or smaller than the settings say, for notes on a canvas.
+    zoom: f32 = 1.0 }
 
 /// The look without any changes.
 pub fn Theme.plain() -> Theme { Theme {} }

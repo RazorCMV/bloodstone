@@ -1,0 +1,357 @@
+/// Draws a canvas: the ground, groups, lines, cards, and what the pointer can take hold of.
+namespace bloodsidian
+
+/// The colour of a card or a line, if it has one.
+priv fn ink_of(c: Option<canvas.Color>, look: theme.Theme) -> Option<u32> {
+    match c { .Some(.Preset { n }) => .Some(look.card_color(n)), .Some(.Own { rgb: own }) => .Some(own), .None => .None }
+}
+
+/// A colour between two others.
+priv fn blend(a: u32, b: u32, share: f32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let (x, y) = (((a >> shift) & 255).to_f32(), ((b >> shift) & 255).to_f32())
+        out = out | ((x + (y - x) * share + 0.5).to_u32() << shift)
+    }
+    out
+}
+
+/// The part of a box that can be seen in the pane, and how much of it is cut off on the left and at the top.
+@derive(Copy)
+priv struct Window { seen: ui.Rect, left: f32, top: f32 }
+
+priv fn window_on(r: ui.Rect, w: f32, h: f32) -> Window {
+    let (x, y) = (std.num.max(r.x, 0.0), std.num.max(r.y, 0.0))
+    Window { seen: ui.Rect { x, y, w: std.num.max(std.num.min(r.x + r.w, w) - x, 1.0), h: std.num.max(std.num.min(r.y + r.h, h) - y, 1.0) }, left: x - r.x, top: y - r.y }
+}
+
+/// Blood gives no node a negative place, but it keeps one in the middle of a smaller one, also when it sticks out on all sides.
+priv fn moved_in(at: Window) -> ui.Box { ui.Box { w: .Fixed(at.seen.w + 2.0 * at.left), h: .Fixed(at.seen.h + 2.0 * at.top) } }
+priv fn cut_to(at: Window, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed(at.seen.w), h: .Fixed(at.seen.h), align: .Center, justify: .Center, style } }
+
+priv fn dot(p: canvas.Spot) -> ui.canvas.Pt { ui.canvas.Pt { x: p.x, y: p.y } }
+
+pub fn draw_canvas(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
+    let look = s.look
+    let d = p.canvas
+    let (w, h) = s.canvas_room(right)
+    let whole = v.style(ui.Style { clip_children: true })
+    v.stack("canvas", ui.Box { w: .Fixed(w), h: .Fixed(h), style: whole }) { mut v =>
+        if !p.reader.message.is_empty() || !d.why.is_empty() {
+            draw_canvas_words(if d.why.is_empty() { p.reader.message.clone() } else { d.why.clone() }, "The file was left as it is.", w, h, look, mut v)
+            return
+        }
+        if !d.ready { return }
+        draw_ground(d.cam, w, h, look, mut v)
+        if d.board.nodes.is_empty() { draw_canvas_words("This canvas is empty.", if s.may_edit { "Double-click to write a card." } else { "" }, w, h, look, mut v) }
+        let z = d.cam.scale
+        for i in 0..d.board.nodes.len() { if d.board.nodes[i].is_group() { draw_frame(s, d, i, w, h, mut v) } }
+        draw_lines(s, d, w, h, mut v)
+        let small = look.scaled(z)
+        for i in 0..d.board.nodes.len() {
+            if d.board.nodes[i].is_group() { continue }
+            let at = d.cam.rect(d.area(i), w, h)
+            if meets(at, w, h) { draw_card(s, p, i, at, w, h, small, mut v) }
+        }
+        draw_handles(s, d, w, h, mut v)
+        draw_canvas_bar(s, d, w, h, mut v)
+    }
+}
+
+/// A line in the middle, with a quieter one under it.
+priv fn draw_canvas_words(title: str, more: str, w: f32, h: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+    let size = look.text.body
+    let room = std.num.min(w - 32.0, 560.0)
+    let _ = v.paint_text(title, ui.PaintText { at: ui.Rect { x: (w - room) / 2.0, y: h / 2.0 - 3.0 * size.line, w: room, h: 3.0 * size.line - 8.0 }, color: rgb(look.color.text), font: ui.Font.aligned(size.size, slot(.Body), .Center) })
+    let _ = v.paint_text(more, ui.PaintText { at: ui.Rect { x: (w - room) / 2.0, y: h / 2.0, w: room, h: size.line }, color: rgb(look.color.muted), font: ui.Font.aligned(look.text.small.size, slot(.Body), .Center) })
+}
+
+/// Faint dots that show how the canvas moves. They never stand closer than a finger's width.
+priv fn draw_ground(cam: Camera, w: f32, h: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+    let gap = theme.GROUND_STEP * cam.scale
+    while gap < 26.0 { gap *= 2.0 }
+    let (x0, y0) = (w / 2.0 - cam.x * cam.scale, h / 2.0 - cam.y * cam.scale)
+    let (left, top) = (x0 - (x0 / gap).floor() * gap, y0 - (y0 / gap).floor() * gap)
+    let ink = ui.Color.from_rgb(look.color.strong_rule, 0.45)
+    let y = top
+    while y < h {
+        let x = left
+        while x < w {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 1.0, y: y - 1.0, w: 2.0, h: 2.0 }, fill: ink, radius: 1.0 })
+            x += gap
+        }
+        y += gap
+    }
+}
+
+/// How large names are that stay readable from afar.
+priv fn name_size(full: f32, z: f32) -> f32 { std.num.max(full * std.num.min(z, 1.4), 11.0) }
+
+priv fn draw_frame(s: State, d: Desk, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let at = d.cam.rect(d.area(i), w, h)
+    if !meets(ui.Rect { y: at.y - 40.0, h: at.h + 40.0, ..at }, w, h) { return }
+    let own = ink_of(d.board.nodes[i].color, look)
+    let ink = own ?? look.color.muted
+    let on = d.chosen.contains(i)
+    let z = d.cam.scale
+    v.stack("g$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.from_rgb(ink, 0.025), radius: theme.CARD_CORNER * z, border_w: if on { 2.0 } else { 1.0 }, border_color: if on { rgb(look.color.blue) } else { ui.Color.from_rgb(ink, 0.6) } })
+        if d.board.nodes[i].what is .Group { label, .. } && !label.is_empty() {
+            let size = name_size(look.text.body.size * 1.05, z)
+            let name = s.kind.kit.cut(label, size, .Bold, std.num.max(at.w - 8.0, 40.0))
+            let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { x: at.x + 2.0, y: at.y - size * 1.7, w: s.kind.kit.width(name, size, .Bold) + 8.0, h: size * 1.5 }, color: rgb(if own is .Some(_) { ink } else { look.color.text }), font: font(.Bold, size) })
+        }
+    }
+}
+
+/// A curve in points of the pane, a little shorter where an arrow stands.
+priv fn paint_line(c: canvas.Curve, start: bool, end: bool, width: f32, tip: f32, ink: ui.Color, mut ctx: ui.canvas.Ctx) {
+    let (u, o) = (c.start.out(), c.end.out())
+    let back: f32 = tip * 0.8
+    let a = if start { canvas.Spot { x: c.a.x + u.x * back, y: c.a.y + u.y * back } } else { c.a }
+    let b = if end { canvas.Spot { x: c.b.x + o.x * back, y: c.b.y + o.y * back } } else { c.b }
+    ctx.cubic_bezier(dot(a), dot(c.p), dot(c.q), dot(b), ui.canvas.StrokeStyle { width, ink })
+    if start { paint_tip(c.a, u, tip, ink, mut ctx) }
+    if end { paint_tip(c.b, o, tip, ink, mut ctx) }
+}
+
+/// An arrow that ends at `at`. `out` leads away from the card.
+priv fn paint_tip(at: canvas.Spot, out: canvas.Spot, tip: f32, ink: ui.Color, mut ctx: ui.canvas.Ctx) {
+    let (x, y) = (at.x + out.x * tip, at.y + out.y * tip)
+    let (sx, sy) = (-out.y * tip * 0.5, out.x * tip * 0.5)
+    ctx.tri_solid(dot(at), dot(canvas.Spot { x: x + sx, y: y + sy }), dot(canvas.Spot { x: x - sx, y: y - sy }), ink, 0)
+}
+
+/// Lines in one canvas of Blood, so that none has too many.
+const LINES_AT_ONCE: u64 = 24
+
+priv fn draw_lines(s: State, d: Desk, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let z = d.cam.scale
+    let width = std.num.clamp(theme.LINE_WIDTH * z, 1.2, 4.0)
+    let tip = std.num.clamp(theme.ARROW * z, 6.0, 20.0)
+    let all: Vec<(u64, canvas.Curve)> = []
+    for i in 0..d.board.edges.len() {
+        let e = d.board.edges[i].clone()
+        let (f, t) = (d.area(e.from), d.area(e.to))
+        let (a, b) = (e.from_side ?? canvas.facing(f, t), e.to_side ?? canvas.facing(t, f))
+        let c = canvas.curve_between(f.side(a), a, t.side(b), b)
+        let on = canvas.Curve { a: d.cam.shown(c.a, w, h), p: d.cam.shown(c.p, w, h), q: d.cam.shown(c.q, w, h), b: d.cam.shown(c.b, w, h), ..c }
+        let (l, r) = (std.num.min(std.num.min(on.a.x, on.b.x), std.num.min(on.p.x, on.q.x)), std.num.max(std.num.max(on.a.x, on.b.x), std.num.max(on.p.x, on.q.x)))
+        let (o, u) = (std.num.min(std.num.min(on.a.y, on.b.y), std.num.min(on.p.y, on.q.y)), std.num.max(std.num.max(on.a.y, on.b.y), std.num.max(on.p.y, on.q.y)))
+        if meets(ui.Rect { x: l, y: o, w: r - l + 1.0, h: u - o + 1.0 }, w, h) { all.push((i, on)) }
+    }
+    let from: u64 = 0
+    while from < all.len() {
+        let end = std.num.min(from + LINES_AT_ONCE, all.len())
+        v.canvas_static("l$from", ui.Size { w, h }) { mut ctx =>
+            for n in from..end {
+                let (i, c) = all[n]
+                let e = d.board.edges.get_view(i) ?? continue
+                let on = d.line == .Some(i)
+                let ink = if on { rgb(look.color.blue) } else { rgb(ink_of(e.color, look) ?? look.color.muted) }
+                paint_line(c, e.from_arrow, e.to_arrow, if on { width + 1.0 } else { width }, tip, ink, mut ctx)
+            }
+        }
+        from = end
+    }
+    v.stack("words", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        for (i, c) in all {
+            let label = d.board.edges[i].label.clone()
+            if label.is_empty() || z < 0.3 { continue }
+            let size = name_size(look.text.small.size, z)
+            let m = c.at(0.5)
+            let name = s.kind.kit.cut(label.lines()[0], size, .Body, 260.0 * std.num.max(z, 0.5))
+            let wide = s.kind.kit.width(name, size, .Body) + 2.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: m.x - wide / 2.0 - 6.0, y: m.y - size * 0.85, w: wide + 12.0, h: size * 1.7 }, fill: rgb(look.color.ground), radius: look.space.row_corner })
+            let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { x: m.x - wide / 2.0 - 4.0, y: m.y - size * 0.75, w: wide + 8.0, h: size * 1.5 }, color: rgb(if d.line == .Some(i) { look.color.text } else { ink_of(d.board.edges[i].color, look) ?? look.color.muted }), font: ui.Font.aligned(size, slot(.Body), .Center) })
+        }
+    }
+}
+
+priv fn draw_card(s: State, p: Pane, i: u64, full: ui.Rect, w: f32, h: f32, small: theme.Theme, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let d = p.canvas
+    let z = d.cam.scale
+    let node = d.board.nodes.get_view(i) ?? return
+    let card = d.cards.get_view(i) ?? return
+    let writing = d.writing is .Some(place) && place.ends_with("#${node.id}")
+    // The box that is written in stays in the pane, whatever its place.
+    let at = if writing { s.card_box(p) ?? full } else { full }
+    let own = ink_of(node.color, look)
+    let on = d.chosen.contains(i)
+    let paper = if own is .Some(ink) { blend(c.ground, ink, 0.12) } else { c.ground }
+    let edge = if on || writing { c.blue } else { own ?? c.strong_rule }
+    // A picture keeps its own corners.
+    let corner = if node.what is .File { path, .. } && vault.is_picture(path) { 2.0 } else { theme.CARD_CORNER * std.num.min(z, 1.5) }
+    let win = window_on(at, w, h)
+    let look_at = v.style(ui.Style { clip_children: true })
+    v.stack("c$i", around(win.seen)) { mut v =>
+        v.stack("cut", cut_to(win, look_at)) { mut v =>
+            v.stack("all", moved_in(win)) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, fill: rgb(paper), radius: corner })
+                if z < READABLE && !writing { draw_far_card(s, node, card, at, own, mut v) } else {
+                    let box = text_box(ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, node.what, z)
+                    if head_of(node.what) > 0.0 && !(node.what is .File { path, .. } && vault.is_picture(path)) { draw_card_head(card, at.w, box.y, small, mut v) }
+                    if writing {
+                        v.stack("text", ui.Box { pad: ui.Insets { left: box.x, top: box.y } }) { mut v =>
+                            v.stack("in", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h) }) { mut v => draw_reader(s, p, mut v, .Some(small.clone())) }
+                        }
+                    } else { draw_card_body(s, node, card, at, box, small, mut v) }
+                }
+                // Over what sticks out at the bottom.
+                v.stack("edge", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, fill: ui.Color.clear(), radius: corner, border_w: if on || writing { 2.0 } else { 1.0 }, border_color: rgb(edge) })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_card_head(card: Card, w: f32, high: f32, small: theme.Theme, mut v: ui.View<Msg>) {
+    let pad = small.space.block / theme.Theme.plain().space.block * theme.CARD_PAD
+    let size = theme.TextSize { size: small.text.body.size, line: high }
+    let _ = v.paint_text(card.title, mark_at(pad, std.num.max(w - 2.0 * pad, 1.0), size, rgb(small.color.link), .Bold))
+    rule(0.0, high - small.space.rule, w, small.color.rule, small, mut v)
+}
+
+/// A card from afar: only its name, large enough to read when there is room.
+priv fn draw_far_card(s: State, node: canvas.Node, card: Card, at: ui.Rect, own: Option<u32>, mut v: ui.View<Msg>) {
+    let look = s.look
+    if node.what is .File { path, .. } && s.pics.items.get_view(path) is .Some(.Ready { id, w: pw, h: ph }) {
+        draw_card_picture(id, pw, ph, at, mut v)
+        return
+    }
+    let size = std.num.clamp(at.h * 0.2, 10.0, 15.0)
+    let room = at.w - 10.0
+    if room < 24.0 || at.h < size * 1.3 { return }
+    let lines = std.num.clamp((at.h / (size * 1.4)).floor(), 1.0, 3.0)
+    let wide = s.kind.kit.width(card.title, size, .Body)
+    let rows = std.num.clamp((wide * 1.15 / room).ceil(), 1.0, lines)
+    let name = s.kind.kit.cut(card.title, size, .Body, if rows > 1.0 { room * rows * 0.82 } else { room })
+    let tall = size * 1.4 * rows
+    let ink = if own is .Some(o) { blend(look.color.text, o, 0.35) } else { look.color.text }
+    let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { x: 5.0, y: (at.h - tall) / 2.0, w: room, h: tall }, color: rgb(ink), font: ui.Font.aligned(size, slot(.Body), .Center) })
+}
+
+/// A picture that fills the card as far as its shape lets it.
+priv fn draw_card_picture(id: ui.ImageId, pw: f32, ph: f32, at: ui.Rect, mut v: ui.View<Msg>) {
+    let by = std.num.min(at.w / std.num.max(pw, 1.0), at.h / std.num.max(ph, 1.0))
+    let (w, h) = (pw * by, ph * by)
+    v.stack("picture", ui.Box { pad: ui.Insets { left: (at.w - w) / 2.0, top: (at.h - h) / 2.0 } }) { mut v => v.image("i", ui.Size { w, h }, id) }
+}
+
+priv fn draw_card_body(s: State, node: canvas.Node, card: Card, at: ui.Rect, box: ui.Rect, small: theme.Theme, mut v: ui.View<Msg>) {
+    let quiet = rgb(small.color.muted)
+    let words = match node.what {
+        .File { path, .. } => if vault.is_picture(path) {
+            match s.pics.items.get_view(path) {
+                .Some(.Ready { id, w: pw, h: ph }) => {
+                    draw_card_picture(id, pw, ph, at, mut v)
+                    return
+                }
+                .Some(.Bad { why }) => "Cannot show $path: $why."
+                _ => if s.lib.index.paths.contains(path) { "Loading $path…" } else { "$path is not in the vault." }
+            }
+        } else { card.why.clone() }
+        .Link { url } => url.clone()
+        .Other { name } => "A card of the kind “$name”, which this version cannot show."
+        _ => ""
+    }
+    if !words.is_empty() {
+        let size = small.text.small
+        let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: box.x, y: box.y + small.space.block, w: box.w, h: std.num.max(box.h - small.space.block, 1.0) }, color: quiet, font: font(.Body, size.size) })
+        return
+    }
+    if card.reader.rows.is_empty() { return }
+    v.stack("text", ui.Box { pad: ui.Insets { left: box.x, top: box.y } }) { mut v =>
+        v.stack("in", ui.Box { w: .Fixed(box.w), h: .Fixed(box.h) }) { mut v => draw_card_rows(s, card.reader, small, mut v) }
+    }
+}
+
+/// The dots around a chosen card, and the line that is being pulled.
+priv fn draw_handles(s: State, d: Desk, w: f32, h: f32, mut v: ui.View<Msg>) {
+    if !s.may_edit || d.writing is .Some(_) { return }
+    let look = s.look
+    if d.hold is .Line { from, side, x, y, to } && d.moved {
+        let a = d.board.nodes[from].at.side(side)
+        let (b, end) = match to {
+            .Some(t) => {
+                let near = near_side(d.board.nodes[t].at, x, y)
+                (d.board.nodes[t].at.side(near), near)
+            }
+            .None => (canvas.Spot { x, y }, side.across())
+        }
+        let c = canvas.curve_between(a, side, b, end)
+        let on = canvas.Curve { a: d.cam.shown(c.a, w, h), p: d.cam.shown(c.p, w, h), q: d.cam.shown(c.q, w, h), b: d.cam.shown(c.b, w, h), ..c }
+        v.canvas_static("pulled", ui.Size { w, h }) { mut ctx => paint_line(on, false, true, theme.LINE_WIDTH + 0.5, theme.ARROW, rgb(look.color.blue), mut ctx) }
+    }
+    v.stack("knobs", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        if d.hold is .Line { to: .Some(t), .. } {
+            let _ = v.paint_rect(ui.PaintRect { at: d.cam.rect(d.board.nodes[t].at, w, h), fill: ui.Color.clear(), radius: theme.CARD_CORNER * d.cam.scale, border_w: 2.0, border_color: rgb(look.color.blue) })
+        }
+        if !(d.hold is .Nothing | .Ground { .. }) { return }
+        for n in d.with_knobs() {
+            for side in SIDES {
+                let k = d.cam.shown(d.area(n).side(side), w, h)
+                let r = theme.KNOB
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: k.x - r, y: k.y - r, w: 2.0 * r, h: 2.0 * r }, fill: rgb(look.color.ground), radius: r, border_w: 2.0, border_color: rgb(look.color.blue) })
+            }
+        }
+    }
+}
+
+/// The buttons at the bottom: what can be added, or what can be done with the chosen ones, and the size.
+priv fn draw_canvas_bar(s: State, d: Desk, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = look.text.small.line
+    let slim = s.is_slim()
+    let some = !d.chosen.is_empty() || d.line is .Some(_)
+    let tools: Vec<(str, f32, CanvasAct)> = []
+    if s.may_edit && !some {
+        tools.push(("+ Card", 64.0, .AddText))
+        tools.push(("+ Note", 64.0, .AddFile))
+        tools.push(("+ Group", 70.0, .AddGroup))
+    } else if s.may_edit {
+        tools.push((if d.line is .Some(_) { "Words" } else { "Edit" }, 54.0, .Enter))
+        tools.push(("Delete", 60.0, .Delete))
+        if d.chosen.len() > 1 && !slim { tools.push(("Group", 58.0, .AddGroup)) }
+    }
+    let ink: f32 = if slim { 20.0 } else { 24.0 }
+    let paints = if s.may_edit && some { 7.0 * ink + 8.0 } else { 0.0 }
+    let size: f32 = 28.0 + 50.0 + 28.0 + (if slim { 0.0 } else { 72.0 })
+    let all = size + paints
+    for (_, wide, _) in tools { all += wide }
+    let pad: f32 = 6.0
+    let box = ui.Rect { x: std.num.max((w - all) / 2.0 - pad, 0.0), y: h - line - 2.0 * pad - look.space.sidebar_pad, w: all + 2.0 * pad, h: line + 2.0 * pad }
+    v.stack("bar", around(box)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(pad) })
+        v.row("in", within(box, style)) { mut v =>
+            if paints > 0.0 {
+                let now: Option<canvas.Color> = if d.line is .Some(e) { d.board.edges[e].color } else { d.board.nodes[d.chosen[0]].color }
+                for n in 0..7 {
+                    let color: Option<canvas.Color> = if n == 0 { .None } else { .Some(.Preset { n: n - 1 }) }
+                    v.stack("p$n", ui.Box { w: .Fixed(ink), h: .Fixed(line) }) { mut v =>
+                        let r: f32 = 7.0
+                        let at = ui.Rect { x: ink / 2.0 - r, y: line / 2.0 - r, w: 2.0 * r, h: 2.0 * r }
+                        if now == color { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x - 3.0, y: at.y - 3.0, w: at.w + 6.0, h: at.h + 6.0 }, fill: ui.Color.clear(), radius: r + 3.0, border_w: 1.5, border_color: rgb(look.color.text) }) }
+                        let _ = v.paint_rect(ui.PaintRect { at, fill: if n == 0 { rgb(look.color.ground) } else { rgb(look.card_color(n - 1)) }, radius: r, border_w: if n == 0 { 1.5 } else { 0.0 }, border_color: rgb(look.color.strong_rule) })
+                        v.on_click(.Canvas { act: .Paint { color } })
+                    }
+                }
+                v.stack("gap", ui.Box { w: .Fixed(8.0), h: .Fixed(line) }) { mut _v => }
+            }
+            for (name, wide, act) in tools { draw_tool("t$name", name, wide, true, look, mut v, .Canvas { act }) }
+            draw_tool("less", "−", 28.0, true, look, mut v, .Canvas { act: .Grow { by: 0.8 } })
+            v.stack("size", ui.Box { w: .Fixed(50.0), h: .Fixed(line) }) { mut v =>
+                let _ = v.paint_text("${(d.cam.scale * 100.0 + 0.5).to_u64()}%", mark_to(0.0, 50.0, look.text.small, rgb(look.color.muted), .Body, .Center))
+            }
+            draw_tool("more", "+", 28.0, true, look, mut v, .Canvas { act: .Grow { by: 1.25 } })
+            if !slim { draw_tool("fit", "Show all", 72.0, true, look, mut v, .Canvas { act: .Fit }) }
+        }
+        // What lies under the bar is out of reach here.
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+}

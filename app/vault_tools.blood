@@ -47,11 +47,16 @@ fn State.act_on_vault(mut s: State, act: VaultAct) -> Option<ui.Id> {
         .Merge => {
             let from = s.path()
             if !s.may_edit || from.is_empty() { return .None }
+            if !(sheet_of(from) is .Note) {
+                s.notice = "Only notes can be merged."
+                return .None
+            }
             s.find.on = false
             s.quick.commands = false
             s.quick.tab = false
-            s.search("")
+            s.quick.card = false
             s.tools.merge = from
+            s.search("")
             return .Some(quick_field())
         }
         .Unused { act } => return s.act_on_unused(act)
@@ -181,6 +186,10 @@ fn State.pick_merge(mut s: State, to: str) {
 /// Adds the text of `from` to the end of `to`, points all links there, and moves `from` to the folder .trash, in this order, so
 /// that the words are in the vault at every moment.
 priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save.Notes, vault.Files } {
+    if !(sheet_of(from) is .Note) || !(sheet_of(to) is .Note) {
+        s.notice = "Only notes can be merged."
+        return false
+    }
     let waits = s.waits_for(from)
     if s.waits_for(to) || waits {
         s.jobs.push(.Vault { job: .Merge { from: from.clone(), to: to.clone() } })
@@ -230,6 +239,20 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
             }
         }
         if !changed { missed.push(path.clone()) }
+    }
+    for path in s.lib.others {
+        if !(sheet_of(path) is .Canvas) { continue }
+        for n in 0..TRIES {
+            let text = s.says(path) ?? break
+            let list = canvas_led(from, to, text, { said => m.edits(said, path, path) })
+            if list.is_empty() { break }
+            if s.change_note(path, print_all(text), list) is .Ok(f) {
+                links += list.len()
+                done.push(f)
+                break
+            }
+            if n + 1 == TRIES { missed.push(path.clone()) }
+        }
     }
     let outcome = save.Notes.trash(from)
     let gone = outcome is .Done

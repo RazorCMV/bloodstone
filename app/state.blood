@@ -59,6 +59,7 @@ pub enum Msg {
     FoldTag { row: u64 }
     /// The card that shows where a link leads.
     Peek { act: PeekAct }
+    Canvas { act: CanvasAct }
     CopyDone
     Travel { back: bool }
     Tab { at: u64 }
@@ -148,6 +149,8 @@ pub struct State {
     share: f32 = 0.5
     /// Where reading stopped in each note, and the notes in the order they were last open.
     readings: std.Map<str, state.Spot> = std.Map.new()
+    /// Which part of each canvas was on show.
+    cameras: std.Map<str, Camera> = std.Map.new()
     recent: Vec<str> = []
     /// The notes whose tabs were closed, the last one at the end.
     closed: Vec<str> = []
@@ -258,7 +261,7 @@ fn State.shows(s: State, button: str) -> bool { !s.look.layout.hidden.contains(b
 
 pub fn State.may_show_sections(s: State) -> bool { s.width >= s.look.space.narrow && s.other is .None }
 
-fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.reader.message.is_empty() }
+fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.sheet() is .Note && s.pane.reader.message.is_empty() }
 
 fn State.note_side(s: State, right: bool) -> f32 {
     let sp = s.look.space
@@ -279,12 +282,16 @@ pub fn State.pane_box(s: State, right: bool) -> (f32, f32) {
 
 /// The width a note's text may fill.
 pub fn State.note_width(s: State) -> f32 {
+    if s.card_text() is .Some(at) { return at.w }
     let list = if s.shows_sections() { s.look.space.sections } else { 0.0 }
     std.num.max(s.pane_box(s.right).1 - list - 2.0 * s.note_side(s.right), 120.0)
 }
 
 /// The height a note may fill.
-pub fn State.note_view(s: State) -> f32 { std.num.max(s.height - s.look.space.tabs, 0.0) }
+pub fn State.note_view(s: State) -> f32 {
+    if s.card_text() is .Some(at) { return at.h }
+    std.num.max(s.height - s.look.space.tabs, 0.0)
+}
 
 /// Roughly how wide a tab's title is.
 pub fn State.title_width(s: State, title: str) -> f32 { rich.plain_width(title, .Body, s.kind.kit.adv) * s.look.text.tab.size }
@@ -391,7 +398,7 @@ fn State.close_tab(mut s: State) {
 priv fn State.reopen(mut s: State) {
     while !s.closed.is_empty() {
         let path = try { s.closed.pop()? } catch { std.NotFound { .. } => return }
-        if s.notes().contains(path) {
+        if s.openable().contains(path) {
             s.open(path, "", true)
             return
         }
@@ -424,6 +431,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
 
 /// Loads the wanted note. True when something changed.
 pub fn State.load(mut s: State) -> bool needs { vault.Files } {
+    s.tend_canvas()
     let taken: Option<Goal> = .None
     std.mem.swap(mut taken, mut s.pane.wanted)
     let .Some(goal) = move taken else { return false }
@@ -452,7 +460,8 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
 }
 
 priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault.Files } {
-    if s.may_edit { s.read_draft(path, view) } else {
+    s.pane.canvas = Desk {}
+    if s.may_edit { s.read_draft(path, view) } else if sheet_of(path) is .Canvas { s.read_canvas(path) } else {
         s.pane.reader = match vault.read_note(s.lib.root, path) {
             .Ok(src) => {
                 let r = Reader.open(read_page(src, path, s.lib), view, s.look)
@@ -464,6 +473,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
     }
     s.pane.reader.page.path = path.clone()
     s.pane.board.stale = true
+    s.tend_canvas()
 }
 
 fn cannot_show(why: vault.ReadError) -> str {
@@ -506,7 +516,7 @@ priv fn State.refresh_side(mut s: State, hint: str) needs { vault.Files } {
         return
     }
     if s.pane.wanted is .Some(_) { return }
-    if s.may_edit && s.hear_disk() { return }
+    if s.may_edit && (s.hear_card_disk() || s.hear_disk()) { return }
     let spot = s.pane.reader.spot()
     let folded = s.pane.reader.folded.clone()
     let was_shown = s.pane.reader.message.is_empty()
@@ -522,6 +532,8 @@ priv fn State.refresh_side(mut s: State, hint: str) needs { vault.Files } {
 }
 
 pub fn State.prepare(mut s: State) needs { Ruler } {
+    s.prepare_canvas()
+    let bare = s.wear_card()
     let width = s.note_width()
     let view = s.note_view()
     s.pane.reader.now = s.now
@@ -529,6 +541,7 @@ pub fn State.prepare(mut s: State) needs { Ruler } {
     s.mark_draft()
     s.pane.reader.want_pictures(mut s.pics)
     s.pane.reader.want_scripts(mut s.pics)
+    s.take_off(bare)
 }
 
 /// What to write to disk. Notes that no longer exist are forgotten.
@@ -544,7 +557,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         s.flip()
     }
     let exists: std.Map<str, bool> = std.Map.new()
-    for i in 0..s.lib.notes { exists.insert(s.lib.index.paths[i].clone(), true) }
+    for p in s.openable() { exists.insert(p.clone(), true) }
     let readings: Vec<state.Reading> = []
     for path in s.readings.keys() {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
@@ -604,7 +617,8 @@ priv fn State.side_within(s: State, x: f32) -> f32 {
 fn State.notes(s: State) -> Vec<str> { [s.lib.index.paths[i].clone() for i in 0..s.lib.notes] }
 
 fn State.search(mut s: State, text: str) {
-    let notes = s.notes()
+    // Only a note can take in another one.
+    let notes = if !s.tools.merge.is_empty() { s.notes() } else if s.quick.card { s.lib.index.paths.clone() } else { s.openable() }
     // The open note is no use as the first suggestion.
     let here = s.path()
     let recent = [p.clone() for p in s.recent if p != here]
@@ -621,7 +635,7 @@ priv fn State.show_props(mut s: State) {
 
 priv fn State.pick(mut s: State, hit: u64) {
     s.quick.on = false
-    if s.quick.hits.get_cloned(hit) is .Some(p) { if s.tools.merge.is_empty() { s.open(p, "", s.quick.tab) } else { s.pick_merge(p) } }
+    if s.quick.hits.get_cloned(hit) is .Some(p) { if s.quick.card { s.add_file_card(p) } else if s.tools.merge.is_empty() { s.open(p, "", s.quick.tab) } else { s.pick_merge(p) } }
 }
 
 pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -637,6 +651,7 @@ pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<M
 
 priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let view = s.note_view()
+    if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
         .QuickOpen | .NewTab | .Commands | .Look { act: .Open } if s.ask.on is .Some(_) => {}
@@ -763,6 +778,11 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
+        .Canvas { act } => {
+            let was = s.pane.canvas.writing is .Some(_)
+            s.act_on_canvas(act)
+            if s.pane.canvas.writing is .Some(_) { cmds.focus(s.note_field()) } else if s.quick.on { cmds.focus(quick_field()) } else if s.ask.on is .Some(_) { cmds.focus(ask_field()) } else if was { cmds.focus(ui.Id.none()) }
+        }
         .AskNumber { row, item } => { if s.ask_number(row, item) { cmds.focus(ask_field()) } }
         .KeepValues { row } => s.keep_values(row)
         .CopyDone => {
@@ -819,6 +839,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.quick.commands = false
             s.quick.tab = false
             s.tools.merge = ""
+            s.quick.card = false
             s.search("")
             cmds.focus(quick_field())
         }
@@ -1063,6 +1084,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.may_unlink() { v.key(.Char { ch: 'z' }, ctrl, .Around { act: .Unlink }) }
+    if s.pane.sheet() is .Canvas { draw_canvas_keys(s, mut v) }
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })

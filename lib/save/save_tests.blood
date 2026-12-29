@@ -38,6 +38,23 @@ test "a version the caller has not seen is never replaced" {
     }
 }
 
+test "a canvas is saved, renamed and thrown away as carefully as a note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/Map.canvas", "{}")?
+        assert Notes.write("Map.canvas", "{}", "{ }", true) is .Done
+        assert read("/v/Map.canvas") == "{ }" && read("/b/Map.canvas/newest.canvas") == "{}" && names("/b/Map.canvas")?.len() == 2
+        assert Notes.write("Map.canvas", "{}", "mine", true) == .Changed { theirs: .Some("{ }") }
+        assert Notes.create("Map.canvas", "") is .Failed { .. } && Notes.create("New.canvas", "") is .Done
+        for to in ["Map.md", "Map.canvas.md", "New.canvas", "Map.txt", ".canvas", "../Map.canvas"] { assert Notes.rename("Map.canvas", to) is .Failed { .. } }
+        assert Notes.rename("Map.canvas", "Plan.canvas") is .Done && read("/v/Plan.canvas") == "{ }"
+        for _ in 0..2 {
+            put("/v/Plan.canvas", "x")?
+            assert Notes.trash("Plan.canvas") is .Done
+        }
+        assert names("/v/.trash")? == ["Plan 2.canvas", "Plan.canvas"]
+    }
+}
+
 /// Another program that writes to the note after it was compared and before it is swapped.
 priv layer Rival: std.sys.Fs needs { std.sys.Fs } {
     fn copy_file_with(from: str, to: str, opts: std.sys.CopyOptions) -> u64 fails { std.sys.IoError } {
@@ -54,9 +71,11 @@ test "a write in the last moment is noticed and put back" {
         provide { Rival } {
             provide { Notes.Disk("/v", "/b") } {
                 assert Notes.write("n.md", "base", "mine", false) == .Changed { theirs: .Some("rival") }
+                put("/v/n.canvas", "base")?
+                assert Notes.write("n.canvas", "base", "mine", true) == .Changed { theirs: .Some("rival") }
             }
         }
-        assert read("/v/n.md") == "rival" && names("/v")? == ["n.md"]
+        assert read("/v/n.md") == "rival" && read("/v/n.canvas") == "rival" && names("/v")? == ["n.canvas", "n.md"]
     }
 }
 

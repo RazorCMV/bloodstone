@@ -158,6 +158,14 @@ These are in the command palette (`Cmd+P`).
 
 ![The graph of all notes](docs/images/graph.png)
 
+### Think on a canvas
+
+- Obsidian's `.canvas` files open in a tab. Drag the ground or use the wheel to move, hold `Cmd` with the wheel to zoom, and press `0`
+  to see everything. From afar, cards show only their titles.
+- Double-click the ground for a new card and a card to write in it, with the same live Markdown as in notes. Drag from a dot on
+  a card's side to another card to join them, or to nothing for a new card. A group takes its cards along.
+- Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
+
 ### Write without fighting the file
 
 - Click in a note and type: the block with the cursor shows its Markdown while the rest stays formatted. `Cmd+E` and
@@ -208,6 +216,7 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |
+| `0`, `+`, `-`, arrows, `Enter`, `Delete` | On a canvas: show all, zoom, move the chosen card, edit it, delete it |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |

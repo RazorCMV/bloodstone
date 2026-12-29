@@ -1,0 +1,191 @@
+/// Changes to a canvas as ranges of bytes. What is not changed keeps its place, its order and every field, also unknown ones.
+namespace canvas
+
+/// What to put in a new node.
+@derive(Eq, Show)
+pub struct NewNode { id: str, what: What, at: Area }
+
+priv fn whole(n: f32) -> str { "${(n + if n < 0.0 { -0.5 } else { 0.5 }).to_i64()}" }
+
+priv fn node_text(n: NewNode) -> str {
+    let kind = match n.what {
+        .Text { text } => "\"type\":\"text\",\"text\":${quoted(text)}"
+        .File { path, part } => "\"type\":\"file\",\"file\":${quoted(path)}${if part.is_empty() { "" } else { ",\"subpath\":${quoted(part)}" }}"
+        .Link { url } => "\"type\":\"link\",\"url\":${quoted(url)}"
+        .Group { label, .. } => "\"type\":\"group\",\"label\":${quoted(label)}"
+        .Other { name } => "\"type\":${quoted(name)}"
+    }
+    "{\"id\":${quoted(n.id)},$kind,\"x\":${whole(n.at.x)},\"y\":${whole(n.at.y)},\"width\":${whole(n.at.w)},\"height\":${whole(n.at.h)}}"
+}
+
+/// A name that nothing in the canvas has. The same `seed` gives the same name.
+pub fn Board.free_id(b: Board, seed: u64) -> str {
+    let n = seed
+    loop {
+        n = n.wrapping_add(0x9e3779b97f4a7c15)
+        let z = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z = z ^ (z >> 31)
+        let out = ""
+        for i in 0u64..16 { let d = (z >> (60 - 4 * i)) & 15; out.push("0123456789abcdef"[d..d + 1].clone()) }
+        if !b.src.contains(out) { return out }
+    }
+}
+
+priv fn Board.items(b: Board, name: str) -> Option<u64> { b.root.find(name) }
+
+/// Adds `text` at the end of the list `name`, laid out as the list is.
+priv fn Board.add_item(b: Board, name: str, text: str) -> index.Edit {
+    let deep = if b.src.contains("\n") || b.src.trim_view().is_empty() || b.src.trim_view() == "{}" { "\n\t\t" } else { "" }
+    let out = if deep.is_empty() { "" } else { "\n\t" }
+    let list = "[$deep$text$out]"
+    let .Some(f) = b.items(name) else {
+        let field = "\"$name\":$list"
+        if b.root.fields.is_empty() {
+            let end = if out.is_empty() { "" } else { "\n" }
+            // An empty file, or one that holds only `{}`.
+            return index.Edit { from: if b.root.to == 0 { b.src.len() } else { b.root.from }, to: if b.root.to == 0 { b.src.len() } else { b.root.to }, text: "{$out$field$end}" }
+        }
+        let last = b.root.fields[b.root.fields.len() - 1].value.to
+        return index.Edit { from: last, to: last, text: ",$out$field" }
+    }
+    let all = b.root.fields[f].value
+    let n = all.items.len()
+    if n == 0 { return index.Edit { from: all.from, to: all.to, text: list } }
+    let gap = if n > 1 { b.src[all.items[n - 2].to..all.items[n - 1].from].clone() } else { ",${b.src[all.from + 1..all.items[0].from]}" }
+    index.Edit { from: all.items[n - 1].to, to: all.items[n - 1].to, text: "$gap$text" }
+}
+
+pub fn Board.add_node(b: Board, n: NewNode) -> Vec<index.Edit> { [b.add_item("nodes", node_text(n))] }
+
+/// A line between two nodes, with an arrow at its end.
+pub fn Board.connect(b: Board, id: str, from: u64, from_side: Side, to: u64, to_side: Side) -> Vec<index.Edit> {
+    [b.add_item("edges", "{\"id\":${quoted(id)},\"fromNode\":${quoted(b.nodes[from].id)},\"fromSide\":\"${from_side.name()}\",\"toNode\":${quoted(b.nodes[to].id)},\"toSide\":\"${to_side.name()}\"}")]
+}
+
+/// The bytes that go when some parts of a list of spans go, each with one comma.
+priv fn cut(spans: Vec<(u64, u64)>, gone: Vec<bool>, mut out: Vec<index.Edit>) {
+    let kept: Option<u64> = .None
+    let i: u64 = 0
+    while i < spans.len() {
+        if !gone[i] {
+            kept = .Some(i)
+            i += 1
+            continue
+        }
+        let end = i
+        while end + 1 < spans.len() && gone[end + 1] { end += 1 }
+        let (from, to) = if kept is .Some(k) { (spans[k].1, spans[end].1) } else if end + 1 < spans.len() { (spans[i].0, spans[end + 1].0) } else { (spans[i].0, spans[end].1) }
+        out.push(index.Edit { from, to, text: "" })
+        i = end + 1
+    }
+}
+
+priv fn Board.cut_items(b: Board, name: str, gone: Vec<u64>, mut out: Vec<index.Edit>) {
+    let f = b.items(name) ?? return
+    let items = b.root.fields[f].value.items
+    cut([(j.from, j.to) for j in items], [gone.contains(i) for i in 0..items.len()], mut out)
+}
+
+priv fn in_order(mut all: Vec<index.Edit>) { all.sort_by { a, b => std.Ord.cmp(a.from, b.from) } }
+
+/// Takes nodes away, with every line that touches them.
+pub fn Board.remove_nodes(b: Board, nodes: Vec<u64>) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    b.cut_items("nodes", [b.nodes[n].item for n in nodes], mut out)
+    b.cut_items("edges", [e.item for e in b.edges if nodes.contains(e.from) || nodes.contains(e.to)], mut out)
+    in_order(mut out)
+    out
+}
+
+pub fn Board.remove_edge(b: Board, edge: u64) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    b.cut_items("edges", [b.edges[edge].item], mut out)
+    out
+}
+
+/// Gives one field a new value, written as JSON. Nothing takes the field away.
+priv fn set(src: str, j: Json, name: str, value: Option<str>, mut out: Vec<index.Edit>) {
+    match (j.find(name), value) {
+        (.Some(i), .Some(v)) => {
+            let at = j.fields[i].value
+            if src[at.from..at.to] != v { out.push(index.Edit { from: at.from, to: at.to, text: v.clone() }) }
+        }
+        (.Some(i), .None) => cut([(f.at, f.value.to) for f in j.fields], [n == i for n in 0..j.fields.len()], mut out)
+        (.None, .Some(v)) => {
+            let n = j.fields.len()
+            if n == 0 { return }
+            // The new field stands apart from the last one as the others do.
+            let gap = if n > 1 { src[j.fields[n - 2].value.to..j.fields[n - 1].at].clone() } else { "," }
+            let end = j.fields[n - 1].value.to
+            out.push(index.Edit { from: end, to: end, text: "$gap\"$name\":$v" })
+        }
+        (.None, .None) => ()
+    }
+}
+
+/// The value of the node or line that item `item` of a list is.
+priv fn Board.item(b: Board, name: str, item: u64) -> view Json from { b } {
+    let f = b.root.find(name) ?? 0
+    b.root.fields[f].value.items[item]
+}
+
+/// Moves and resizes nodes. Only numbers that are new are written.
+pub fn Board.place(b: Board, all: Vec<(u64, Area)>) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    for (n, to) in all {
+        let was = b.nodes[n].at
+        let j = b.item("nodes", b.nodes[n].item)
+        for (name, old, new) in [("x", was.x, to.x), ("y", was.y, to.y), ("width", was.w, to.w), ("height", was.h, to.h)] {
+            if old != new { set(b.src, j, name, .Some(whole(new)), mut out) }
+        }
+    }
+    in_order(mut out)
+    out
+}
+
+/// What a text card says, or a group's name.
+pub fn Board.say(b: Board, node: u64, text: str) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    let name = match b.nodes[node].what {
+        .Text { text: old } => if old == text { return out } else { "text" }
+        .Group { label, .. } => if label == text { return out } else { "label" }
+        .Link { url } => if url == text { return out } else { "url" }
+        _ => return out
+    }
+    set(b.src, b.item("nodes", b.nodes[node].item), name, .Some(quoted(text)), mut out)
+    out
+}
+
+/// The words on a line. Without any, the field goes.
+pub fn Board.label(b: Board, edge: u64, text: str) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    if b.edges[edge].label == text { return out }
+    set(b.src, b.item("edges", b.edges[edge].item), "label", if text.is_empty() { .None } else { .Some(quoted(text)) }, mut out)
+    out
+}
+
+pub fn Board.paint_node(b: Board, node: u64, color: Option<Color>) -> Vec<index.Edit> { b.paint("nodes", b.nodes[node].item, color) }
+
+pub fn Board.paint_edge(b: Board, edge: u64, color: Option<Color>) -> Vec<index.Edit> { b.paint("edges", b.edges[edge].item, color) }
+
+priv fn Board.paint(b: Board, name: str, item: u64, color: Option<Color>) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    set(b.src, b.item(name, item), "color", if color is .Some(c) { .Some(quoted(c.text())) } else { .None }, mut out)
+    out
+}
+
+/// Gives file cards that show `from` the path `to`, after the file moved.
+pub fn Board.moved(b: Board, from: str, to: str) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    for n in b.nodes {
+        let name = match n.what {
+            .File { path, .. } => if path == from { "file" } else { continue }
+            .Group { picture, .. } => if picture == from { "background" } else { continue }
+            _ => continue
+        }
+        set(b.src, b.item("nodes", n.item), name, .Some(quoted(to)), mut out)
+    }
+    in_order(mut out)
+    out
+}

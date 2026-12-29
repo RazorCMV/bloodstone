@@ -82,6 +82,8 @@ priv fn mentions(low: str, spaced: str, parts: Vec<str>) -> bool {
 fn Hunt.new(all: vault.Listing) -> Hunt {
     let paths = [e.path.clone() for e in all.entries if e.kind is .Note]
     let h = Hunt { notes: paths.len() }
+    // Canvases and the like stand in the tree as well, and use files.
+    for e in all.entries { if !(e.kind is .Note | .Folder) { paths.push(e.path.clone()) } }
     for p in all.pictures { paths.push(p.clone()) }
     for p in all.others { paths.push(p.clone()) }
     for i in h.notes..paths.len() {

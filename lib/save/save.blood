@@ -86,8 +86,21 @@ priv fn say_why(kind: std.sys.IoKind) -> str {
     }
 }
 
-/// Whether `path` names a note inside the vault, outside hidden folders.
-pub fn is_plain(path: str) -> bool { stays_inside(path) && std.text.lower(path).ends_with(".md") }
+/// What the names of files end in that hold text and may be changed: notes and canvases.
+const WRITTEN: [str; 2] = [".md", ".canvas"]
+
+/// The ending of a file that may be changed, as its name has it, or nothing.
+pub fn ending(path: str) -> Option<str> {
+    let low = std.text.lower(path)
+    for e in WRITTEN { if low.ends_with(e) { return .Some(path[path.len() - e.len()..].clone()) } }
+    .None
+}
+
+/// The ending that a file's old versions get in the backup folder.
+priv fn old_ending(path: str) -> str { std.text.lower(ending(path) ?? ".md") }
+
+/// Whether `path` names a note or a canvas inside the vault, outside hidden folders.
+pub fn is_plain(path: str) -> bool { stays_inside(path) && ending(path) is .Some(_) }
 
 /// The same for a picture. Only this kind is ever written.
 pub fn is_plain_picture(path: str) -> bool { stays_inside(path) && std.text.lower(path).ends_with(".png") }
@@ -198,23 +211,24 @@ priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { std.sy
         // Someone was faster. Their version goes back to its place.
         std.sys.Fs.exchange(spare, at)?
         let ours = try { text_at(spare)? } catch { std.sys.IoError { .. } => .None }
-        if ours is .Some(o) && o == text { let _ = drop_file(spare) } else { put_away(spare, "$backup/$path")? }
+        if ours is .Some(o) && o == text { let _ = drop_file(spare) } else { put_away(spare, backup, path)? }
         return .Changed { theirs: text_at(at)? }
     }
     sync_folder(dir)?
     // Moving the old file, and not a copy of it, also catches a program that still has it open.
-    put_away(spare, "$backup/$path")?
+    put_away(spare, backup, path)?
     .Done
 }
 
 /// Moves a replaced version to the backup folder, as the newest one.
-priv fn put_away(from: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn put_away(from: str, backup: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let to = "$backup/$path/newest${old_ending(path)}"
     try {
-        std.sys.Fs.rename(from, "$folder/newest.md")?
+        std.sys.Fs.rename(from, to)?
     } catch {
         std.sys.IoError { .. } => {
             // On another disk a file cannot be moved.
-            let _ = std.sys.Fs.copy_file_with(from, "$folder/newest.md", std.sys.CopyOptions {})?
+            let _ = std.sys.Fs.copy_file_with(from, to, std.sys.CopyOptions {})?
             let _ = drop_file(from)
         }
     }
@@ -228,11 +242,12 @@ priv fn keep_text(backup: str, path: str, text: str) needs { std.sys.Fs, std.sys
     let folder = "$backup/$path"
     std.sys.Fs.make_dir_all(folder)?
     let name = stamp(std.sys.Clock.wall())
+    let end = old_ending(path)
     let n: u64 = 0
     // Two versions within a second get a number.
-    while std.sys.Fs.exists("$folder/$name-$n.md")? { n += 1 }
-    put_text("$folder/$name-$n.md", text, .CreateNew)?
-    let names = [e.name.clone() for e in std.sys.Fs.list(folder)? if e.name.ends_with(".md") && e.name != "newest.md"]
+    while std.sys.Fs.exists("$folder/$name-$n$end")? { n += 1 }
+    put_text("$folder/$name-$n$end", text, .CreateNew)?
+    let names = [e.name.clone() for e in std.sys.Fs.list(folder)? if e.name.ends_with(end) && e.name != "newest$end"]
     if names.len() <= VERSIONS { return }
     names.sort()
     for i in 0..names.len() - VERSIONS { let _ = drop_file("$folder/${names[i]}") }
@@ -270,6 +285,8 @@ priv fn create_file(at: str, bytes: [u8]) -> Outcome needs { std.sys.Fs } fails 
 priv fn move_note(root: str, from: str, to: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
     if !is_plain(from) { fail std.sys.io(.Invalid, from) }
     let _ = real(root, from)?
+    // A note never turns into something else, or back.
+    if old_ending(from) != old_ending(to) { fail std.sys.io(.Invalid, to) }
     // The note itself moves, also when it is a link.
     let old = "$root/$from"
     let new = free_place(root, to)?

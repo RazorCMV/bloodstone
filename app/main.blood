@@ -115,6 +115,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
             s.now += 1_000_000_000
             return
         }
+        "canvas" | "card" | "group" | "line" | "write" | "far" | "badcanvas" => return s.show_canvas(name)
         "peek" => {
             s.peek_for_picture()
             return

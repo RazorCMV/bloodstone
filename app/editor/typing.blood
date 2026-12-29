@@ -164,7 +164,9 @@ fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
 }
 
 fn State.add_op(mut s: State, op: Op) {
-    let path = s.path()
+    let path = s.writes_in()
+    // What is typed and chosen in notes means nothing elsewhere.
+    if !(sheet_of(path) is .Note) && !(op is .Undo | .Redo | .Save | .Leave) { return }
     if s.may_edit && !path.is_empty() { s.ops.push(Wish { right: s.right, path, op: op.clone() }) }
 }
 
@@ -207,6 +209,7 @@ fn State.read_draft(mut s: State, path: str, view: f32) needs { vault.Files } {
         }
     }
     let i = s.draft_at(path) ?? return
+    if sheet_of(path) is .Canvas { return s.show_board(path, s.drafts[i].doc.to_str()) }
     let page = make_page(s.drafts[i].note, path, s.lib, .None, mut s.inside)
     s.pane.reader = if page.note.blocks.is_empty() { Reader.say("This note is empty. Click here to write.") } else { Reader.open(move page, view, s.look) }
     s.pane.reader.set_props(note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front), PropsShown { open: s.props, may_add: s.may_edit }, s.look, view)
@@ -248,6 +251,7 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
 
 /// Brings the reader up to date with the draft. `always` also when the text is the same.
 fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
+    if sheet_of(s.drafts[i].path) is .Canvas { return s.show_board(s.drafts[i].path.clone(), s.drafts[i].doc.to_str()) }
     let raw: Option<(u64, u64)> = if s.pane.editing { .Some(s.drafts[i].raw_range()) } else { .None }
     let want = Shown { rev: .Some(s.drafts[i].doc.rev()), raw }
     if want == s.pane.shown && !always { return }
@@ -280,11 +284,19 @@ pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
     // The side that lost the keyboard was used first.
     if !others.is_empty() && s.other is .Some(_) {
         s.flip()
-        s.run_side(move others)
+        s.run_dressed(move others)
         s.flip()
     }
-    s.run_side(move mine)
+    s.run_dressed(move mine)
+    s.keep_cards()
     s.keep_step()
+}
+
+/// The text of a card is laid out in the size of the card.
+priv fn State.run_dressed(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Files, Ruler, Board } {
+    let bare = s.wear_card()
+    s.run_side(move ops)
+    s.take_off(bare)
 }
 
 priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Files, Ruler, Board } {
@@ -573,7 +585,7 @@ pub fn State.take_saves(mut s: State, all: bool) -> Vec<SaveJob> {
     // Notes that were only read need not be remembered for ever.
     let here = s.path()
     let there = s.other_path()
-    if s.drafts.len() > 40 { s.drafts.retain() { d => d.path == here || d.path == there || d.is_dirty() || d.sending is .Some(_) } }
+    if s.drafts.len() > 40 { s.drafts.retain() { d => d.path == here || d.path == there || d.card is .Some(_) || d.is_dirty() || d.sending is .Some(_) } }
     out
 }
 
@@ -619,9 +631,9 @@ pub fn State.rescue(mut s: State) -> Vec<str> needs { save.Notes } {
 
 /// Writes `text` as a new note beside `path`, and returns its path.
 pub fn spare_copy(path: str, text: str) -> Option<str> needs { save.Notes } {
-    let stem = path[0..path.len() - 3].clone()
+    let (stem, end) = (without_ending(path), ending_of(path))
     for n in 1..100 {
-        let to = if n == 1 { "$stem (my version).md" } else { "$stem (my version $n).md" }
+        let to = if n == 1 { "$stem (my version)$end" } else { "$stem (my version $n)$end" }
         if save.Notes.create(to, text) is .Done { return .Some(to) }
     }
     .None

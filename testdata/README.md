@@ -35,6 +35,9 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `Live code.md` | code from a file: the same, changed, moved, without a copy, missing, outside the vault |
 | `Runnable code.md` | blocks that can run, one without an end, one with an error, one that cannot run |
 | `Steps.md` | shown step by step; a flowchart, a change and a drawing that play |
+| `Garden board.canvas` | groups, every kind of card, lines with words and colours, written as Obsidian writes it |
+| `Canvas from another app.canvas` | unknown fields and kinds, a node without a place, a missing note |
+| `Damaged.canvas` | cut off; must be refused and left alone |
 | `Emoji 🌱 in name.md` | joined emoji, also in the file name |
 | `Other scripts.md` | must not crash |
 | `Very long line.md` | 3,000 words in one line, then 5,000 letters without a space |

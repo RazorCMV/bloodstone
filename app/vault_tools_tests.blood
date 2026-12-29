@@ -134,6 +134,7 @@ test "two notes become one, with all links, and one step makes them two again" {
         provide { save.Notes.Disk("/e", "/b") } {
             put("/e/deep/to.md", "First\r\n")
             put("/e/links.md", "[[n]] [[n#Part|p]] `[[n]]`")
+            put("/e/b.canvas", "{\"nodes\":[{\"id\":\"1\",\"type\":\"file\",\"file\":\"n.md\",\"x\":0,\"y\":0,\"width\":9,\"height\":9},{\"id\":\"2\",\"type\":\"text\",\"text\":\"see [[n]]\",\"x\":0,\"y\":20,\"width\":9,\"height\":9}]}")
             let s = desk("---\ntags: x\n---\n\n# Part\nSee [o](other.md)\n\n")
             s.refresh(vault.list_all("/e"))
             settle_all(mut s)
@@ -142,6 +143,7 @@ test "two notes become one, with all links, and one step makes them two again" {
             ask_and_wait(mut s, .Vault { act: .Merge })
             assert s.quick.on && !s.quick.hits.contains("n.md") || s.tools.merge == "n.md"
             ask_and_wait(mut s, .QuickType { text: "to" })
+            assert !s.quick.hits.contains("b.canvas")
             let at = s.quick.hits.find_index() { h => h == "deep/to.md" } ?? 99
             ask_and_wait(mut s, .QuickPick { hit: at })
             assert s.ask.on is .Some(_) && on_disk("/e/n.md") is .Some(_)
@@ -149,10 +151,12 @@ test "two notes become one, with all links, and one step makes them two again" {
             assert on_disk("/e/n.md") is .None && on_disk("/e/.trash/n.md") is .Some(_)
             assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
             assert on_disk("/e/links.md") is .Some(t) && t == "[[to]] [[to#Part|p]] `[[n]]`"
+            assert on_disk("/e/b.canvas") is .Some(t) && t.contains("\"file\":\"deep/to.md\"") && t.contains("see [[to]]")
             assert s.path() == "deep/to.md" && s.tree.find("n.md") is .None
             ask_and_wait(mut s, .Unrename)
             assert on_disk("/e/n.md") is .Some(t) && t == "---\ntags: x\n---\n\n# Part\nSee [o](other.md)\n\n"
             assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n"
+            assert on_disk("/e/b.canvas") is .Some(t) && t.contains("\"file\":\"n.md\"") && t.contains("see [[n]]")
             assert on_disk("/e/links.md") is .Some(t) && t == "[[n]] [[n#Part|p]] `[[n]]`"
             // Quick open opens notes again.
             ask_and_wait(mut s, .QuickOpen)

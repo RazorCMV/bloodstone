@@ -47,7 +47,7 @@ fn State.put_name(mut s: State, i: u64, hit: u64) {
     if from > at { return }
     let title = file_title(path)
     // The short name, unless it leads to another note.
-    let name = if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { path[0..path.len() - 3].clone() }
+    let name = if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { without_ending(path) }
     let closed = s.drafts[i].text()[at..].starts_with("]]")
     s.drafts[i].go(from, false)
     s.drafts[i].go(if closed { at + 2 } else { at }, true)
@@ -65,7 +65,9 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
     let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
     let y = if top + m.at.h + h > s.note_view() && top > h { top - h } else { top + m.at.h }
     let x = std.num.min(m.at.x, s.note_width() - w)
-    v.stack("names", around(ui.Rect { x: x + s.pane_box(s.right).0 + s.note_side(s.right), y: y + look.space.tabs, w, h })) { mut v =>
+    // Where the text itself begins: the note's corner, or that of the card being written.
+    let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
+    v.stack("names", around(ui.Rect { x: std.num.max(x + s.pane_box(s.right).0 + left, 0.0), y: y + look.space.tabs + down, w, h })) { mut v =>
         let style = v.style(ui.Style { pad: ui.Insets.all(look.space.quick_pad), radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.strong_rule)) })
         v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
             for i in 0..n.list.hits.len() {

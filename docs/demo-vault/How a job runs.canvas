@@ -1,0 +1,23 @@
+{
+	"nodes":[
+		{"id":"13b5bfe96f3e2fe4","type":"group","label":"Taking work in","color":"5","x":-60,"y":-80,"width":620,"height":620},
+		{"id":"c68271a63ddbc431","type":"group","label":"Doing it","color":"4","x":700,"y":-80,"width":960,"height":640},
+		{"id":"8a5da52ed126447d","type":"file","file":"Architecture/API.md","x":-20,"y":-40,"width":540,"height":280},
+		{"id":"981c1e7b3795da18","type":"text","text":"### The one rule\n\nA job is written down **before** the caller gets an answer. If the process dies a moment later, the work is still there.","color":"5","x":-20,"y":320,"width":540,"height":180},
+		{"id":"a9d1cbf71942327e","type":"file","file":"Architecture/Job queue.md","x":740,"y":-40,"width":460,"height":300},
+		{"id":"e2eff6c2dafd909d","type":"file","file":"Decisions/Why at least once.md","x":740,"y":320,"width":460,"height":180},
+		{"id":"b61822e8357dcaff","type":"text","text":"## Worker\n\n1. Take a lease\n2. Do the work\n3. Delete the row\n\n```sql\nfor update skip locked\n```","color":"4","x":1320,"y":-40,"width":300,"height":300},
+		{"id":"f58e6a506c76fc2c","type":"text","text":"**After five tries** a job goes to the dead list, and a person looks at it.","color":"1","x":1320,"y":360,"width":300,"height":160},
+		{"id":"a53108f7543b75ad","type":"file","file":"Runbooks/Queue is stuck.md","x":1320,"y":640,"width":300,"height":220},
+		{"id":"531e70a6745d07a8","type":"text","text":"| Question | Answer |\n|---|---|\n| Twice? | Yes, so work must be repeatable |\n| In order? | No |\n| Lost? | Never |","x":-20,"y":620,"width":540,"height":220}
+	],
+	"edges":[
+		{"id":"2f5b913a60290dee","fromNode":"8a5da52ed126447d","fromSide":"right","toNode":"a9d1cbf71942327e","toSide":"left","label":"insert"},
+		{"id":"a4a43dbbf07cf05e","fromNode":"a9d1cbf71942327e","fromSide":"right","toNode":"b61822e8357dcaff","toSide":"left","label":"lease"},
+		{"id":"d3443c2b4c7b938b","fromNode":"b61822e8357dcaff","fromSide":"bottom","toNode":"f58e6a506c76fc2c","toSide":"top","label":"fails","color":"1"},
+		{"id":"7d9606d45412909b","fromNode":"f58e6a506c76fc2c","fromSide":"bottom","toNode":"a53108f7543b75ad","toSide":"top"},
+		{"id":"d48b3c8e3a74bc55","fromNode":"a9d1cbf71942327e","fromSide":"bottom","toNode":"e2eff6c2dafd909d","toSide":"top"},
+		{"id":"2923e8b0aff7baac","fromNode":"981c1e7b3795da18","fromSide":"right","toNode":"e2eff6c2dafd909d","toSide":"left","color":"5"},
+		{"id":"620dc75c6ee2a5c0","fromNode":"981c1e7b3795da18","fromSide":"bottom","toNode":"531e70a6745d07a8","toSide":"top"}
+	]
+}

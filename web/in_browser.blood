@@ -137,10 +137,10 @@ layer HeldSaves(store: u64): save.Notes {
         defer { std.hot.box_put<Store>(store, move st) }
         let .Some(text) = st.notes.get_cloned(path) else { return .Failed { why: "it no longer exists" } }
         let _ = st.notes.remove(path)
-        let name = file_title(path)
+        let (name, end) = (file_title(path), ending_of(path))
         let n: u64 = 1
-        while st.notes.contains(if n == 1 { ".trash/$name.md" } else { ".trash/$name $n.md" }) { n += 1 }
-        st.notes.insert(if n == 1 { ".trash/$name.md" } else { ".trash/$name $n.md" }, text)
+        while st.notes.contains(if n == 1 { ".trash/$name$end" } else { ".trash/$name $n$end" }) { n += 1 }
+        st.notes.insert(if n == 1 { ".trash/$name$end" } else { ".trash/$name $n$end" }, text)
         st.changed = true
         .Done
     }
@@ -148,7 +148,7 @@ layer HeldSaves(store: u64): save.Notes {
     fn keep(path: str, text: str) -> save.Outcome {
         let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
         defer { std.hot.box_put<Store>(store, move st) }
-        st.notes.insert(".trash/${file_title(path)} before.md", text.clone())
+        st.notes.insert(".trash/${file_title(path)} before${ending_of(path)}", text.clone())
         st.changed = true
         .Done
     }
