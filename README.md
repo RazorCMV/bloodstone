@@ -140,6 +140,13 @@ text("In", years, "years")
   `Escape` start and stop keyboard writing.
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion and
   pasted pictures.
+- Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.
+- Headings and list items fold; what is folded is remembered by the app and never written into the note.
+- Footnotes are numbered, shown at the end, and lead there and back.
+- Stars keep notes above the file tree, beside Obsidian's own bookmarks, which are only read.
+- Chosen text can move to a new note that leaves a link or shows itself in place (command palette).
+- A word count with reading time, and a view with only the note.
+- Any note becomes one web page with its pictures, diagrams and formulas inside, as a new file in `~/Downloads`. Print it or save a PDF from the browser.
 - Saves by itself after a short pause, with `Cmd+S` to save now. A dot on the tab means something is not saved yet.
 - If another program changed the same note, the app shows both versions and asks before replacing anything. Every
   replaced version goes to `~/.local/state/bloodstone/backup/`; a deleted note goes to `.trash/` in the vault.
@@ -187,6 +194,9 @@ text("In", years, "years")
 | `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |
 | `Cmd+;` | Add a property |
+| `Cmd+Alt+[`, `Cmd+Alt+]` | Fold or unfold the section; fold or unfold everything |
+| `Cmd+Shift+Enter` | Only the note, without sidebar and tabs (`Escape` leaves) |
+| `Cmd+Shift+B` | Star the note, or take the star away |
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |

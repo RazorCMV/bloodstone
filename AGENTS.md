@@ -25,7 +25,7 @@
   - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodstone-mcp`. Run it after
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
 - **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`,
-  `state`, `save`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
+  `state`, `save`, `export`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
   `motion_steps`); `app/` holds the window; `mcp/` is the program agents start.
   Colours and sizes come from `lib/theme` only.
 - **Small windows:** below `space.slim` (640) `State.is_slim` lays the sidebar over the note (`State.drawer`, `--show drawer`), makes rows
@@ -79,6 +79,12 @@
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
+- **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
+  `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
+  and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
+  `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|tags|templates|stars|focus|extract` draws them.
+- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
+  or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.
