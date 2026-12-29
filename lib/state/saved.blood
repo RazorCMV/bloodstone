@@ -17,6 +17,8 @@ pub struct Saved {
     props: bool = false
     /// Nothing moves.
     still: bool = false
+    /// The month in the sidebar: 1 is shown, 2 is hidden, and 0 leaves it to the vault.
+    calendar: u64 = 0
     tabs: Vec<str> = []
     active: u64 = 0
     /// The tabs of the side without the keyboard, if the window has two.

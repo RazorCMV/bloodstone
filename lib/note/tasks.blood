@@ -249,3 +249,10 @@ pub fn Task.time(t: Task, today: i64) -> (When, Option<i64>) {
     if g.due is .None && g.planned is .None && day <= today { return (.Someday, .None) }
     (if day <= today { .Today } else { .Next }, .Some(if day < today { g.due ?? today } else { day }))
 }
+
+/// The day a task shows: when it was done, or else when it is due, planned or may begin.
+pub fn Signs.day(g: Signs, done: bool) -> Option<i64> {
+    if done && g.finished is .Some(_) { return g.finished }
+    if g.due is .Some(_) { return g.due }
+    if g.planned is .Some(_) { g.planned } else { g.begins }
+}
