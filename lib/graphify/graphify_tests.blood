@@ -18,6 +18,11 @@ test "a map is read, and what does not fit is left out" {
     assert m.has_ideas()
 }
 
+test "a version is read, also below a warning" {
+    assert said_version("  warning: old\ngraphify 0.9.17\n") == "0.9.17" && said_version("no").is_empty() && said_version("graphify $(rm)").is_empty()
+    assert is_early("0.9.17") && is_early("0.8.200") && is_early("") && !is_early("0.9.137") && !is_early("1.0.0") && !is_early("0.10.1")
+}
+
 test "damaged maps are refused" {
     for text in ["", "{", "[]", "{\"nodes\": [{\"id\": \"a\"", "{\"links\": []}", "{\"nodes\": 5}"] { assert read_map(std.bytes.of_str(text), "/v", false) is .Err(_) }
 }
@@ -38,7 +43,7 @@ test "the program is found where a Mac app does not look, and never made up" {
 }
 
 /// A folder with a pretended Graphify that tells what it was given.
-priv fn try_it(name: str, script: str) -> (News, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn try_it(name: str, script: str) -> (News, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let top = "/tmp/bloodstone-graphify-$name-${std.perf.now_ns()}"
     std.sys.Fs.make_dir_all("$top/bin")?
     std.sys.Fs.make_dir_all("$top/v")?
@@ -49,15 +54,15 @@ priv fn try_it(name: str, script: str) -> (News, str) needs { std.sys.Process, s
     let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
     let said = make_map(Job { root: "$top/v", place: Place { home: top.clone(), path: "$top/bin", out: "$top/out" } }, ends)
     ends.release()
-    let told = try { std.sys.Fs.read_text("$top/out/told")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    let told: Option<str> = try { std.sys.Fs.read_text("$top/out/told")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
     std.sys.Fs.remove_tree(top)?
-    (move said, told)
+    (move said, told ?? "")
 }
 
 test "it gets no keys, writes outside the vault, and its trouble is told" {
     provide { std.sys.Host } {
-        let (said, told) = try_it("good", "env > \"$$GRAPHIFY_OUT/told\"; echo \"$$1 $$2\" >> \"$$GRAPHIFY_OUT/told\"; echo '{\"nodes\": []}' > \"$$GRAPHIFY_OUT/graph.json\"")?
-        assert said is .Done { map } && map.dots.is_empty() && !map.own
+        let (said, told) = try_it("good", "[ \"$$1\" = --version ] && echo 'graphify 0.9.137' && exit; env > \"$$GRAPHIFY_OUT/told\"; echo \"$$*\" >> \"$$GRAPHIFY_OUT/told\"; echo '{\"nodes\": []}' > \"$$GRAPHIFY_OUT/graph.json\"")?
+        assert said is .Done { map } && map.dots.is_empty() && !map.own && map.version == "0.9.137" && map.old
         assert told.contains("update /tmp/") && !told.contains("KEY") && !told.contains("USER=")
         let (bad, _) = try_it("bad", "exit 3")?
         assert bad is .Trouble { .. }

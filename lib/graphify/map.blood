@@ -20,9 +20,9 @@ pub struct Dot { title: str, kind: Kind, path: str, line: u64 = 0, group: Option
 @derive(Eq, Show)
 pub struct Tie { a: u64, b: u64, sure: bool = true, how: str = "" }
 
-/// `version` is empty when an older Graphify did not write it. `own` is a map that was already in the vault.
+/// `version` is empty when an older Graphify did not write it; `old` then tells that a newer one would find more. `own` is a map that was already in the vault.
 @derive(Eq, Show)
-pub struct Map { version: str = "", own: bool = false, dots: Vec<Dot> = [], ties: Vec<Tie> = [], names: Vec<(u64, str)> = [] }
+pub struct Map { version: str = "", old: bool = false, own: bool = false, dots: Vec<Dot> = [], ties: Vec<Tie> = [], names: Vec<(u64, str)> = [] }
 
 /// No map may be larger. One of 3,000 notes has 7 MB.
 pub const MOST_BYTES: u64 = 96 * 1024 * 1024
@@ -31,7 +31,10 @@ const MOST_TIES: u64 = 600000
 const MOST_TITLE: u64 = 160
 
 /// A word of an object, or nothing when it is missing or something else.
-priv fn word(c: std.json.Cursor, key: str) -> str { try { c.opt_str(key)? ?? "" } catch { std.json.Bad { .. } => "" } }
+priv fn word(c: std.json.Cursor, key: str) -> str {
+    let found: Option<str> = try { c.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    found ?? ""
+}
 
 priv fn number(c: std.json.Cursor, key: str) -> Option<u64> { try { c.opt_u64(key)? } catch { std.json.Bad { .. } => .None } }
 
@@ -77,12 +80,19 @@ priv fn kind_of(c: std.json.Cursor, label: str, path: str) -> Kind {
     if read { .Part } else { .Idea }
 }
 
+/// Which version made a map.
+pub fn version_of(bytes: [u8]) -> str {
+    let about: Option<std.json.Cursor> = try { std.json.Cursor.new(bytes).opt_field("graph")? } catch { std.json.Bad { .. } => .None }
+    if about is .Some(g) { version_in(word(g, "graphify_version")) } else { "" }
+}
+
 /// Reads a map. `root` is the vault, because some maps have whole paths.
 pub fn read_map(bytes: [u8], root: str, own: bool) -> Result<Map, str> {
     let out = Map { own }
     try {
         let c = std.json.Cursor.new(bytes)
-        if c.opt_field("graph")? is .Some(g) { out.version = version_in(word(g, "graphify_version")) }
+        out.version = version_of(bytes)
+        out.old = out.version.is_empty()
         let at: std.Map<str, u64> = std.Map.new()
         let nodes = c.opt_field("nodes")? ?? return .Err("it has no notes")
         while nodes.next_elem()? is .Some(n) {
@@ -112,7 +122,7 @@ pub fn read_map(bytes: [u8], root: str, own: bool) -> Result<Map, str> {
 }
 
 /// Only digits, letters, dots and signs, because it is shown.
-priv fn version_in(text: str) -> str {
+fn version_in(text: str) -> str {
     if text.len() > 24 { return "" }
     for i in 0..text.len() { let c = text.byte(i); if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '+' { return "" } }
     text.clone()

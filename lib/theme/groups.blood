@@ -16,6 +16,13 @@ pub fn Theme.groups(t: Theme) -> [u32; 8] {
     if red > blue { ON_BLOOD } else { ON_DARK }
 }
 
+/// A colour on the way from `a` to `b`.
+pub fn between(a: u32, b: u32, share: f32) -> u32 {
+    let ((r, g, l), (x, y, z)) = (parts(a), parts(b))
+    let mix = [r + (x - r) * share, g + (y - g) * share, l + (z - l) * share]
+    (mix[0].to_u32() << 16) | (mix[1].to_u32() << 8) | mix[2].to_u32()
+}
+
 priv fn linear(x: f32) -> f32 { if x <= 10.0 { x / 255.0 / 12.92 } else { std.f32.pow((x / 255.0 + 0.055) / 1.055, 2.4) } }
 
 /// How bright a colour is, as the rules for contrast count it.
