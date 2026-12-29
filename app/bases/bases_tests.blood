@@ -3,10 +3,10 @@ namespace bloodsidian
 
 priv const BASE: str = "views:\n  - type: table\n    name: All\n    order: [file.name, done, size, due]\n  - type: list\n    name: Names\n    order: [file.name]\n"
 
-priv fn file_text(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" } }
+fn file_text(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" } }
 
 /// A vault with a base, three notes, and a note that shows the base.
-priv fn base_shelf() -> State needs { std.sys.Fs, vault.Files } {
+fn base_shelf() -> State needs { std.sys.Fs, vault.Files } {
     put("/v/A.md", "---\ndone: false\nsize: 3\n---\nWords, [[B]]\n")
     put("/v/B.md", "---\ndone: true\nsize: 12\ndue: 2026-05-01\n---\n")
     put("/v/In/C.md", "Nothing\n")
@@ -18,7 +18,7 @@ priv fn base_shelf() -> State needs { std.sys.Fs, vault.Files } {
     s
 }
 
-priv fn settle_base(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn settle_base(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     for _ in 0..3 {
         let _ = s.run_jobs()
         s.run_ops()
@@ -34,12 +34,12 @@ priv fn settle_base(mut s: State) needs { vault.Files, Ruler, Board, save.Notes,
     }
 }
 
-priv fn do_base(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn do_base(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
     settle_base(mut s)
 }
 
-priv fn names(s: State, at: u64) -> str {
+fn names(s: State, at: u64) -> str {
     let q = s.bases.sheets.get_view(at) ?? return "none"
     std.text.join([base.bare_name(s.bases.world.files[q.table.rows[k].file].path) for k in q.shown.order], " ")
 }

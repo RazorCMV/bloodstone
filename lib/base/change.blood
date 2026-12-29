@@ -1,0 +1,328 @@
+/// Changes which properties a view shows, their order, and what it is sorted by: only those lines of the file, and nothing else.
+/// Every change is read again, and refused when anything else came out differently.
+namespace base
+
+/// Lines that belong together: what is written above an item, and the item.
+priv struct Item { lead: Vec<str>, own: Vec<str> }
+
+/// A setting of a view in the lines of a file: the line of its name, and where it ends. `deep` is how far the name is moved in.
+priv struct Place { at: u64, end: u64, deep: u64 }
+
+const CANNOT: str = "This base is written in a way that cannot be changed here. Change it in its file."
+
+priv fn lead_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == ' ' { n += 1 }
+    n
+}
+
+/// Whether a line says something, and is no comment.
+priv fn says(line: str) -> bool {
+    let text = line.trim()
+    !text.is_empty() && !text.starts_with("#")
+}
+
+priv fn unlined(n: Node) -> Node {
+    let shape: Shape = match n.shape {
+        .Items { all } => .Items { all: [unlined(one) for one in all] }
+        .Table { keys, all } => .Table { keys: keys.clone(), all: [unlined(one) for one in all] }
+        _ => n.shape.clone()
+    }
+    Node { line: 0, shape }
+}
+
+/// Everything in a base but one setting of one view.
+priv fn without(top: Node, view: u64, key: str) -> Node {
+    let out = unlined(top)
+    if out.shape is .Table { keys, all } {
+        let parts = all.clone()
+        for i in 0..keys.len() {
+            if keys[i] != "views" { continue }
+            let .Items { all: views } = parts[i].shape.clone() else { continue }
+            if view >= views.len() { continue }
+            if views[view].shape.clone() is .Table { keys: names, all: each } {
+                let left: Vec<str> = []
+                let kept: Vec<Node> = []
+                for k in 0..names.len() {
+                    if names[k] == key { continue }
+                    left.push(names[k].clone())
+                    kept.push(each[k].clone())
+                }
+                views[view] = Node { line: 0, shape: .Table { keys: left, all: kept } }
+            }
+            parts[i] = Node { line: 0, shape: .Items { all: views } }
+        }
+        return Node { line: 0, shape: .Table { keys: keys.clone(), all: parts } }
+    }
+    out
+}
+
+/// Words that YAML may read as something else than a word.
+priv fn is_sign_word(low: str) -> bool { match low { "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n" => true, _ => false } }
+
+/// A name as it is written in a base. What YAML could take for something else gets quotes.
+priv fn written(id: str) -> str {
+    let name = if id.starts_with("note.") { id[5..].clone() } else { id.clone() }
+    // A property may itself be called `file.name`.
+    if id.starts_with("note.") && (name.starts_with("note.") || name.starts_with("file.") || name.starts_with("formula.")) { name = id.clone() }
+    let low = std.text.lower(name)
+    let plain = !name.is_empty() && name.trim() == name && !is_sign_word(low)
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = c >= 128 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ' ')) { plain = false }
+    }
+    if plain { name } else { "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+}
+
+/// Where a view stands: its first line, the line behind its last one, and how far its settings are moved in.
+priv fn place_of(lines: Vec<str>, first: u64) -> Option<Place> {
+    if first >= lines.len() { return .None }
+    let deep = lead_of(lines[first])
+    while deep + 1 < lines[first].len() && lines[first].byte(deep) == '-' && lines[first].byte(deep + 1) == ' ' {
+        deep += 1
+        while deep < lines[first].len() && lines[first].byte(deep) == ' ' { deep += 1 }
+    }
+    let end = first + 1
+    for i in first + 1..lines.len() {
+        if !says(lines[i]) { continue }
+        if lead_of(lines[i]) < deep || lines[i].trim() == "---" || lines[i].trim() == "..." { break }
+        end = i + 1
+    }
+    .Some(Place { at: first, end, deep })
+}
+
+priv fn setting_in(lines: Vec<str>, view: Place, key: str) -> Option<Place> {
+    for i in view.at..view.end {
+        if !says(lines[i]) || (i > view.at && lead_of(lines[i]) != view.deep) { continue }
+        let text = lines[i][view.deep..].trim()
+        if !(key_of(text, 0) is .Ok(.Some((name, _))) && name == key) { continue }
+        let end = i + 1
+        for k in i + 1..view.end {
+            if !says(lines[k]) { continue }
+            if lead_of(lines[k]) == view.deep && !is_item(lines[k].trim()) { break }
+            end = k + 1
+        }
+        return .Some(Place { at: i, end, deep: view.deep })
+    }
+    .None
+}
+
+/// The items of a list that stands below its name.
+priv fn items_in(lines: Vec<str>, p: Place) -> (Vec<Item>, u64) {
+    let out: Vec<Item> = []
+    let deep: Option<u64> = .None
+    let lead: Vec<str> = []
+    for i in p.at + 1..p.end {
+        let line = lines[i]
+        if !says(line) {
+            lead.push(line.clone())
+            continue
+        }
+        let at = lead_of(line)
+        if at == (deep ?? at) && is_item(line.trim()) {
+            deep = .Some(at)
+            out.push(Item { lead: lead.clone(), own: [line.clone()] })
+            lead = []
+        } else if !out.is_empty() {
+            let last = out.len() - 1
+            for l in lead { out[last].own.push(l.clone()) }
+            lead = []
+            out[last].own.push(line.clone())
+        }
+    }
+    (out, deep ?? p.deep + 2)
+}
+
+/// The lines of a list again: `own[i]` is the old item that comes next, or new lines. Comments above an item that is gone stay.
+priv struct Next { old: Option<u64>, own: Vec<str> }
+
+priv fn relist(old: Vec<Item>, all: Vec<Next>) -> Vec<str> {
+    let used = [false for _ in 0..old.len()]
+    for n in all { if n.old is .Some(k) { used[k] = true } }
+    let leads = [i.lead.clone() for i in old]
+    let homeless: Vec<str> = []
+    for k in 0..old.len() {
+        if !used[k] {
+            for l in old[k].lead { homeless.push(l.clone()) }
+            continue
+        }
+        if !homeless.is_empty() {
+            for l in old[k].lead { homeless.push(l.clone()) }
+            leads[k] = homeless
+            homeless = []
+        }
+    }
+    let out: Vec<str> = []
+    for n in all {
+        if n.old is .Some(k) { for l in leads[k] { out.push(l.clone()) } }
+        for l in n.own { out.push(l.clone()) }
+    }
+    for l in homeless { out.push(l.clone()) }
+    out
+}
+
+/// Puts the setting `key` of a view into the text: `flow` for one that stands in brackets, `list` for one with lines of its own.
+priv struct Setting { key: str, flow: str, fresh: Vec<Vec<str>> }
+
+priv fn moved_in(deep: u64, text: str) -> str { "${" ".repeat(deep)}$text" }
+
+/// Behind the name of a setting: where its value starts in the line.
+priv fn value_at(line: str, deep: u64, key: str) -> u64 {
+    let at = deep
+    // The name may stand in quotes. Its colon is the first one behind it.
+    let from = (line[deep..].find(key) ?? 0) + key.len()
+    at += from + (line[deep + from..].find(":") ?? 0) + 1
+    while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    std.num.min(at, line.len())
+}
+
+priv fn put_setting(src: str, view: u64, set: Setting, pick: Vec<Option<u64>>, turn: Vec<Option<bool>>) -> Result<str, str> {
+    let cannot: Result<str, str> = .Err(CANNOT)
+    let top = match read_yaml(src) { .Ok(n) => n, .Err(t) => return .Err(t.text()) }
+    let .Some(Node { shape: .Items { all: views }, .. }) = top.at("views") else { return .Err("This base has no views of its own yet, so there is nothing to change.") }
+    if view >= views.len() || views[view].line == 0 { return cannot }
+    let returns = src.contains("\r\n")
+    let lines: Vec<str> = [l.clone() for l in src.replace("\r\n", "\n").split("\n")]
+    // Both kinds of line ends in one file cannot be put back as they were.
+    if returns && src.replace("\r\n", "").contains("\n") { return cannot }
+    let v = place_of(lines, views[view].line - 1) ?? return cannot
+    let from = v.end
+    let to = v.end
+    let news: Vec<str> = []
+    if setting_in(lines, v, set.key) is .Some(p) {
+        from = p.at
+        to = p.end
+        let line = lines[p.at]
+        let at = value_at(line, v.deep, set.key)
+        let rest = line[at..].clone()
+        if rest.starts_with("[") {
+            let end = match read_flow(rest, 0, 0, 0) { .Ok((_, end)) => end, .Err(_) => return cannot }
+            news = ["${line[0..at]}[${set.flow}]${rest[end..]}"]
+        } else if !rest.is_empty() && !rest.starts_with("#") { return cannot } else {
+            let (old, deep) = items_in(lines, p)
+            let all: Vec<Next> = []
+            for i in 0..pick.len() {
+                let own: Vec<str> = [moved_in(deep, l) for l in set.fresh[i]]
+                let k = pick[i] ?? {
+                    all.push(Next { old: .None, own })
+                    continue
+                }
+                if k >= old.len() { return cannot }
+                if turn[i] is .Some(down) { own = turned(old[k].own, down) ?? own } else { own = old[k].own.clone() }
+                all.push(Next { old: .Some(k), own })
+            }
+            let below = relist(old, all)
+            if all.is_empty() {
+                // The name goes as well, but not when a comment would go with it.
+                if !rest.is_empty() || !below.is_empty() { news.push("${line[0..at].trim_end()} []${if rest.is_empty() { "" } else { " $rest" }}") }
+                // A view cannot begin with nothing behind its dash.
+                else if p.at == v.at { return cannot }
+            } else { news.push(line.clone()) }
+            for l in below { news.push(l.clone()) }
+        }
+    } else {
+        if pick.is_empty() { return .Ok(src.clone()) }
+        news.push(moved_in(v.deep, "${set.key}:"))
+        for own in set.fresh { for l in own { news.push(moved_in(v.deep + 2, l)) } }
+    }
+    let out: Vec<str> = []
+    for i in 0..from { out.push(lines[i].clone()) }
+    for l in news { out.push(l.clone()) }
+    for i in to..lines.len() { out.push(lines[i].clone()) }
+    let text = std.text.join(out, if returns { "\r\n" } else { "\n" })
+    // Nothing else may have changed.
+    let after = match read_yaml(text) { .Ok(n) => n, .Err(_) => return cannot }
+    if without(after, view, set.key) != without(top, view, set.key) { return cannot }
+    .Ok(text)
+}
+
+/// The lines of an item of `sort:` with the other direction, or nothing when it has none.
+priv fn turned(own: Vec<str>, down: bool) -> Option<Vec<str>> {
+    let out = own.clone()
+    for i in 0..own.len() {
+        let line = own[i]
+        let at = (line.find("direction:") ?? continue) + 10
+        while at < line.len() && (line.byte(at) == ' ' || is_quote(line.byte(at))) { at += 1 }
+        let end = at
+        while end < line.len() && std.text.is_ascii_alnum(line.byte(end)) { end += 1 }
+        if end == at { return .None }
+        out[i] = "${line[0..at]}${if down { "DESC" } else { "ASC" }}${line[end..]}"
+        return .Some(out)
+    }
+    .None
+}
+
+/// Shows these properties in a view, in this order. They are named in full, as in `Column.id`.
+pub fn with_order(src: str, view: u64, ids: Vec<str>) -> Result<str, str> {
+    if ids.is_empty() { return .Err("A view must show at least one property.") }
+    let b = match read_base(src) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    let v = b.views.get_cloned(view) ?? return .Err(CANNOT)
+    if v.trouble is .Some(t) { return .Err(t.text()) }
+    let words = [written(id) for id in ids]
+    let has = has_list(src, view, "order")
+    let used: Vec<u64> = []
+    let pick: Vec<Option<u64>> = []
+    for id in ids {
+        let k: Option<u64> = .None
+        if has { for i in 0..v.order.len() { if k is .None && v.order[i].id == id && !used.contains(i) { k = .Some(i) } } }
+        if k is .Some(i) { used.push(i) }
+        pick.push(k)
+    }
+    let set = Setting { key: "order", flow: std.text.join(words, ", "), fresh: [["- $w"] for w in words] }
+    let out = match put_setting(src, view, set, pick, [Option<bool>.None for _ in 0..ids.len()]) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    let now = match read_base(out) { .Ok(b) => b, .Err(_) => return .Err(CANNOT) }
+    if view >= now.views.len() || [c.id.clone() for c in now.views[view].order] != ids { return .Err(CANNOT) }
+    .Ok(out)
+}
+
+/// Sorts a view by these properties, each up or down (true).
+pub fn with_sort(src: str, view: u64, by: Vec<(str, bool)>) -> Result<str, str> {
+    let b = match read_base(src) { .Ok(b) => b, .Err(t) => return .Err(t.text()) }
+    let v = b.views.get_cloned(view) ?? return .Err(CANNOT)
+    if v.trouble is .Some(t) { return .Err(t.text()) }
+    let has = has_list(src, view, "sort")
+    let pick: Vec<Option<u64>> = []
+    let turn: Vec<Option<bool>> = []
+    let flow: Vec<str> = []
+    let fresh: Vec<Vec<str>> = []
+    let used: Vec<u64> = []
+    for (id, down) in by {
+        let word = written(id)
+        let way: str = if down { "DESC" } else { "ASC" }
+        flow.push("{property: $word, direction: $way}")
+        fresh.push(["- property: $word", "  direction: $way"])
+        let k: Option<u64> = .None
+        if has { for i in 0..v.sort.len() { if k is .None && v.sort[i].0.id == id && !used.contains(i) { k = .Some(i) } } }
+        if k is .Some(i) { used.push(i) }
+        turn.push(if k is .Some(i) && v.sort[i].1 != down { .Some(down) } else { .None })
+        pick.push(k)
+    }
+    let set = Setting { key: "sort", flow: std.text.join(flow, ", "), fresh }
+    let out = match put_setting(src, view, set, pick, turn) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    let now = match read_base(out) { .Ok(b) => b, .Err(_) => return .Err(CANNOT) }
+    if view >= now.views.len() || [(c.id.clone(), down) for (c, down) in now.views[view].sort] != by { return .Err(CANNOT) }
+    .Ok(out)
+}
+
+/// Whether a setting is there with something in it. Without it a view has values that stand nowhere.
+priv fn has_list(src: str, view: u64, key: str) -> bool {
+    let .Ok(top) = read_yaml(src) else { return false }
+    if top.at("views") is .Some(n) && n.shape is .Items { all } && view < all.len() && all[view].at(key) is .Some(l) && l.shape is .Items { all: each } { !each.is_empty() } else { false }
+}
+
+/// What a view can show: its own columns first, then every property of the notes, the formulas, and what is known of files.
+pub fn Base.choices(b: Base, v: View, props: Vec<str>) -> Vec<(str, str)> {
+    let ids = [c.id.clone() for c in v.order]
+    for p in props { ids.push("note.$p") }
+    for f in b.formulas.names { ids.push("formula.$f") }
+    for f in FILE_FIELDS { if f != "file" && f != "properties" { ids.push("file.$f") } }
+    let seen: std.Map<str, bool> = std.Map.new()
+    let out: Vec<(str, str)> = []
+    for id in ids {
+        if seen.contains(id) { continue }
+        seen.insert(id.clone(), true)
+        if b.column(id, 0) is .Ok(c) { out.push((c.id, c.name)) }
+    }
+    out
+}

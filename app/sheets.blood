@@ -10,7 +10,7 @@ pub fn sheet_of(path: str) -> TabKind {
 }
 
 /// The ending of a file that can be written, or that of a note.
-fn ending_of(path: str) -> str { save.ending(path) ?? ".md" }
+fn ending_of(path: str) -> str { save.ending(path) ?? if sheet_of(path) is .Base { ".base" } else { ".md" } }
 
 /// A path without `.md` or another ending that the app knows.
 fn without_ending(path: str) -> str { path[0..path.len() - (save.ending(path) ?? if sheet_of(path) is .Base { ".base" } else { "" }).len()].clone() }
