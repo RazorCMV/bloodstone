@@ -167,9 +167,17 @@ test "git is not started before the user says that the repository is theirs" {
         assert s.git.jobs.is_empty() && !s.git.busy
         for j in s.more.past.jobs { assert !(j is .Git { .. }) }
         assert !s.to_save().git_mine
+        ask_for(mut s, .Git { act: .Close })
+        s.ask(.Delete { path: "dev.md" })
+        ask_for(mut s, .Git { act: .Open })
+        assert !s.git.on
+        s.ask.on = .None
         ask_for(mut s, .Git { act: .Open })
         ask_for(mut s, .Git { act: .Enter })
-        assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Status { .. } && s.to_save().git_mine
+        assert !s.more.git_mine && s.git.jobs.is_empty()
+        s.touched = false
+        ask_for(mut s, .Git { act: .Mine })
+        assert s.touched && s.git.jobs.len() == 1 && s.git.jobs[0] is .Status { .. } && s.to_save().git_mine
         let t = dev_desk()
         t.restore(s.to_save())
         ask_for(mut t, .Git { act: .Open })

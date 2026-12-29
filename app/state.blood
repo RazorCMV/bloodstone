@@ -788,7 +788,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .StopRun => s.stop_run()
         .Git { act } => {
             let was = s.git.on
-            let to = act is .Show { .. } || act is .Mine || act is .Enter
+            let to = act is .Show { .. } || act is .Mine
             s.act_on_git(act)
             if s.git.on && s.git.part is .Changes && (to || !was) { cmds.focus(git_field()) }
             if s.git.on && (to || !was) && !(s.git.part is .Changes) { cmds.focus(ui.Id.none()) }
@@ -1103,7 +1103,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Escape, plain, .Git { act: .Close })
         v.key(.Up, plain, .Git { act: .Step { down: false } })
         v.key(.Down, plain, .Git { act: .Step { down: true } })
-        v.key(.Enter, plain, .Git { act: .Enter })
+        // Agreeing takes a press on its button, so that an Enter meant for something else never agrees.
+        if !(s.git.part is .Ask) { v.key(.Enter, plain, .Git { act: .Enter }) }
         return
     }
     if s.looks.on {
