@@ -1,0 +1,152 @@
+/// Queries in the app: answers in the note, new ones after a change, and ticking a task in a result.
+namespace bloodsidian
+
+priv fn query_shelf() -> State needs { std.sys.Fs, vault.Files } {
+    put("/v/Beds.md", "---\nsize: 3\n---\n- [ ] Dig [due:: 2026-05-01]\n- [x] Rest\n")
+    put("/v/In/Pots.md", "---\nsize: 5\n---\n> - [ ] Buy clay\n\n[[Beds]]\n")
+    put("/v/Look.md", "Top `= length([[Beds]].file.inlinks)` end\n\n```dataview\nTABLE size FROM \"\" WHERE size SORT size DESC\n```\n\n```dataview\nTASK WHERE !completed\n```\n\nEnd\n")
+    put("/v/Shows.md", "![[Look]]\n")
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/v", vault.list_all("/v"), move kind, 1200.0, 800.0)
+    s.may_edit = true
+    s
+}
+
+priv fn settle_query(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..60 {
+        let _ = s.run_jobs()
+        s.run_ops()
+        let _ = s.load()
+        s.run_ops()
+        s.prepare()
+        let _ = s.run_days()
+        let _ = s.run_bases()
+        let _ = s.run_queries()
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        s.now += 20_000_000
+    }
+}
+
+/// The words on show, a line for each block.
+priv fn seen(s: State) -> str {
+    let out: Vec<str> = []
+    for b in s.pane.reader.page.note.blocks { out.push(if b.cells.is_empty() { b.text.plain.clone() } else { std.text.join([c.plain.clone() for c in b.cells], " ") }) }
+    std.text.join(out, "|")
+}
+
+priv fn file_says(path: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" } }
+
+test "a note shows the answers to its queries, and new ones after a change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = query_shelf()
+            s.open("Look.md", "", false)
+            settle_query(mut s)
+            assert seen(s) == "Top 1 end|File (2) size Pots 5 Beds 3|Buy clay  (Pots)|Dig due: 2026-05-01  (Beds)|End"
+            assert !s.run_queries() && !s.waits_for_queries()
+            // Another program changes a note.
+            put("/v/Beds.md", "---\nsize: 9\n---\n- [ ] Dig\n- [ ] Rest\n")
+            s.heard(["Beds.md"])
+            settle_query(mut s)
+            assert seen(s) == "Top 1 end|File (2) size Beds 9 Pots 5|Buy clay  (Pots)|Dig  (Beds)|Rest  (Beds)|End"
+            // A note that is new, and the list of files read again.
+            put("/v/New.md", "---\nsize: 1\n---\n[[Beds]]\n")
+            s.refresh(vault.list_all("/v"))
+            assert seen(s).starts_with("Top 1 end|File (2)")
+            settle_query(mut s)
+            assert seen(s).starts_with("Top 2 end|File (3) size Beds 9 Pots 5 New 1")
+            assert file_says("/v/Look.md").starts_with("Top `= length([[Beds]].file.inlinks)` end\n\n```dataview\nTABLE")
+        }
+    }
+}
+
+test "ticking a task in a result changes the note it came from" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = query_shelf()
+            let before = file_says("/v/Look.md")
+            s.open("Look.md", "", false)
+            settle_query(mut s)
+            let t = s.pane.reader.page.tick_at(2) ?? dataview.Tick { block: 0, path: "", start: 0, raw: "" }
+            assert t.path == "In/Pots.md" && t.raw == "> - [ ] Buy clay"
+            let act: TasksAct = .TurnAt { path: t.path.clone(), raw: t.raw.clone(), start: t.start }
+            let _ = update(mut s, .Tasks { act: act.clone() }, ui.Cmds.new<Msg>())
+            settle_query(mut s)
+            assert file_says("/v/In/Pots.md") == "---\nsize: 5\n---\n> - [x] Buy clay\n\n[[Beds]]\n"
+            assert seen(s).ends_with("|Dig due: 2026-05-01  (Beds)|End")
+            assert file_says("/v/Look.md") == before
+            // The same click again finds nothing to change.
+            let _ = update(mut s, .Tasks { act: act.clone() }, ui.Cmds.new<Msg>())
+            settle_query(mut s)
+            assert file_says("/v/In/Pots.md").contains("- [x] Buy clay") && s.notice.contains("left alone")
+            s.may_edit = false
+            let one: TasksAct = .TurnAt { path: "Beds.md", raw: "- [ ] Dig [due:: 2026-05-01]", start: 18 }
+            let _ = update(mut s, .Tasks { act: one }, ui.Cmds.new<Msg>())
+            settle_query(mut s)
+            assert file_says("/v/Beds.md").contains("- [ ] Dig")
+        }
+    }
+}
+
+test "queries work in notes inside notes, and while one side writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = query_shelf()
+            s.open("Shows.md", "", false)
+            settle_query(mut s)
+            assert seen(s) == "Look|Top 1 end|File (2) size Pots 5 Beds 3|Buy clay  (Pots)|Dig due: 2026-05-01  (Beds)|End"
+            s.open("Look.md", "", false)
+            settle_query(mut s)
+            // With the cursor in it, a query shows how it is written.
+            let i = s.open_draft() ?? 0
+            s.pane.editing = true
+            s.drafts[i].go(s.drafts[i].text().find("size FROM") ?? 0, false)
+            s.show_draft(i, true)
+            settle_query(mut s)
+            assert seen(s).contains("```dataview\nTABLE size FROM")
+            s.drafts[i].type_text("size AS big, ")
+            s.show_draft(i, true)
+            s.drafts[i].go(0, false)
+            s.show_draft(i, true)
+            settle_query(mut s)
+            assert seen(s).contains("|File (2) big size Pots 5 5 Beds 3 3|")
+            // Typing a task here shows it in its own query.
+            s.drafts[i].go(s.drafts[i].text().find("End") ?? 0, false)
+            s.drafts[i].type_text("- [ ] Mine\n\n")
+            s.show_draft(i, true)
+            settle_query(mut s)
+            assert seen(s).contains("|Mine|")
+        }
+    }
+}
+
+test "a click behind an answer between words finds its place in the text" {
+    let src = "Top `= this.a` end **b** ``= this.c`` z\n"
+    let page = Page {}
+    let lib = Library {}
+    for (q, a) in [("this.a", "a long answer"), ("this.c", "")] { lib.answers.insert(Asked { path: "a.md", kind: "=", src: q.clone() }.key(), dataview.Answer { blocks: [note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: a.clone() } }] }) }
+    let b = note.read(src).blocks[0].clone()
+    fill_inline(mut page, mut b.text, "a.md", lib)
+    assert b.text.plain == "Top a long answer end b  z" && page.asks.len() == 2
+    let at = b.trace(src, 0)
+    assert at[4] == 4 && at[b.text.plain.find("end") ?? 0] == (src.find("end") ?? 1) && at[b.text.plain.find("b ") ?? 0] == (src.find("b**") ?? 1)
+}
+
+test "queries that make no sense say so, and scripts are only shown" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = query_shelf()
+            put("/v/Bad.md", "```dataviewjs\ndv.list()\n```\n\n```dataview\nLIST WHERE hash(1)\n```\n\n```query\na OR b\n```\n\n```query\nclay\n```\n\n```tasks\nnot done\nshort\n```\n\n`= hash(this.x)` `= 1 + 1`\n")
+            s.refresh(vault.list_all("/v"))
+            s.open("Bad.md", "", false)
+            settle_query(mut s)
+            let all = seen(s)
+            assert all.starts_with("This is a script for the Dataview plugin. Scripts in notes are not run here.|dv.list()|This query cannot be shown: the function hash() is not supported here.|LIST WHERE hash(1)|This search cannot be shown: “OR” is not supported here.|a OR b|")
+            assert all.contains("|Bad|") && all.contains("|Pots|") && all.contains("|2 tasks|") && all.ends_with("= hash(this.x) (the function hash() is not supported here) = 1 + 1")
+            assert s.web_page().contains("Buy clay") && s.web_page().contains("dv.list()")
+        }
+    }
+}

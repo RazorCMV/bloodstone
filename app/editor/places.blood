@@ -53,6 +53,7 @@ priv fn Reader.host(r: Reader, block: u64) -> Option<u64> {
     let b = r.page.note.blocks.get_view(block) ?? return .None
     if !r.page.note.is_embedded(b) { return .None }
     if b.group is .Some(own) && r.page.note.groups[own].kind is .Feet { return .Some(b.start) }
+    if r.page.note.is_found(b) { return .Some(b.start) }
     for back in 0..=block {
         let t = r.page.note.blocks.get_view(block - back) ?? break
         if !(t.kind is .Title) { continue }

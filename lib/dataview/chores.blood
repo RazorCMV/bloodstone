@@ -1,0 +1,675 @@
+/// The queries of the Tasks plugin: a filter, an order or a group on each line.
+namespace dataview
+
+@derive(Copy, Eq, Show)
+pub enum Which { Due, Planned, Begins, Finished, Made, Dropped, Happens }
+
+@derive(Copy, Eq, Show)
+pub enum How { On, Before, After, UpTo, From }
+
+@derive(Copy, Eq, Show)
+pub enum Part { Path, Folder, Root, FileName, Description, Heading, Tags, Recurrence, StatusName }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Todo, Going, Waiting, Done, Dropped }
+
+@derive(Eq, Show)
+pub enum Rule {
+    IsDone { on: bool }
+    Day { which: Which, how: How, from: i64, to: i64 }
+    HasDay { which: Which, on: bool }
+    Has { part: Part, words: str, on: bool }
+    Fits { part: Part, src: str, flags: str, on: bool }
+    /// Ranks go from 1, the highest, to 6. `turn` is -1 for above and 1 for below.
+    Rank { n: u64, turn: i64, on: bool }
+    Repeats { on: bool }
+    HasTags { on: bool }
+    Outer
+    Status { kind: Kind, on: bool }
+    Not { one: Vec<Rule> }
+    Both { two: Vec<Rule> }
+    Either { two: Vec<Rule> }
+    Odd { two: Vec<Rule> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum By { Status, Kind, Day { which: Which }, Part { part: Part }, Rank, Urgency, Repeats, BackLink }
+
+@derive(Eq, Show)
+pub struct Chores {
+    rules: Vec<Rule> = []
+    sort: Vec<(By, bool)> = []
+    group: Vec<(By, bool)> = []
+    limit: Option<u64> = .None
+    each: Option<u64> = .None
+    /// What the plugin was told to leave out of the lines.
+    hidden: Vec<str> = []
+    short: bool = false
+    tree: bool = false
+}
+
+/// What the plugin's settings add to every query.
+@derive(Eq, Show)
+pub struct Habits { filter: str = "", query: str = "" }
+
+/// A task as the plugin sees it.
+pub struct Chore { at: u64, n: u64, signs: note.Signs, made: Option<i64>, dropped: Option<i64>, kind: Kind, done: bool, tags: Vec<str>, urgency: f64 = 0.0 }
+
+/// Fills in `{{query.file.path}}` and the like for the note at `path`.
+priv fn fill_places(line: str, path: str) -> str fails { Unclear } {
+    if !line.contains("{{") { return line.clone() }
+    let folder = std.path.parent(path) ?? ""
+    let bare = base.bare_name(path)
+    let known: [(str, str); 7] = [
+        ("query.file.path", path.clone()), ("query.file.pathWithoutExtension", if folder.is_empty() { bare.clone() } else { "$folder/$bare" })
+        ("query.file.folder", if folder.is_empty() { "/" } else { "$folder/" }), ("query.file.root", root_of(path)), ("query.file.filename", base.last_part(path))
+        ("query.file.filenameWithoutExtension", bare.clone()), ("query.file.name", bare)
+    ]
+    let out = line.clone()
+    for (name, v) in known { out = out.replace("{{$name}}", v).replace("{{ $name }}", v) }
+    if out.contains("{{") { fail unclear("a place such as ${out[out.find("{{") ?? 0..].clone()} is not known here") }
+    out
+}
+
+fn root_of(path: str) -> str { let cut = path.find("/") ?? return "/"; "${path[0..cut]}/" }
+
+/// Reads a `tasks` block in the note at `path`. `today` counts days from 1970.
+pub fn read_chores(src: str, path: str, today: i64, habits: Habits) -> Chores fails { Unclear } {
+    if src.len() > QUERY_BYTES { fail unclear("it is too long") }
+    let out = Chores {}
+    let lines = lines_of(src)
+    if !habits.query.is_empty() && !lines.any({ l => std.text.ascii_lower_str(l) == "ignore global query" }) {
+        for l in lines_of(habits.query) { read_line(fill_places(l, path)?, today, mut out)? }
+    }
+    for l in lines { read_line(fill_places(l, path)?, today, mut out)? }
+    if !habits.filter.is_empty() { out.rules.push(.Has { part: .Description, words: "\u{1}${habits.filter}", on: true }) }
+    out
+}
+
+/// The lines without comments. A `\` at the end of one joins it to the next.
+priv fn lines_of(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = false
+    for raw in src.lines() {
+        let l = raw.trim()
+        let more = l.ends_with("\\") && !l.ends_with("\\\\")
+        if more { l = l[0..l.len() - 1].trim() }
+        if open {
+            let last = out.len() - 1
+            out[last] = "${out[last]} $l".trim()
+        } else { out.push(l) }
+        open = more
+    }
+    [l.clone() for l in out if !l.is_empty() && !l.starts_with("#")]
+}
+
+priv fn read_line(line: str, today: i64, mut out: Chores) fails { Unclear } {
+    let low = std.text.ascii_lower_str(line)
+    if low == "ignore global query" { return }
+    if low == "short" || low == "short mode" { out.short = true; return }
+    if low == "full" || low == "full mode" { out.short = false; return }
+    if low.starts_with("limit ") {
+        let rest = low[6..].trim()
+        let each = false
+        for w in ["groups to ", "groups "] { if rest.starts_with(w) { rest = rest[w.len()..].trim(); each = true; break } }
+        if rest.starts_with("to ") { rest = rest[3..].trim() }
+        for w in [" tasks", " task"] { if rest.ends_with(w) { rest = rest[0..rest.len() - w.len()].trim() } }
+        let n = try { std.num.parse_u64(rest)? } catch { std.Malformed { .. } | std.Overflow { .. } => fail unclear("“$line” needs a number") }
+        if each { out.each = .Some(n) } else { out.limit = .Some(n) }
+        return
+    }
+    if low.starts_with("hide ") || low.starts_with("show ") {
+        let what = low[5..].trim()
+        let hide = low.starts_with("hide ")
+        if what == "tree" { out.tree = !hide; return }
+        if what == "urgency" && !hide { fail unclear("“$line” is not supported here") }
+        for known in ["backlink", "backlinks", "priority", "cancelled date", "created date", "start date", "scheduled date", "due date", "done date", "recurrence rule", "tags", "task count", "edit button", "postpone button", "toolbar", "urgency", "nested backlink", "group count", "id", "depends on", "on completion"] {
+            if known != what { continue }
+            if (what == "id" || what == "depends on" || what == "on completion" || what == "group count") && hide != (what == "group count") { fail unclear("“$line” is not supported here") }
+            if hide { out.hidden.push(what) } else { out.hidden = [h.clone() for h in out.hidden if h != what] }
+            return
+        }
+        fail unclear("“$line” is not known here")
+    }
+    if low.starts_with("sort by ") { return out.sort.push(read_by(low[8..].trim(), line)?) }
+    if low.starts_with("group by ") {
+        let by = read_by(low[9..].trim(), line)?
+        if by.0 is .Urgency { fail unclear("“$line” is not supported here") }
+        return out.group.push(by)
+    }
+    out.rules.push(read_rule(line, today, 0)?)
+}
+
+priv fn read_by(text: str, line: str) -> (By, bool) fails { Unclear } {
+    let back = text.ends_with(" reverse")
+    let name = if back { text[0..text.len() - 8].trim() } else { text.clone() }
+    let by: By = match name {
+        "status" => .Status
+        "status.type" => .Kind
+        "status.name" => .Part { part: .StatusName }
+        "due" => .Day { which: .Due }
+        "scheduled" => .Day { which: .Planned }
+        "start" => .Day { which: .Begins }
+        "done" => .Day { which: .Finished }
+        "created" => .Day { which: .Made }
+        "cancelled" => .Day { which: .Dropped }
+        "happens" => .Day { which: .Happens }
+        "path" => .Part { part: .Path }
+        "folder" => .Part { part: .Folder }
+        "root" => .Part { part: .Root }
+        "filename" => .Part { part: .FileName }
+        "description" => .Part { part: .Description }
+        "heading" => .Part { part: .Heading }
+        "tag" | "tags" => .Part { part: .Tags }
+        "recurrence" => .Part { part: .Recurrence }
+        "priority" => .Rank
+        "urgency" => .Urgency
+        "recurring" => .Repeats
+        "backlink" => .BackLink
+        _ => fail unclear("“$line” is not supported here")
+    }
+    (by, back)
+}
+
+const WHICH: [(str, Which); 9] = [("due", .Due), ("scheduled", .Planned), ("starts", .Begins), ("start", .Begins), ("done", .Finished), ("created", .Made), ("cancelled", .Dropped), ("happens", .Happens), ("completed", .Finished)]
+const PARTS: [(str, Part); 10] = [("path", .Path), ("folder", .Folder), ("root", .Root), ("filename", .FileName), ("description", .Description), ("heading", .Heading), ("tags", .Tags), ("tag", .Tags), ("recurrence", .Recurrence), ("status.name", .StatusName)]
+
+/// One filter, or several in brackets with AND, OR, XOR and NOT.
+priv fn read_rule(line: str, today: i64, deep: u64) -> Rule fails { Unclear } {
+    if deep > 30 { fail unclear("it has too many brackets") }
+    let c = line.byte(0)
+    if c == '(' || c == '[' || c == '{' || c == '"' || line.starts_with("NOT ") || line.starts_with("NOT(") || line.starts_with("NOT[") { return read_mix(line, today, deep)? }
+    let low = std.text.ascii_lower_str(line)
+    match low {
+        "done" => return .IsDone { on: true }
+        "not done" => return .IsDone { on: false }
+        "is recurring" => return .Repeats { on: true }
+        "is not recurring" => return .Repeats { on: false }
+        "has tags" | "has tag" => return .HasTags { on: true }
+        "no tags" | "no tag" => return .HasTags { on: false }
+        "exclude sub-items" => return .Outer
+        _ => {}
+    }
+    for (name, which) in WHICH {
+        if low == "no $name date" { return .HasDay { which, on: false } }
+        if low == "has $name date" { return .HasDay { which, on: true } }
+        if low.starts_with("$name ") {
+            let rest = low[name.len() + 1..].trim()
+            let how: How = .On
+            for (words, h) in [("on or before ", How.UpTo), ("in or before ", How.UpTo), ("on or after ", How.From), ("in or after ", How.From), ("before ", How.Before), ("after ", How.After), ("on ", How.On), ("in ", How.On)] {
+                // `in two weeks` is a day, and `in this week` is not.
+                if !rest.starts_with(words) || (words == "in " && read_days(rest, today) is .Some(_)) { continue }
+                rest = rest[words.len()..].trim()
+                how = h
+                break
+            }
+            let (from, to) = read_days(rest, today) ?? fail unclear("the date in “$line” is not understood here")
+            return .Day { which, how, from, to }
+        }
+    }
+    for (name, part) in PARTS {
+        if !low.starts_with("$name ") { continue }
+        let rest = low[name.len() + 1..].trim()
+        for (words, on) in [("includes ", true), ("include ", true), ("does not include ", false), ("do not include ", false)] {
+            if rest.starts_with(words) {
+                let from = low.len() - rest.len() + words.len()
+                return .Has { part, words: line[from..].trim(), on }
+            }
+        }
+        for (words, on) in [("regex matches ", true), ("regex does not match ", false)] {
+            if !rest.starts_with(words) { continue }
+            let src = line[low.len() - rest.len() + words.len()..].trim()
+            let end = src.len()
+            while end > 1 && src.byte(end - 1) != '/' { end -= 1 }
+            if !src.starts_with("/") || end < 3 { fail unclear("the pattern in “$line” needs a / at both ends") }
+            let flags = src[end..].clone()
+            for i in 0..flags.len() { if flags.byte(i) != 'i' && flags.byte(i) != 'u' && flags.byte(i) != 'g' { fail unclear("the flags in “$line” are not known here") } }
+            return .Fits { part, src: src[1..end - 1].clone(), flags: if flags.contains("i") { "i" } else { "" }, on }
+        }
+    }
+    if low.starts_with("priority is ") {
+        let rest = low[12..].trim()
+        let turn: i64 = 0
+        let on = true
+        if rest.starts_with("above ") { turn = -1; rest = rest[6..].trim() } else if rest.starts_with("below ") { turn = 1; rest = rest[6..].trim() } else if rest.starts_with("not ") { on = false; rest = rest[4..].trim() }
+        let n: u64 = match rest { "highest" => 1, "high" => 2, "medium" => 3, "none" => 4, "low" => 5, "lowest" => 6, _ => fail unclear("“$line” is not known here") }
+        return .Rank { n, turn, on }
+    }
+    if low.starts_with("status.type is ") {
+        let rest = low[15..].trim()
+        let on = !rest.starts_with("not ")
+        if !on { rest = rest[4..].trim() }
+        let kind: Kind = match rest { "todo" => .Todo, "in_progress" => .Going, "on_hold" => .Waiting, "done" => .Done, "cancelled" => .Dropped, _ => fail unclear("“$line” is not known here") }
+        return .Status { kind, on }
+    }
+    if low.starts_with("filter by function") || low.starts_with("sort by function") || low.starts_with("group by function") { fail unclear("“${line[0..low.find(" by ") ?? 0]} by function” is a script, and scripts in notes are never run") }
+    fail unclear("“$line” is not supported here")
+}
+
+/// `NOT` first, then `XOR`, `AND` and `OR`.
+priv fn read_mix(line: str, today: i64, deep: u64) -> Rule fails { Unclear } {
+    let all: Vec<Rule> = []
+    let signs: Vec<str> = []
+    let i: u64 = 0
+    loop {
+        while i < line.len() && line.byte(i) == ' ' { i += 1 }
+        let not = false
+        while line[i..].starts_with("NOT") && i + 3 < line.len() && !std.text.is_ascii_alnum(line.byte(i + 3)) {
+            not = !not
+            i += 3
+            while i < line.len() && line.byte(i) == ' ' { i += 1 }
+        }
+        if i >= line.len() { fail unclear("a filter is missing at the end of “$line”") }
+        let open = line.byte(i)
+        let close: u8 = match open { '(' => ')', '[' => ']', '{' => '}', '"' => '"', _ => fail unclear("each filter in “$line” needs brackets around it") }
+        let n: u64 = 1
+        let end = i + 1
+        while end < line.len() {
+            let c = line.byte(end)
+            if c == close { n -= 1; if n == 0 { break } } else if c == open { n += 1 }
+            end += 1
+        }
+        if end >= line.len() { fail unclear("a bracket in “$line” is not closed") }
+        let inner = line[i + 1..end].trim()
+        if inner.is_empty() { fail unclear("there is nothing between two brackets in “$line”") }
+        let one = read_rule(inner, today, deep + 1)?
+        all.push(if not { .Not { one: [move one] } } else { one })
+        i = end + 1
+        while i < line.len() && line.byte(i) == ' ' { i += 1 }
+        if i >= line.len() { break }
+        let found: str = ""
+        for w in ["AND", "OR", "XOR"] { if line[i..].starts_with(w) { found = w.clone() } }
+        if found.is_empty() { fail unclear("“${line[i..]}” is not understood; it needs AND, OR or XOR in capitals") }
+        i += found.len()
+        signs.push(found)
+        if all.len() > 200 { fail unclear("it has too many parts") }
+    }
+    for sign in ["XOR", "AND", "OR"] {
+        let n: u64 = 0
+        while n < signs.len() {
+            if signs[n] != sign { n += 1; continue }
+            let two: Vec<Rule> = [all[n].clone(), all[n + 1].clone()]
+            all[n] = if sign == "XOR" { .Odd { two } } else if sign == "AND" { .Both { two } } else { .Either { two } }
+            let _ = all.remove(n + 1) ?? .Outer
+            let _ = signs.remove(n) ?? ""
+        }
+    }
+    all[0].clone()
+}
+
+priv fn number_word(s: str) -> Option<i64> {
+    let names = ["a", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+    for i in 0..names.len() { if names[i] == s { return .Some(if i == 0 { 1 } else { i.to_i64() }) } }
+    if s == "an" { return .Some(1) }
+    let n = try { std.num.parse_i64(s)? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if n >= 0 && n < 100000 { .Some(n) } else { .None }
+}
+
+/// The first and the last day of a unit around `day`, moved by `by` units.
+priv fn unit_around(unit: str, day: i64, by: i64) -> Option<(i64, i64)> {
+    let (y, m, _) = note.day_parts(day)
+    match unit {
+        "week" => {
+            let from = day - weekday(day) + 1 + 7 * by
+            .Some((from, from + 6))
+        }
+        "month" => .Some((base.day_number(y, m + by, 1), base.day_number(y, m + by + 1, 1) - 1))
+        "quarter" => {
+            let first = (m - 1) / 3 * 3 + 1 + 3 * by
+            .Some((base.day_number(y, first, 1), base.day_number(y, first + 3, 1) - 1))
+        }
+        "year" => .Some((base.day_number(y + by, 1, 1), base.day_number(y + by + 1, 1, 1) - 1))
+        _ => .None
+    }
+}
+
+/// A day or some days in a row, in the words the plugin takes. `low` is in small letters.
+pub fn read_days(low: str, today: i64) -> Option<(i64, i64)> {
+    let s = low.trim()
+    let same: Option<i64> = match s { "today" => .Some(today), "tomorrow" => .Some(today + 1), "yesterday" => .Some(today - 1), _ => if s.len() == 10 { note.read_day(s) } else { .None } }
+    if same is .Some(d) { return .Some((d, d)) }
+    let parts = [p.clone() for p in s.split(" ") if !p.is_empty()]
+    if parts.len() == 2 {
+        if parts[0].len() == 10 && parts[1].len() == 10 && note.read_day(parts[0]) is .Some(a) && note.read_day(parts[1]) is .Some(b) { return .Some((std.num.min(a, b), std.num.max(a, b))) }
+        let by: i64 = match parts[0] { "last" => -1, "this" => 0, "next" => 1, _ => return .None }
+        return unit_around(parts[1], today, by)
+    }
+    // `in two weeks`, `3 days ago`.
+    if parts.len() == 3 {
+        let ago = parts[2] == "ago"
+        if !ago && parts[0] != "in" { return .None }
+        let n = number_word(parts[if ago { 0 } else { 1 }]) ?? return .None
+        if ago { n = -n }
+        let unit = parts[if ago { 1 } else { 2 }].clone()
+        if unit.ends_with("s") { unit = unit[0..unit.len() - 1].clone() }
+        let day = match unit {
+            "day" => today + n
+            "week" => today + 7 * n
+            "month" | "year" => base.days_in(base.later(today * DAY, base.Span { months: if unit == "year" { 12 * n } else { n } }))
+            _ => return .None
+        }
+        return .Some((day, day))
+    }
+    if parts.len() != 1 || s.len() < 4 || s.len() > 8 { return .None }
+    let year = number_word(s[0..std.num.min(4, s.floor_char_boundary(4))].clone()) ?? return .None
+    if year < 1000 { return .None }
+    if s.len() == 4 { return .Some((base.day_number(year, 1, 1), base.day_number(year, 12, 31))) }
+    if s.byte(4) != '-' { return .None }
+    if s.len() == 7 && s.byte(5) == 'q' {
+        let q = number_word(s[6..].clone()) ?? return .None
+        if q < 1 || q > 4 { return .None }
+        return unit_around("quarter", base.day_number(year, 3 * q, 1), 0)
+    }
+    if s.len() == 7 && number_word(s[5..].clone()) is .Some(m) {
+        if m < 1 || m > 12 { return .None }
+        return unit_around("month", base.day_number(year, m, 1), 0)
+    }
+    if s.len() == 8 && s.byte(5) == 'w' && number_word(s[6..].clone()) is .Some(n) {
+        if n < 1 || n > 53 { return .None }
+        // The fourth of January is always in the first week.
+        let first = base.day_number(year, 1, 4)
+        let from = first - weekday(first) + 1 + 7 * (n - 1)
+        return .Some((from, from + 6))
+    }
+    .None
+}
+
+/// The day behind a sign that `note.Signs` does not keep.
+priv fn day_behind(t: Item, name: str) -> Option<i64> {
+    for (own, v) in t.fields { if own == name && v is .Date { at, .. } { return .Some(base.days_in(at)) } }
+    .None
+}
+
+fn chore_of(t: Item, at: u64, n: u64, today: i64) -> Chore {
+    let words = t.text.lines().get_cloned(0) ?? ""
+    if last_id(words) is .Some(cut) { words = words[0..cut].clone() }
+    let mark = t.status ?? " "
+    let kind: Kind = if mark == "x" || mark == "X" { .Done } else if mark == "-" { .Dropped } else if mark == "/" { .Going } else { .Todo }
+    let c = Chore { at, n, signs: note.read_signs(words), made: day_behind(t, "created"), dropped: day_behind(t, "cancelled"), kind, done: kind is .Done | .Dropped, tags: ["#$one" for one in note.tags_of(words, 0)] }
+    c.urgency = c.press(today)
+    c
+}
+
+/// The plugin's urgency: mostly how near the due day is.
+priv fn Chore.press(c: Chore, today: i64) -> f64 {
+    let out: f64 = match c.signs.rank { 1 => 9.0, 2 => 6.0, 3 => 3.9, 4 => 1.95, 5 => 0.0, _ => -1.8 }
+    if c.signs.due is .Some(d) {
+        let late = today - d
+        out += if late >= 7 { 12.0 } else if late >= -14 { ((late + 14).to_f64() * 0.8 / 21.0 + 0.2) * 12.0 } else { 2.4 }
+    }
+    if c.signs.planned is .Some(d) && d <= today { out += 5.0 }
+    if c.signs.begins is .Some(d) && d > today { out -= 3.0 }
+    out
+}
+
+fn Chore.day(c: Chore, which: Which) -> Option<i64> {
+    match which {
+        .Due => c.signs.due
+        .Planned => c.signs.planned
+        .Begins => c.signs.begins
+        .Finished => c.signs.finished
+        .Made => c.made
+        .Dropped => c.dropped
+        .Happens => {
+            let first: Option<i64> = .None
+            for d in [c.signs.due, c.signs.planned, c.signs.begins] { if d is .Some(day) && (first is .None || day < (first ?? day)) { first = d } }
+            first
+        }
+    }
+}
+
+fn kind_name(k: Kind) -> str { match k { .Todo => "Todo", .Going => "In Progress", .Waiting => "On Hold", .Done => "Done", .Dropped => "Cancelled" } }
+
+/// The words that a filter looks at. Tags may be several.
+fn Known.parts_of(k: Known, w: base.World, c: Chore, part: Part) -> Vec<str> {
+    let path = w.files[c.at].path.clone()
+    match part {
+        .Path => [path]
+        .Folder => { let f = std.path.parent(path) ?? ""; [if f.is_empty() { "/" } else { "$f/" }] }
+        .Root => [root_of(path)]
+        .FileName => [base.last_part(path)]
+        .Description => [c.signs.text.clone()]
+        .Heading => [if k.item(c.at, c.n) is .Some(t) { t.section.clone() } else { "" }]
+        .Tags => c.tags.clone()
+        .Recurrence => [c.signs.repeats.clone()]
+        .StatusName => [kind_name(c.kind)]
+    }
+}
+
+fn Known.passes(k: Known, w: base.World, c: Chore, r: Rule) -> Result<bool, str> {
+    .Ok(match r {
+        .IsDone { on } => c.done == on
+        .Status { kind, on } => (c.kind == kind) == on
+        .HasDay { which, on } => (c.day(which) is .Some(_)) == on
+        .Day { which, how, from, to } => {
+            // What has no first day may be started at any time.
+            let .Some(d) = c.day(which) else { return .Ok(which is .Begins) }
+            match how { .On => d >= from && d <= to, .Before => d < from, .After => d > to, .UpTo => d <= to, .From => d >= from }
+        }
+        .Has { part, words, on } => {
+            // The plugin's own mark for tasks counts as it is written.
+            if words.starts_with("\u{1}") { return .Ok(if k.item(c.at, c.n) is .Some(t) { t.text.contains(words[1..].clone()) } else { false }) }
+            let low = std.text.lower(words)
+            k.parts_of(w, c, part).any({ p => std.text.lower(p).contains(low) }) == on
+        }
+        .Fits { part, src, flags, on } => {
+            let hit = false
+            for p in k.parts_of(w, c, part) {
+                match base.find_all(src, flags, p, false) {
+                    .Some(all) => { if !all.is_empty() { hit = true } }
+                    .None => return .Err("the pattern /$src/ is not understood here")
+                }
+            }
+            hit == on
+        }
+        .Rank { n, turn, on } => (if turn < 0 { c.signs.rank < n } else if turn > 0 { c.signs.rank > n } else { c.signs.rank == n }) == on
+        .Repeats { on } => !c.signs.repeats.is_empty() == on
+        .HasTags { on } => !c.tags.is_empty() == on
+        .Outer => if k.item(c.at, c.n) is .Some(t) { t.parent is .None } else { true }
+        .Not { one } => match k.passes(w, c, one[0]) { .Ok(b) => !b, .Err(why) => return .Err(why) }
+        .Both { two } | .Either { two } | .Odd { two } => {
+            let a = match k.passes(w, c, two[0]) { .Ok(b) => b, .Err(why) => return .Err(why) }
+            let b = match k.passes(w, c, two[1]) { .Ok(b) => b, .Err(why) => return .Err(why) }
+            match r { .Both { .. } => a && b, .Either { .. } => a || b, _ => a != b }
+        }
+    })
+}
+
+/// Days that are missing come last.
+priv fn by_day(a: Option<i64>, b: Option<i64>) -> std.Ordering {
+    match (a, b) { (.Some(x), .Some(y)) => std.Ord.cmp(x, y), (.Some(_), .None) => .Less, (.None, .Some(_)) => .Greater, _ => .Equal }
+}
+
+priv fn kind_rank(k: Kind) -> u64 { match k { .Going => 0, .Todo => 1, .Waiting => 2, .Done => 3, .Dropped => 4 } }
+
+priv fn Known.before(k: Known, w: base.World, a: Chore, b: Chore, by: By) -> std.Ordering {
+    match by {
+        .Status => std.Ord.cmp(if a.done { 1u64 } else { 0u64 }, if b.done { 1u64 } else { 0u64 })
+        .Kind => std.Ord.cmp(kind_rank(a.kind), kind_rank(b.kind))
+        .Day { which } => by_day(a.day(which), b.day(which))
+        .Rank => std.Ord.cmp(a.signs.rank, b.signs.rank)
+        .Urgency => if a.urgency > b.urgency { .Less } else if a.urgency < b.urgency { .Greater } else { .Equal }
+        .Repeats => std.Ord.cmp(if a.signs.repeats.is_empty() { 1u64 } else { 0u64 }, if b.signs.repeats.is_empty() { 1u64 } else { 0u64 })
+        .BackLink => k.before(w, a, b, .Part { part: .Path })
+        .Part { part } => {
+            let (x, y) = (k.parts_of(w, a, part), k.parts_of(w, b, part))
+            // Tasks without tags come last.
+            if part is .Tags && x.is_empty() != y.is_empty() { return if y.is_empty() { .Less } else { .Greater } }
+            for i in 0..std.num.min(x.len(), y.len()) {
+                let o = by_words(x[i], y[i])
+                if o != .Equal { return o }
+            }
+            std.Ord.cmp(x.len(), y.len())
+        }
+    }
+}
+
+/// The names of the groups that a task is in.
+priv fn Known.groups_of(k: Known, w: base.World, c: Chore, by: By) -> Vec<str> {
+    match by {
+        .Status => [if c.done { "Done" } else { "Todo" }]
+        .Kind => [kind_name(c.kind)]
+        .Day { which } => {
+            let name: str = match which { .Due => "due", .Planned => "scheduled", .Begins => "start", .Finished => "done", .Made => "created", .Dropped => "cancelled", .Happens => "happens" }
+            [if c.day(which) is .Some(d) { "${note.day_text(d)} ${weekday_name(d)}" } else { "No $name date" }]
+        }
+        .Rank => ["Priority ${c.signs.rank}: ${["Highest", "High", "Medium", "None", "Low", "Lowest"][std.num.clamp(c.signs.rank, 1, 6) - 1]}"]
+        .Repeats => [if c.signs.repeats.is_empty() { "Not Recurring" } else { "Recurring" }]
+        .Part { part } => {
+            let all = k.parts_of(w, c, part)
+            if all.is_empty() { return ["(No tags)"] }
+            if part is .Heading && all[0].is_empty() { return ["(No heading)"] }
+            if part is .Path && all[0].ends_with(".md") { return [all[0][0..all[0].len() - 3].clone()] }
+            if part is .FileName { return ["[[${w.files[c.at].path}|${base.bare_name(all[0])}]]"] }
+            if part is .Recurrence && all[0].is_empty() { return ["None"] }
+            only_named(all)
+        }
+        .BackLink => {
+            let part = if k.item(c.at, c.n) is .Some(t) { t.section.clone() } else { "" }
+            let path = w.files[c.at].path.clone()
+            [if part.is_empty() { "[[$path|${base.bare_name(path)}]]" } else { "[[$path#$part|${base.bare_name(path)} > $part]]" }]
+        }
+        .Urgency => [""]
+    }
+}
+
+priv fn only_named(all: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in all { if !out.contains(a) { out.push(a.clone()) } }
+    out
+}
+
+/// A group of tasks. `names` has a name for each `group by`.
+pub struct Heap { names: Vec<str>, all: Vec<(u64, u64)> }
+
+/// What a `tasks` block shows. `total` counts what was found before any limit.
+pub struct Chored { heaps: Vec<Heap> = [], total: u64 = 0, shown: u64 = 0 }
+
+/// A `tasks` block on its way: a note at a time.
+pub struct ChoreRun { chores: Chores, today: i64, at: u64 = 0, found: Vec<Chore> = [], done: Option<Result<Chored, str>> = .None }
+
+/// Goes on through some of the notes. True when there is more to do.
+pub fn Known.chore_work(k: Known, w: base.World, mut r: ChoreRun, steps: u64) -> bool {
+    let left = steps
+    while left > 0 && r.done is .None {
+        if r.at >= k.notes {
+            r.done = .Some(.Ok(k.pile(w, mut r)))
+            return false
+        }
+        let i = r.at
+        r.at += 1
+        left -= 1
+        let leaf = k.leaf(i) ?? continue
+        for n in 0..leaf.items.len() {
+            if leaf.items[n].status is .None { continue }
+            left -= std.num.min(left, 30)
+            let c = chore_of(leaf.items[n], i, n, r.today)
+            let fine = true
+            for rule in r.chores.rules {
+                match k.passes(w, c, rule) {
+                    .Ok(on) => { if !on { fine = false; break } }
+                    .Err(why) => { r.done = .Some(.Err(why)); return false }
+                }
+            }
+            if fine { r.found.push(move c) }
+        }
+        if r.found.len() > ROWS_MOST { r.done = .Some(.Err("it finds too many tasks")) }
+    }
+    r.done is .None
+}
+
+/// Sorts what was found and puts it into groups.
+priv fn Known.pile(k: Known, w: base.World, mut r: ChoreRun) -> Chored {
+    let q = r.chores.clone()
+    let sort = q.sort.clone()
+    for by in [By.Kind, By.Urgency, .Day { which: .Due }, By.Rank, .Part { part: .Path }] { sort.push((by, false)) }
+    let order: Vec<u64> = [i for i in 0..r.found.len()]
+    order.sort_by { a, b =>
+        let o: std.Ordering = .Equal
+        for (by, back) in sort {
+            if o != .Equal { break }
+            o = if back { k.before(w, r.found[b], r.found[a], by) } else { k.before(w, r.found[a], r.found[b], by) }
+        }
+        ranked(o, a, b)
+    }
+    let out = Chored { total: order.len() }
+    if q.limit is .Some(n) && n < order.len() { order.truncate(n) }
+    if q.group.is_empty() {
+        out.shown = order.len()
+        out.heaps.push(Heap { names: [], all: [(r.found[i].at, r.found[i].n) for i in order] })
+        return out
+    }
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in order {
+        let c = r.found.get_view(i) ?? break
+        let ways: Vec<Vec<str>> = [[]]
+        for (by, _) in q.group {
+            let more: Vec<Vec<str>> = []
+            for way in ways {
+                for g in k.groups_of(w, c, by) {
+                    if more.len() >= 100 { break }
+                    let next = way.clone()
+                    next.push(g.clone())
+                    more.push(move next)
+                }
+            }
+            ways = move more
+        }
+        for way in ways {
+            let key = std.text.join(way, "\u{1}")
+            let n = at.get_cloned(key) ?? out.heaps.len()
+            if n == out.heaps.len() {
+                at.insert(key, n)
+                out.heaps.push(Heap { names: way.clone(), all: [] })
+            }
+            if q.each is .Some(most) && out.heaps[n].all.len() >= most { continue }
+            out.heaps[n].all.push((c.at, c.n))
+        }
+    }
+    let seen: std.Set<(u64, u64)> = std.Set.new()
+    for h in out.heaps { for t in h.all { let _ = seen.insert(t) } }
+    out.shown = seen.len()
+    out.heaps.sort_by { a, b =>
+        let o: std.Ordering = .Equal
+        for i in 0..q.group.len() {
+            if o != .Equal { break }
+            o = if q.group[i].1 { by_words(plain_name(b.names[i]), plain_name(a.names[i])) } else { by_words(plain_name(a.names[i]), plain_name(b.names[i])) }
+        }
+        o
+    }
+    out
+}
+
+/// The label of a link, or the name itself.
+priv fn plain_name(s: str) -> str {
+    if !s.starts_with("[[") || !s.ends_with("]]") { return s.clone() }
+    let cut = s.find("|") ?? return s.clone()
+    s[cut + 1..s.len() - 2].clone()
+}
+
+/// The words of a task without the signs that are hidden.
+pub fn Chores.trim(q: Chores, text: str) -> str {
+    let gone: Vec<str> = []
+    for h in q.hidden {
+        for (sign, what) in [("📅", "due date"), ("📆", "due date"), ("🗓", "due date"), ("⏳", "scheduled date"), ("⌛", "scheduled date"), ("🛫", "start date"), ("✅", "done date"), ("➕", "created date"), ("❌", "cancelled date"), ("🔺", "priority"), ("⏫", "priority"), ("🔼", "priority"), ("🔽", "priority"), ("⏬", "priority")] { if what == h { gone.push(sign.clone()) } }
+    }
+    let out = text.clone()
+    for sign in gone {
+        let at = out.find(sign) ?? continue
+        let end = at + sign.len()
+        if out[end..].starts_with("\u{fe0f}") { end += 3 }
+        let day = end
+        while day < out.len() && out.byte(day) == ' ' { day += 1 }
+        if day + 10 <= out.len() && out.is_char_boundary(day + 10) && note.read_day(out[day..day + 10]) is .Some(_) { end = day + 10 }
+        out = "${out[0..at].trim_view()} ${out[end..].trim_view()}".trim()
+    }
+    if q.hidden.contains("recurrence rule") {
+        let signs = note.read_signs(out)
+        if !signs.repeats.is_empty() { for sign in ["🔁", "🔂", "🔃"] {
+            let at = out.find(sign) ?? continue
+            out = "${out[0..at].trim_view()} ${out[at + sign.len()..].clone().replace(signs.repeats, "").trim_view()}".trim()
+        } }
+    }
+    if q.hidden.contains("tags") { out = std.text.join([p.clone() for p in out.split(" ") if !(p.starts_with("#") && p.len() > 1 && !p.starts_with("##"))], " ") }
+    out
+}

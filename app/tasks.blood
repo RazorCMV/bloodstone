@@ -47,7 +47,7 @@ pub struct Tasks {
 }
 
 @derive(Eq, Show)
-pub enum TasksAct { Open, Close, Type { text: str }, Step { down: bool }, Scroll { dy: f32 }, Enter, Pick { row: u64 }, Turn { row: u64 }, TurnChosen, Finished, Undo, Edit { act: TaskEdit } }
+pub enum TasksAct { Open, Close, Type { text: str }, Step { down: bool }, Scroll { dy: f32 }, Enter, Pick { row: u64 }, Turn { row: u64 }, TurnAt { path: str, raw: str, start: u64 }, TurnChosen, Finished, Undo, Edit { act: TaskEdit } }
 
 const TEN_SECONDS: u64 = 10_000_000_000
 
@@ -152,6 +152,10 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
             }
             let t = Turning { path: s.tasks.all[at].path.clone(), raw: s.tasks.all[at].task.raw.clone(), start: s.tasks.all[at].task.start, nth: s.tasks.all[at].nth, when: s.tasks.all[at].when, day: s.tasks.all[at].day }
             s.tasks.jobs.push(t)
+        }
+        // A task in the answer to a query.
+        .TurnAt { path, raw, start } => {
+            if s.may_edit { s.tasks.jobs.push(Turning { path: path.clone(), raw: raw.clone(), start, nth: 0, when: .Someday, day: .None }) } else { s.notice = "This vault is open for reading only." }
         }
         .TurnChosen => {
             let row = s.tasks.chosen
@@ -260,7 +264,7 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         let turns = t.what is .Turn
         // A task with another day goes where that belongs.
         if !turns { s.tasks.stays = [k.clone() for k in s.tasks.stays if !(k.path == t.path && k.nth == t.nth)] }
-        let known = !turns || s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
+        let known = !turns || !s.tasks.on || s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
         if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
         let before = s.drafts[i].doc.to_str()
         let patches = match t.what { .Turn => now.turn(s.days.today, s.drafts[i].line_break()), .Due { day } => now.set_due(day), .Rank { rank } => now.set_rank(rank) }

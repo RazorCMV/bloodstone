@@ -53,9 +53,9 @@ fn State.put_name(mut s: State, i: u64, hit: u64) {
     let path = s.names.list.hits.get_cloned(hit) ?? return
     let at = s.drafts[i].sel.caret
     if from > at { return }
-    let title = file_title(path)
+    let title = link_name(std.path.file_name(path) ?? path)
     // The short name, unless it leads to another note.
-    let name = if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { without_ending(path) }
+    let name = if s.lib.path_for(title, s.drafts[i].path) is .Some(p) && p == path { title } else { link_name(path) }
     let closed = s.drafts[i].text()[at..].starts_with("]]")
     s.drafts[i].go(from, false)
     s.drafts[i].go(if closed { at + 2 } else { at }, true)

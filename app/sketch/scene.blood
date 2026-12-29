@@ -1,0 +1,257 @@
+/// Drawings: read and made ready in the background, and kept while something shows them.
+namespace bloodsidian
+
+/// A drawing that was read, or why it cannot be shown.
+pub struct Scene {
+    path: str
+    /// What the file said.
+    print: (u64, u32)
+    why: str = ""
+    art: sketch.Sketch
+    bounds: sketch.Area = sketch.Area {}
+    /// Where each element can be seen.
+    rooms: Vec<sketch.Area> = []
+    /// The elements in the order in which they are drawn, with the layer of each.
+    order: Vec<(u64, u64)> = []
+    /// Words that stand at an angle, as triangles. Those that miss here are drawn upright.
+    leaning: std.Map<u64, Vec<sketch.Tri>> = std.Map.new()
+    /// What is not drawn as it should be, in one sentence.
+    lacks: str = ""
+}
+
+/// The triangles of a drawing for one place that shows it. Each element has those for about the scale it had last.
+pub struct Drawn { place: str, print: (u64, u32), parts: Vec<Cut> }
+pub struct Cut { step: i64 = -1000, meshes: Vec<sketch.Mesh> = [] }
+
+/// A job for the thread that decodes pictures. It starts with a sign that no path has.
+const SCENE_JOB: str = "\nscene\n"
+const PART_JOB: str = "\npart\n"
+/// So many triangles are made for one frame. The rest comes with the next ones.
+const CUT_AT_ONCE: u64 = 60_000
+const SCENES_KEPT: u64 = 6
+
+/// Asks for a drawing. One that is known is read again only when the vault changed.
+fn Pictures.want_scene(mut p: Pictures, path: str) {
+    if p.asked.contains(path) { return }
+    p.asked.insert(path.clone(), true)
+    let (long, sign): (u64, u32) = match p.scene_at(path) { .Some(i) => p.scenes[i].print, .None => (0, 0) }
+    p.jobs.push("$SCENE_JOB$long\n$sign\n${p.fonts}\n$path")
+}
+
+fn Pictures.scene_at(p: Pictures, path: str) -> Option<u64> { p.scenes.find_index() { s => s.path == path } }
+
+/// Does one job of the background thread.
+fn load_scene(root: str, job: str) -> Decoded needs { vault.Files } {
+    let parts = [part.clone() for part in job.split("\n")]
+    if job.starts_with(PART_JOB) { return Decoded { path: job.clone(), result: load_part(root, parts) } }
+    let out = Decoded { path: job.clone(), result: .Err("") }
+    if parts.len() < 6 { return out }
+    let path = parts[5].clone()
+    let src = match vault.read_note(root, path) {
+        .Ok(t) => t
+        .Err(why) => {
+            out.scene = .Some(std.Box.new(broken_scene(path, match why { .Missing { why: reason } => "$reason.", .NotText => "it is not valid text." })))
+            return out
+        }
+    }
+    let print = print_all(src)
+    if parts[2] == "${print.0}" && parts[3] == "${print.1}" { return out }
+    out.scene = .Some(std.Box.new(make_scene(path, src, parts[4])))
+    out
+}
+
+priv fn broken_scene(path: str, why: str) -> Scene { Scene { path: path.clone(), print: (0, 0), why: why.clone(), art: sketch.Sketch { holder: sketch.Holder { src: "", json: "" } } } }
+
+/// Makes everything ready that does not depend on how large the drawing is shown.
+fn make_scene(path: str, src: str, fonts: str) -> Scene needs { vault.Files } {
+    let art = match sketch.read(src, std.text.lower(path).ends_with(".md")) {
+        .Ok(a) => move a
+        .Err(why) => return broken_scene(path, why)
+    }
+    let levels = art.levels()
+    let order = [(i, levels[i]) for i in 0..levels.len()]
+    order.sort_by { a, b => if a.1 != b.1 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(a.0, b.0) } }
+    let rooms: Vec<sketch.Area> = []
+    for e in art.elements {
+        // Heads, thick lines and the shaking hand reach out of the box.
+        let more = e.width * 5.0 + e.rough * 3.0 + if e.start is .Some(_) || e.end is .Some(_) { 32.0 } else { 2.0 }
+        let own = sketch.turned_room(e.full(), e.angle)
+        rooms.push(own.wider(more + if e.corners is .Sharp || e.points.len() < 3 { 0.0 } else { std.num.min(own.w + own.h, 1600.0) * 0.15 }))
+    }
+    let bounds = art.bounds() ?? sketch.Area {}
+    let (faces, tried): (Vec<sketch.Letters>, bool) = ([], false)
+    let leaning: std.Map<u64, Vec<sketch.Tri>> = std.Map.new()
+    let upright: u64 = 0
+    for i in 0..art.elements.len() {
+        if !(art.elements[i].kind is .Text) || art.elements[i].angle == 0.0 { continue }
+        if !tried {
+            tried = true
+            for name in ["Inter-Regular.ttf", "JetBrainsMono-Regular.ttf"] {
+                let data: Vec<u8> = match vault.read_picture(fonts, name) { .Ok(b) => b.into_vec(), .Err(_) => [] }
+                if sketch.read_letters(move data) is .Some(l) { faces.push(move l) }
+            }
+        }
+        let lines = if faces.len() < 2 { Option<Vec<sketch.Tri>>.None } else { lean(art.elements[i], faces[if art.elements[i].hand is .Code { 1 } else { 0 }]) }
+        match move lines { .Some(t) => { leaning.insert(i, move t) }, .None => upright += 1 }
+    }
+    let lacks = if art.left_out > 0 { "${art.left_out} ${if art.left_out == 1 { "part" } else { "parts" }} of this drawing cannot be shown." } else if upright > 0 { "Some turned words are shown upright." } else { "" }
+    Scene { path: path.clone(), print: print_all(src), art: move art, bounds, rooms: move rooms, order: move order, leaning: move leaning, lacks }
+}
+
+/// The words of a turned text, in their place.
+priv fn lean(e: sketch.Element, face: sketch.Letters) -> Option<Vec<sketch.Tri>> {
+    let made: Vec<(Vec<sketch.Tri>, f32)> = []
+    let widest: f32 = 0.0
+    for line in e.text.split("\n") {
+        let one = face.words(line, e.size)?
+        widest = std.num.max(widest, one.1)
+        made.push(move one)
+    }
+    let by = shrink(e.at.w, widest)
+    let c = e.at.middle()
+    let out: Vec<sketch.Tri> = []
+    for n in 0..made.len() {
+        let w = made[n].1 * by
+        let x = e.at.x + match e.side { .Left => 0.0, .Center => (e.at.w - w) / 2.0, .Right => e.at.w - w }
+        let y = e.at.y + n.to_f32() * e.line + e.line / 2.0 + e.size * by * 0.36
+        for t in made[n].0 {
+            let put = [sketch.Pt { x: x + p.x * by, y: y + p.y * by }.turned(c, e.angle) for p in [t.a, t.b, t.c]]
+            out.push(sketch.Tri { a: put[0], b: put[1], c: put[2], inner: t.inner })
+        }
+    }
+    .Some(move out)
+}
+
+/// Our letters may be wider than those the drawing was made with. Then they are a little smaller, so that they stay in their box.
+fn shrink(room: f32, wide: f32) -> f32 { if room > 1.0 && wide > room { std.num.max(room / wide, 0.5) } else { 1.0 } }
+
+/// Takes in a drawing that was read.
+fn Pictures.put_scene(mut p: Pictures, move got: Option<std.Box<Scene>>) {
+    let .Some(b) = move got else { return }
+    let scene = b.take()
+    match p.scene_at(scene.path) { .Some(i) => { p.scenes[i] = move scene }, .None => p.scenes.push(move scene) }
+}
+
+/// Which pictures an element of a drawing needs: a file of the vault as it is, or a part, turned and cut by the background thread.
+fn State.picture_in(s: State, scene: Scene, n: u64) -> Result<str, str> {
+    let e = scene.art.elements.get_view(n) ?? return .Err("")
+    let from = scene.art.files.get_view(e.file) ?? return .Err("This picture is not in the drawing.")
+    let plain = e.angle == 0.0 && !e.flip_x && !e.flip_y && e.crop is .None
+    let what = match from {
+        .Web { .. } => return .Err("Pictures from the web are not loaded.")
+        .Formula { text } => return .Err(text.clone())
+        .Data { kind, from: a, to: b } => {
+            let end = if kind.contains("svg") { ".svg" } else { ".png" }
+            "data\n${scene.path}\n${e.file}$end\n${b - a}"
+        }
+        .Link { target } => {
+            let t = index.split_target(target)
+            let path = s.lib.path_for(t.name, scene.path) ?? return .Err("${t.name} is not in this vault.")
+            if !vault.is_picture(path) { return .Err(file_title(path)) }
+            if plain { return .Ok(path) }
+            "file\n$path\n\n"
+        }
+    }
+    let (w, h) = (std.num.max(e.at.w, 0.1), std.num.max(e.at.h, 0.1))
+    let crop = match e.crop { .Some(c) => "${c.x / c.of_w} ${c.y / c.of_h} ${c.w / c.of_w} ${c.h / c.of_h}", .None => "0 0 1 1" }
+    .Ok("$PART_JOB$what\n$w $h ${e.angle} ${if e.flip_x { "-1" } else { "1" }} ${if e.flip_y { "-1" } else { "1" }} $crop")
+}
+
+/// Decodes a picture for a drawing, and turns, flips and cuts it.
+priv fn load_part(root: str, parts: Vec<str>) -> Result<Raster, str> needs { vault.Files } {
+    if parts.len() < 7 { return .Err("it is not there") }
+    let full: Raster = if parts[2] == "data" {
+        let src = match vault.read_note(root, parts[3]) { .Ok(t) => t, .Err(_) => return .Err("the drawing cannot be read") }
+        let art = match sketch.read(src, std.text.lower(parts[3]).ends_with(".md")) { .Ok(a) => move a, .Err(_) => return .Err("the drawing cannot be read") }
+        let id = parts[4][0..std.num.max(parts[4].len(), 4) - 4].clone()
+        let found = art.files.get_cloned(id) ?? return .Err("it is not in the drawing")
+        let .Data { from, to, .. } = found else { return .Err("it is not in the drawing") }
+        let bytes = art.data(from, to) ?? return .Err("it is damaged")
+        decode(parts[4], bytes)?
+    } else {
+        match vault.read_picture(root, parts[3]) { .Ok(b) => decode(parts[3], b.view_of())?, .Err(why) => return .Err(why) }
+    }
+    let n: Vec<f32> = []
+    for word in parts[6].split(" ") { n.push(try { std.num.parse_f64(word)?.to_f32() } catch { std.Malformed { .. } => return .Err("it is not there") }) }
+    if n.len() < 9 { return .Err("it is not there") }
+    if n[2] == 0.0 && n[3] > 0.0 && n[4] > 0.0 && n[5] == 0.0 && n[6] == 0.0 && n[7] == 1.0 && n[8] == 1.0 { return .Ok(move full) }
+    .Ok(turn_raster(full, n))
+}
+
+/// `n` is the width and height of the element, its angle, whether each side is flipped, and the part that is shown.
+priv fn turn_raster(r: Raster, n: Vec<f32>) -> Raster {
+    let (w, h) = (n[0], n[1])
+    let room = sketch.turned_room(sketch.Area { w, h }, n[2])
+    // As fine as the picture is, but no larger than any picture may be.
+    let fine = std.num.min(std.num.max(r.w.to_f32() * n[7] / w, r.h.to_f32() * n[8] / h), 1600.0 / std.num.max(room.w, room.h))
+    let (pw, ph) = (std.num.max((room.w * fine).ceil(), 1.0).to_u64(), std.num.max((room.h * fine).ceil(), 1.0).to_u64())
+    let out: Vec<u8> = Vec.filled(pw * ph * 4, 0u8)
+    let c = sketch.Pt { x: w / 2.0, y: h / 2.0 }
+    for y in 0..ph {
+        for x in 0..pw {
+            let p = sketch.Pt { x: room.x + (x.to_f32() + 0.5) * room.w / pw.to_f32(), y: room.y + (y.to_f32() + 0.5) * room.h / ph.to_f32() }.turned(c, -n[2])
+            // How far inside the picture, for a smooth edge.
+            let edge = std.num.min(std.num.min(p.x, w - p.x), std.num.min(p.y, h - p.y)) * fine + 0.5
+            if edge <= 0.0 { continue }
+            let u = if n[3] < 0.0 { 1.0 - p.x / w } else { p.x / w }
+            let v = if n[4] < 0.0 { 1.0 - p.y / h } else { p.y / h }
+            let (sx, sy) = ((n[5] + u * n[7]) * r.w.to_f32() - 0.5, (n[6] + v * n[8]) * r.h.to_f32() - 0.5)
+            let (sx0, sy0) = (std.num.clamp(sx, 0.0, r.w.to_f32() - 1.0), std.num.clamp(sy, 0.0, r.h.to_f32() - 1.0))
+            let (x0, y0) = (sx0.to_u64(), sy0.to_u64())
+            let (x1, y1) = (std.num.min(x0 + 1, r.w - 1), std.num.min(y0 + 1, r.h - 1))
+            let (fx, fy) = (sx0 - x0.to_f32(), sy0 - y0.to_f32())
+            for k in 0..4 {
+                let a = r.pixels[(y0 * r.w + x0) * 4 + k].to_f32() * (1.0 - fx) + r.pixels[(y0 * r.w + x1) * 4 + k].to_f32() * fx
+                let b = r.pixels[(y1 * r.w + x0) * 4 + k].to_f32() * (1.0 - fx) + r.pixels[(y1 * r.w + x1) * 4 + k].to_f32() * fx
+                let one = a * (1.0 - fy) + b * fy
+                out[(y * pw + x) * 4 + k] = (if k == 3 { one * std.num.min(edge, 1.0) } else { one }).to_u8()
+            }
+        }
+    }
+    Raster { w: pw, h: ph, pixels: move out, full_w: pw, full_h: ph }
+}
+
+/// The step of sizes that a scale belongs to. Within one, the triangles stay.
+priv fn step_of(z: f32) -> i64 { (std.f32.log2(std.num.max(z, 0.0001)) * 2.0).round().to_i64() }
+
+/// Makes the triangles for what is on show of a drawing: `seen` is a part of it, and `z` how large it is. True when there is more to do.
+fn Pictures.cut_scene(mut p: Pictures, path: str, place: str, seen: sketch.Area, z: f32) -> bool {
+    let i = p.scene_at(path) ?? return false
+    let name = "$path\n$place"
+    let at = p.drawn.find_index() { d => d.place == name } ?? p.drawn.len()
+    if at == p.drawn.len() || p.drawn[at].print != p.scenes[i].print || p.drawn[at].parts.len() != p.scenes[i].art.elements.len() {
+        let fresh = Drawn { place: name, print: p.scenes[i].print, parts: [Cut {} for _ in p.scenes[i].art.elements] }
+        if at == p.drawn.len() {
+            if p.drawn.len() >= 16 { let _ = try { p.drawn.remove(0)? } catch { std.NotFound { .. } => return false } }
+            p.drawn.push(move fresh)
+            at = p.drawn.len() - 1
+        } else { p.drawn[at] = move fresh }
+    }
+    let step = step_of(z)
+    let fine = std.f32.exp2(step.to_f32() / 2.0)
+    let made: u64 = 0
+    for n in 0..p.scenes[i].rooms.len() {
+        if p.drawn[at].parts[n].step == step || !p.scenes[i].rooms[n].meets(seen) { continue }
+        if made > CUT_AT_ONCE { return true }
+        let meshes = p.scenes[i].art.shape(n, fine).meshes(fine)
+        made += 50
+        for m in meshes { made += m.tris.len() }
+        p.drawn[at].parts[n] = Cut { step, meshes: move meshes }
+    }
+    false
+}
+
+/// Forgets the drawings that nothing shows, but for the last few.
+fn Pictures.keep_scenes(mut p: Pictures, needed: Vec<str>) {
+    let n: u64 = 0
+    while p.scenes.len() > SCENES_KEPT && n < p.scenes.len() {
+        if needed.contains(p.scenes[n].path) {
+            n += 1
+            continue
+        }
+        let path = p.scenes[n].path.clone()
+        let _ = p.asked.remove(path)
+        p.drawn.retain() { d => !d.place.starts_with("$path\n") }
+        let _ = try { p.scenes.remove(n)? } catch { std.NotFound { .. } => return }
+    }
+}

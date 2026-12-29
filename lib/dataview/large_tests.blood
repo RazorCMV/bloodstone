@@ -1,0 +1,13 @@
+namespace dataview
+
+priv fn rep(s: str) -> str { std.text.join([s.clone() for _ in 0..600000 / s.len()], "") }
+
+/// Reading them must take about as long as they are; the test would run out of time otherwise.
+test "large notes full of open signs are read quickly" {
+    let all = [("brack", rep("[")), ("round", rep("(a:: ")), ("task", "- [ ] x ${rep("[")}"), ("colon", rep(":")), ("comma", "a:: ${rep("[[x]], ")}"), ("open", "a:: ${rep("[[")}"), ("caret", "- [ ] a ${rep("^")}"), ("star", "${rep("*")}:: 1"), ("fm", "---\na: ${rep("[")}\n---\n"), ("flat", rep("- [ ] t\n")), ("deep", rep("\t\t- [ ] t\n")), ("inline", "- [ ] x ${rep("[a:: 1] ")}"), ("quote", rep(">"))]
+    for (name, t) in all {
+        let l = read_leaf(t, 0, 0)
+        assert same("$name ${l.items.len() <= ITEMS_MOST && l.fields.len() <= FIELDS_MOST}", "$name true")
+        let _ = base.read_note("a.md", t, 0)
+    }
+}

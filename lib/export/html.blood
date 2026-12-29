@@ -111,6 +111,7 @@ priv fn Maker.go_into(mut m: Maker, n: note.Note, b: note.Block, id: str) {
                 .Callout { style, .. } => "<div class=\"callout ${escaped(style)}\">\n"
                 .Embed => "<div class=\"embed\">\n"
                 .Feet => "<div class=\"own-feet\">\n"
+                .Found => "<div>\n"
             })
         }
         depth = group.depth

@@ -98,8 +98,8 @@ priv fn say_why(kind: std.sys.IoKind) -> str {
     }
 }
 
-/// What the names of files end in that hold text and may be changed: notes and canvases.
-const WRITTEN: [str; 2] = [".md", ".canvas"]
+/// What the names of files end in that hold text and may be changed: notes, canvases and drawings.
+const WRITTEN: [str; 3] = [".md", ".canvas", ".excalidraw"]
 
 /// The ending of a file that may be changed, as its name has it, or nothing.
 pub fn ending(path: str) -> Option<str> {
@@ -111,7 +111,7 @@ pub fn ending(path: str) -> Option<str> {
 /// The ending that a file's old versions get in the backup folder.
 priv fn old_ending(path: str) -> str { if is_plain_base(path) { ".base" } else { std.text.lower(ending(path) ?? ".md") } }
 
-/// Whether `path` names a note or a canvas inside the vault, outside hidden folders.
+/// Whether `path` names a note, a canvas or a drawing inside the vault, outside hidden folders.
 pub fn is_plain(path: str) -> bool { stays_inside(path) && ending(path) is .Some(_) }
 
 /// The same for a picture. Only this kind is ever written.

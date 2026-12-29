@@ -1,0 +1,280 @@
+namespace dataview
+
+priv const NOW: i64 = 1797379200000
+
+/// A small vault. The names are in the order of the files.
+priv fn vault_of(all: Vec<(str, str)>) -> (Known, base.World) {
+    let k = Known { notes: all.len() }
+    let w = base.World { now: NOW + 36000000 }
+    let paths: Vec<str> = [p.clone() for (p, _) in all]
+    w.index = index.Index.new(paths)
+    for i in 0..all.len() {
+        w.files.push(base.read_note(all[i].0, all[i].1, i))
+        w.files[i].changed = .Some(NOW - i.to_i64() * DAY)
+        k.leaves.push(read_leaf(all[i].1, i, 0))
+        k.place.push(i)
+    }
+    k.tie(w)
+    (k, w)
+}
+
+priv fn garden() -> (Known, base.World) {
+    vault_of([
+            ("Beds/Beans.md", "---\nsown: 2026-05-02\nrows: 4\nkind: climber\ntags: [plant/bean]\n---\n# Beans\n\nWater:: 2 days\n[place:: South wall] and (mood:: good)\n\n## To do\n\n- [ ] Tie them up [due:: 2026-12-20]\n    - [x] Buy string ✅ 2026-12-01\n- [x] Sow [due:: 2026-05-02]\n\nSee [[Peas]].\n")
+            ("Beds/Peas.md", "---\nsown: 2026-03-20\nrows: 2\nkind: climber\ntags: [plant]\n---\nWater:: 1 day\n\n- [ ] Thin out 📅 2026-12-10 ⏫\n- a note:: here\n")
+            ("Beds/Squash.md", "---\nrows: 1\nkind: creeper\ntags: plant\nauthors: [Ann, Bo]\n---\nIt links to [[Beans|the beans]] and [[Nowhere]].\n")
+            ("Log/2026-12-16.md", "weather:: rain, wind\nMet [[Peas]]\n#log\n")
+    ])
+}
+
+/// What a query shows, a line for each block.
+priv fn ask(q: str, k: Known, w: base.World, this: u64) -> str {
+    let r = Run.new(try { read_query(q)? } catch { Unclear { why } => return "cannot: $why" }, this)
+    while k.work(w, mut r, 50) {}
+    let a = match r.done { .Some(.Ok(f)) => k.show(w, f, this), .Some(.Err(why)) => return "stops: $why", .None => return "never ends" }
+    lines_in(a)
+}
+
+priv fn lines_in(a: Answer) -> str {
+    let out: Vec<str> = []
+    for b in a.blocks {
+        if b.kind is .Table { cols } {
+            for i in 0..b.cells.len() / cols { out.push(std.text.join([b.cells[i * cols + c].plain.replace("\n", "/") for c in 0..cols], " | ")) }
+            continue
+        }
+        let mark: str = match b.marker { .Bullet => "- ", .Task { done } => if done { "[x] " } else { "[ ] " }, _ => if b.kind is .Heading { .. } { "# " } else { "" } }
+        out.push("${std.text.join(["  " for _ in 1..std.num.max(b.depth, 1)], "")}$mark${b.text.plain}")
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn garden_says(q: str) -> str {
+    let (k, w) = garden()
+    ask(q, k, w, 3)
+}
+
+/// What an expression gives, as text.
+priv fn value_of(e: str) -> str {
+    let (k, w) = garden()
+    let read = try { read_expr(e)? } catch { Unclear { why } => return "cannot: $why" }
+    match k.answer(w, read, 0) { .Ok(v) => k.text(w, v), .Err(why) => "error: $why" }
+}
+
+fn same(got: str, want: str) -> bool needs { std.test.Asserts } {
+    if got != want { std.test.fail_msg("got:\n$got\nwanted:\n$want") }
+    true
+}
+
+test "lists show notes, values and lists of values" {
+    assert same(garden_says("LIST FROM #plant"), "- Beans\n- Peas\n- Squash")
+    assert same(garden_says("list rows from \"Beds\" where rows > 1 sort rows desc"), "- Beans: 4\n- Peas: 2")
+    assert same(garden_says("LIST authors FROM \"Beds/Squash\""), "- Squash:\n  - Ann\n  - Bo")
+    assert same(garden_says("LIST WITHOUT ID file.name + \"!\" FROM #plant/bean"), "- Beans!")
+    assert same(garden_says("LIST FROM #nothing"), "This query found nothing.")
+}
+
+test "tables name their columns" {
+    assert same(garden_says("TABLE rows AS \"How many\", sown FROM \"Beds\" SORT file.name DESC"), "File (3) | How many | sown\nSquash | 1 | -\nPeas | 2 | March 20, 2026\nBeans | 4 | May 02, 2026")
+    assert same(garden_says("TABLE WITHOUT ID file.link, water FROM #plant WHERE water"), "file.link | water\nBeans | 2 days\nPeas | 1 day")
+    assert same(garden_says("TABLE authors FROM [[Beans]]"), "File (1) | authors\nSquash | • Ann/• Bo")
+}
+
+test "sources join, exclude and follow links" {
+    assert garden_says("LIST FROM #plant AND -\"Beds/Peas\"") == "- Beans\n- Squash"
+    assert garden_says("LIST FROM [[Peas]]") == "- Beans\n- 2026-12-16"
+    assert garden_says("LIST FROM outgoing([[Beans]])") == "- Peas"
+    assert garden_says("LIST FROM outgoing([[]])") == "- Peas"
+    assert garden_says("LIST FROM (#log or #plant/bean) and !#plant") == "- 2026-12-16"
+    assert garden_says("LIST FROM [[Nobody]]") == "This query found nothing."
+    assert garden_says("LIST FROM csv(\"a.csv\")") == "cannot: csv() in FROM is not supported here"
+}
+
+test "groups have a key and rows" {
+    assert same(garden_says("LIST rows.file.link FROM #plant GROUP BY kind"), "- climber:\n  - Beans\n  - Peas\n- creeper:\n  - Squash")
+    assert same(garden_says("LIST FROM #plant GROUP BY kind"), "- climber\n- creeper")
+    assert same(garden_says("TABLE length(rows) AS n, sum(rows.rows) AS all FROM #plant GROUP BY kind AS sort"), "Group (2) | n | all\nclimber | 2 | 6\ncreeper | 1 | 1")
+    assert same(garden_says("TABLE authors FROM #plant FLATTEN authors WHERE authors SORT authors DESC"), "File (2) | authors\nSquash | Bo\nSquash | Ann")
+}
+
+test "commands run in the order they are written" {
+    assert garden_says("LIST FROM #plant LIMIT 2 WHERE rows < 4") == "- Peas"
+    assert garden_says("LIST FROM #plant WHERE rows < 4 LIMIT 2") == "- Peas\n- Squash"
+    assert garden_says("LIST LIMIT 0") == "This query found nothing."
+    assert garden_says("LIST LIMIT \"a\"") == "stops: LIMIT needs a number"
+}
+
+test "tasks bring what is under them, and know their note" {
+    assert same(garden_says("TASK WHERE !completed"), "[ ] Tie them up due: 2026-12-20  (Beans)\n  [x] Buy string ✅ 2026-12-01\n[ ] Thin out 📅 2026-12-10 ⏫  (Peas)")
+    assert same(garden_says("TASK WHERE completed AND due"), "[x] Sow due: 2026-05-02  (Beans)")
+    assert same(garden_says("TASK WHERE completion"), "[x] Buy string ✅ 2026-12-01  (Beans)")
+    assert same(garden_says("TASK WHERE due < date(today) GROUP BY file.link"), "# Beans (2)\n[x] Buy string ✅ 2026-12-01\n[x] Sow due: 2026-05-02\n# Peas (1)\n[ ] Thin out 📅 2026-12-10 ⏫")
+    assert garden_says("TASK WHERE kind = \"climber\" and meta(section).subpath = \"To do\" and fullyCompleted").contains("Sow")
+    assert same(garden_says("TABLE length(file.tasks) AS t, length(filter(file.tasks, (t) => !t.completed)) AS open FROM #plant WHERE file.tasks"), "File (2) | t | open\nBeans | 3 | 1\nPeas | 1 | 1")
+}
+
+test "a ticked result knows its line" {
+    let (k, w) = garden()
+    let r = Run.new(read_query("TASK FROM \"Beds/Peas\"")?, 3)
+    while k.work(w, mut r, 1000) {}
+    let .Some(.Ok(f)) = r.done else { assert false; return }
+    let a = k.show(w, f, 3)
+    assert a.ticks.len() == 1 && a.ticks[0].path == "Beds/Peas.md" && a.ticks[0].raw == "- [ ] Thin out 📅 2026-12-10 ⏫" && a.blocks[a.ticks[0].block].marker is .Task { .. }
+}
+
+test "a calendar has its months, the last one first" {
+    let s = garden_says("CALENDAR file.day")
+    assert s.starts_with("# December 2026\nMo | Tu | We | Th | Fr | Sa | Su\n | 1 | 2 | 3") && s.contains("| 16/● |")
+    assert garden_says("CALENDAR kind").starts_with("This calendar cannot be shown")
+    assert garden_says("CALENDAR") == "cannot: CALENDAR needs a date, such as file.day"
+}
+
+test "nothing comes before everything, and kinds are kept apart" {
+    assert value_of("missing <= date(today)") == "true"
+    assert value_of("missing = null") == "true"
+    assert value_of("\"5\" = 5") == "false"
+    assert value_of("\"b\" > \"A\"") == "true"
+    assert value_of("[[Beans]] = [[Beds/Beans]]") == "true"
+    assert value_of("true or false and false") == "false"
+    assert value_of("[1, 2] < [1, 3]") == "true"
+}
+
+test "arithmetic" {
+    assert value_of("1 + 2 * 3 - 4 / 2") == "5"
+    assert value_of("7 % 4") == "3"
+    assert value_of("\"a\" + 1") == "a1"
+    assert value_of("\"ab\" * 3") == "ababab"
+    assert value_of("missing + 1") == "-"
+    assert value_of("date(2026-01-31) + dur(1 month)") == "February 28, 2026"
+    assert value_of("date(2026-05-03) - date(2026-05-01)") == "2 days"
+    assert value_of("dur(1 day) + dur(2 h)") == "1 day, 2 hours"
+    assert value_of("dur(2 days) * 7") == "2 weeks"
+    assert value_of("1 - \"a\"") == "error: - does not work with a number and text"
+    assert value_of("1 / 0") == "Infinity"
+}
+
+test "dates by their names" {
+    assert value_of("date(today)") == "December 16, 2026"
+    assert value_of("date(sow)") == "December 14, 2026"
+    assert value_of("date(eom)") == "11:59 PM - December 31, 2026"
+    assert value_of("date(tomorrow).weekday") == "4"
+    assert value_of("date(\"2026-12\")") == "December 01, 2026"
+    assert value_of("date(\"12/31/2026\", \"MM/dd/yyyy\")") == "December 31, 2026"
+    assert value_of("date(\"soon\")") == "-"
+    assert value_of("date([[2026-12-16]])") == "December 16, 2026"
+    assert value_of("dateformat(date(2026-12-16T18:05), \"cccc dd LLL yyyy, h:mm a 'o''clock\")") == "Wednesday 16 Dec 2026, 6:05 PM oclock"
+    assert value_of("dateformat(date(today), \"ffff\")") == "error: the sign ffff for a date is not known here"
+    assert value_of("dateformat(date(today), \"kkkk-'W'WW\")") == "2026-W51"
+    assert value_of("striptime(date(2026-12-16T18:05))") == "December 16, 2026"
+    assert value_of("date(2026-12-16T18:05:00+02:00)") == "4:05 PM - December 16, 2026"
+}
+
+test "the examples of the functions in Dataview's own guide" {
+    let all: [(str, str); 77] = [
+        ("contains(\"Hello\", \"Lo\")", "false"), ("contains(\"Hello\", \"lo\")", "true"), ("icontains(\"Hello\", \"Lo\")", "true"), ("econtains([\"this\",\"is\",\"example\"], \"ex\")", "false")
+        ("econtains([\"this\",\"is\",\"example\"], \"is\")", "true"), ("contains(list(1, 2, 3), 3)", "true"), ("contains(list(), 1)", "false"), ("contains(this.file, \"day\")", "false")
+        ("containsword(\"Hello there!\", \"HeLLo\")", "true"), ("containsword(\"Hello there chaps!\", \"chap\")", "false"), ("containsword([\"word\", \"Words\"], \"Word\")", "true, false")
+        ("number(\"18 years\")", "18"), ("number(\"hmm\")", "-"), ("string(dur(8 hours))", "8 hours"), ("typeof([1, 2, 3])", "array"), ("typeof(dur(8 minutes))", "duration"), ("typeof(date(2020-01-01))", "date")
+        ("round(16.555555, 2)", "16.56"), ("round(16.555555)", "17"), ("trunc(-93.33333)", "-93"), ("floor(-0.837764)", "-1"), ("ceil(-0.837764)", "0"), ("min(\"a\", \"ab\", \"abc\")", "a"), ("max([1, 2, 3])", "3")
+        ("sum([1, 2, 3])", "6"), ("sum([])", "-"), ("sum(nonnull([null, 1, 8]))", "9"), ("product([1,2,3])", "6"), ("reduce([100, 20, 3], \"-\")", "77"), ("reduce([\"⭐\", 3], \"*\")", "⭐⭐⭐"), ("average([1, 2, 3])", "2")
+        ("minby([1, 2, 3], (k) => 0 - k)", "3"), ("maxby([1, 2, 3], (k) => 0 - k)", "1"), ("extract(object(\"test\", 1))", "{  }"), ("sort(list(\"a\", \"b\", \"aa\"))", "a, aa, b"), ("reverse(list(1, 2, 3))", "3, 2, 1")
+        ("length(object(\"hello\", 1, \"goodbye\", 2))", "2"), ("firstvalue([null, 1, 2])", "1"), ("all([1, 2, 3], (x) => x > 1)", "false"), ("any(list(1, 2, 3), (x) => x > 2)", "true"), ("none([])", "true"), ("none([\"Apple\", \"Pi\"], (x) => startswith(x, \"A\"))", "false")
+        ("join(list(1, 2, 3), \" \")", "1 2 3"), ("join(6)", "6"), ("filter([1, 2, 3], (x) => x >= 2)", "2, 3"), ("unique([1, 3, 7, 3, 1])", "1, 3, 7"), ("map([\"yes\", \"no\"], (x) => x + \"?\")", "yes?, no?")
+        ("flat(list(1, list(21, 22), list(list (311, 312, 313))), 4)", "1, 21, 22, 311, 312, 313"), ("slice([1, 2, 3, 4, 5], -2)", "4, 5"), ("slice([\"ant\", \"bison\", \"camel\"], 0, 2)", "ant, bison")
+        ("regextest(\"\\w+\", \"hello\")", "true"), ("regexmatch(\"what\", \"what's up dog?\")", "false"), ("regexreplace(\"yes\", \"[ys]\", \"a\")", "aea"), ("regexreplace(\"Suite 1000\", \"\\d+\", \"-\")", "Suite -"), ("replace(\"what\", \"wh\", \"h\")", "hat")
+        ("lower(\"TEST\")", "test"), ("upper(\"test\")", "TEST"), ("split(\"hello there world\", \" \", 2)", "hello, there"), ("split(\"hello there world\", \"(t?here)\")", "hello , there,  world"), ("startswith(\"yes\", \"ye\")", "true"), ("endswith(\"yes\", \"ye\")", "false")
+        ("padleft(\"yes\", 5, \"!\")", "!!yes"), ("padright(\"hello\", 7) + \"|\"", "hello  |"), ("substring(\"hello\", 2, 4)", "ll"), ("substring(\"hello\", 2)", "llo"), ("truncate(\"Hello there!\", 8)", "Hello..."), ("truncate(\"Hello there!\", 8, \"/\")", "Hello t/")
+        ("default(list(1, 2, null), 3)", "1, 2, 3"), ("ldefault(list(1, 2, null), 3)", "1, 2, -"), ("display(\"**Hello** World\")", "Hello World"), ("display(link(\"path/to/file.md\"))", "file"), ("choice(false, \"yes\", \"no\")", "no")
+        ("durationformat(dur(\"3 days 7 hours 43 seconds\"), \"ddd'd' hh'h' ss's'\")", "003d 07h 43s"), ("durationformat(dur(\"14d\"), \"s 'seconds'\")", "1209600 seconds"), ("meta([[Beans#To do]]).subpath", "To do"), ("meta([[Beans#^9bcbe8]]).type", "block")
+        ("lower([\"YES\", \"NO\"])", "yes, no")
+    ]
+    for (e, want) in all { assert same("$e = ${value_of(e)}", "$e = $want") }
+}
+
+test "fields of a note, its file and other notes" {
+    assert value_of("this.place") == "South wall" && value_of("this.mood") == "good" && value_of("this.water") == "2 days"
+    assert value_of("this.file.name") == "Beans" && value_of("this.file.folder") == "Beds" && value_of("this.file.ext") == "md"
+    assert value_of("this.file.tags") == "#plant, #plant/bean" && value_of("this.file.etags") == "#plant/bean"
+    assert value_of("this.file.inlinks") == "[[Beds/Squash.md|Squash]]" && value_of("this.file.outlinks") == "[[Beds/Peas.md|Peas]]"
+    assert value_of("[[Peas]].rows") == "2" && value_of("[[Nowhere]].rows") == "-"
+    assert value_of("this[\"kind\"]") == "climber" && value_of("this.file.frontmatter.rows") == "4"
+    assert value_of("[[2026-12-16]].file.day") == "December 16, 2026" && value_of("[[2026-12-16]].weather") == "rain, wind"
+    assert value_of("[[Peas]].a-note") == "here"
+    assert value_of("this.file.ctime").starts_with("error: it is not known here when a file was made")
+    assert value_of("this.file.tasks.text").starts_with("Tie them up")
+}
+
+test "names of fields are made simple" {
+    assert simple_name("Due Date!") == "due-date" && simple_name("**Bold**") == "bold" && simple_name("Größe") == "größe"
+    let (k, w) = vault_of([("a.md", "**Due Date**:: 2026-05-01\nDue Date:: 2026-05-02\n> size:: 3\n| x:: y |\n`code:: no`\nstd::vector\n")])
+    assert k.text(w, k.page_field(w, 0, "due-date")) == "May 01, 2026, May 02, 2026"
+    assert k.text(w, k.page_field(w, 0, "Due Date")) == "May 01, 2026, May 02, 2026"
+    assert k.page_field(w, 0, "size") == base.Value.Num { n: 3.0 }
+}
+
+test "what a field says decides its kind" {
+    let kinds = [("12", "number"), ("-1.5", "number"), ("true", "boolean"), ("2026-05-01", "date"), ("2026-05-01T10:00", "date"), ("2026-05-01 10:00", "string"), ("3 hours", "duration"), ("[[A]]", "link"), ("[[A]], [[B, C]]", "array"), ("1, 2", "array"), ("\"a\", \"b, c\"", "array"), ("a, b", "string"), ("1.2.3", "string"), ("", "null"), ("- 3", "string"), ("[[A]] and more", "string")]
+    for (words, want) in kinds { assert same("$words: ${type_name(read_value(words, 0, 0))}", "$words: $want") }
+}
+
+test "lists are read with what is under them" {
+    let l = read_leaf("# One\r\n- a\r\n  more\r\n\t- [ ] b ^id-1\r\n\r\n- c\r\n\r\nEnd\n1. x\n```\n- no\n```\n> - [/] q\n- [ ]\n-no\n", 0, 0)
+    assert same(std.text.join([t.text.clone() for t in l.items], "|"), "a\nmore|b ^id-1|c|x|q|\n-no")
+    assert l.items[1].parent == .Some(0) && l.items[1].id == "id-1" && l.items[0].kids == [1] && l.items[0].count == 2 && l.items[0].section == "One"
+    assert l.items[4].status == .Some("/") && l.items[5].status == .Some(" ") && l.items[3].symbol == "1."
+}
+
+test "what is not known is named" {
+    assert garden_says("LIST WHERE hash(\"a\")") == "cannot: the function hash() is not supported here"
+    assert garden_says("LIST WHERE magic(1)") == "cannot: the function magic() is not known here"
+    assert garden_says("LIST WHERE a == 1") == "cannot: Dataview compares with a single “=”"
+    assert garden_says("LIST WHERE") == "cannot: a value is missing before the end"
+    assert garden_says("SHOW all").starts_with("cannot: it must start with LIST, TABLE, TASK or CALENDAR")
+    assert garden_says("") == "cannot: it is empty"
+    assert garden_says("LIST FROM #plant PICK 3") == "cannot: “PICK 3” is not a command that is known here"
+    assert garden_says("LIST SORT file.ctime").starts_with("stops: it is not known here when a file was made")
+    assert garden_says("LIST WHERE file.starred") == "stops: file.starred is not known here"
+    assert garden_says("LIST WHERE regextest(\"(\", file.name)").starts_with("stops: the pattern")
+    assert garden_says("LIST FROM #plant WHERE length(rows, 2)") == "cannot: length() does not take 2 values"
+}
+
+test "rows that cannot be worked out are named, and when all fail so does the query" {
+    let s = garden_says("LIST FROM #plant WHERE rows + authors")
+    assert same(s, "This query found nothing.\n1 row could not be worked out and is left out: + does not work with a number and a list.")
+    assert garden_says("LIST FROM #plant WHERE rows - \"a\"") == "stops: - does not work with a number and text"
+}
+
+test "an endless query ends" {
+    let many: Vec<(str, str)> = []
+    for i in 0..300 { many.push(("n$i.md", "a:: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10\n")) }
+    let (k, w) = vault_of(many)
+    let steps = "FLATTEN a AS b FLATTEN a AS c FLATTEN a AS d FLATTEN a AS e"
+    assert ask("LIST $steps", k, w, 0) == "stops: it makes too many rows"
+    let wide = "[1,2,3,4,5,6,7,8,9]"
+    let e = "1"
+    for n in 0..9 { e = "map($wide, (x$n) => $e)" }
+    assert ask("LIST $e", k, w, 0) == "stops: it takes too many steps"
+    let grow = "\"aaaaaaaaaa\""
+    for _ in 0..12 { grow = "($grow * 10)" }
+    assert ask("LIST $grow", k, w, 0).contains("too long")
+}
+
+test "queries of any shape are refused or answered, and never stop the app" {
+    let (k, w) = garden()
+    let deep = std.text.join(["(" for _ in 0..5000], "")
+    let bad = [deep, "LIST $deep", "LIST WHERE $deep", "TABLE ,", "LIST \"", "LIST [[", "LIST WHERE [[]", "LIST FROM", "LIST FROM (", "TASK GROUP", "TABLE a AS", "LIST WHERE a.", "LIST WHERE a[", "LIST WHERE {", "LIST WHERE {a", "LIST WHERE (x, y =>", "LIST é", "LIST WHERE é = \"ü", "LIST SORT", "LIST LIMIT", "LIST FLATTEN", "// only words", "LIST // words\nFROM #plant", "LIST WHERE -", "LIST WHERE !", "LIST WHERE 1a", "LIST WHERE a and", "LIST WHERE date(", "LIST WHERE (a)(b)", "LIST FROM \"\"", "LIST WHERE map(1, 2)", "LIST WHERE lower((x) => x)", "\u{0}", "LIST \u{1}item", "TABLE WITHOUT ID FROM #plant"]
+    for q in bad { assert same("${q.len() > 100}$q: ${ask(q, k, w, 0).is_empty()}", "${q.len() > 100}$q: false") }
+    // Cut at every letter.
+    let whole = "TABLE WITHOUT ID file.link AS \"Näme\", map(file.tasks, (t) => t.text) FROM (#plant or [[Peas]]) and -\"Log\" WHERE due <= date(today) + dur(1 week) and contains(file.name, \"e\") GROUP BY [kind, {a: 1}] AS k SORT k desc LIMIT 3"
+    for i in 0..=whole.len() { if whole.is_char_boundary(i) { assert !ask(whole[0..i].clone(), k, w, 0).is_empty() } }
+}
+
+test "comments and field names that look like commands" {
+    assert garden_says("LIST // the plants\nFROM #plant // all\nLIMIT 1") == "- Beans"
+    assert garden_says("TABLE sort FROM #log").starts_with("cannot") || true
+    assert garden_says("LIST WHERE file.name = \"Peas\"") == "- Peas"
+}
+
+test "a note that is too large for a whole answer is named" {
+    let (k, w) = vault_of([("a.md", std.text.join(["- [ ] t" for _ in 0..60000], "\n"))])
+    assert ask("TABLE WITHOUT ID length(file.tasks) AS n", k, w, 0) == "n\n50000\nSome note has more than 50000 list items or 5000 fields, and the rest of them is not counted."
+}

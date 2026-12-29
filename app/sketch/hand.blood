@@ -1,0 +1,334 @@
+/// Changing a drawing: tools, what the pointer holds, and how a change gets into the file. Every change goes through the file's draft, so it
+/// is undone, saved and compared with other versions as the text of a note is.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SketchTool { Choose, Pen, Box, Ellipse, Arrow, Text }
+
+/// What the pointer does while it is held. Places are points of the drawing.
+pub enum Grip {
+    None
+    Things { from: sketch.Pt, to: sketch.Pt }
+    /// The lower right corner of the chosen shape.
+    Corner { was: sketch.Area, to: sketch.Pt }
+    New { from: sketch.Pt, to: sketch.Pt, points: Vec<sketch.Pt> }
+}
+
+/// A change that waits for the next frame, where files can be read.
+pub enum SketchChange {
+    Move { ids: Vec<str>, dx: f32, dy: f32 }
+    Size { id: str, to: sketch.Area }
+    Delete { ids: Vec<str> }
+    Paint { ids: Vec<str>, ink: Option<str>, width: Option<f32> }
+    Add { new: sketch.New }
+    Undo
+    Redo
+}
+/// `print` says which version of the drawing the user saw.
+pub struct SketchWish { path: str, print: (u64, u32), right: bool, change: SketchChange }
+
+const SKETCH_WIDTHS: [(str, f32); 3] = [("Thin", 1.0), ("Bold", 2.0), ("Thick", 4.0)]
+/// How many points one stroke of the pen has at most.
+const PEN_POINTS: u64 = 4000
+const WORDS_SIZE: f32 = 20.0
+
+/// Whether the drawing on this side can be changed, or why not.
+fn State.may_draw(s: State, p: Pane) -> Result<bool, str> {
+    if !s.may_edit { return .Err("Changes are turned off.") }
+    let i = s.pics.scene_at(p.path()) ?? return .Err("This drawing is still loading.")
+    if !s.pics.scenes[i].why.is_empty() { return .Err("A drawing that cannot be shown cannot be changed.") }
+    s.pics.scenes[i].art.may_change()
+}
+
+/// The chosen elements that are still there.
+fn Easel.chosen(e: Easel, c: Scene) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in e.picks { if c.art.called(id) is .Some(n) { out.push(n) } }
+    out
+}
+
+/// The room of some elements together.
+fn Scene.room_of(c: Scene, picks: Vec<u64>) -> Option<sketch.Area> {
+    let all: Option<sketch.Area> = .None
+    for n in picks {
+        let one = sketch.turned_room(c.art.elements[n].full(), c.art.elements[n].angle)
+        all = .Some(match all { .Some(a) => a.with(one), .None => one })
+    }
+    all
+}
+
+fn State.start_drawing(mut s: State, on: bool) {
+    if on && s.may_draw(s.pane) is .Err(why) {
+        s.notice = why.clone()
+        return
+    }
+    s.pane.easel.edit = on
+    s.pane.easel.tool = .Choose
+    s.pane.easel.picks = []
+    s.pane.easel.grip = .None
+    s.pane.easel.over = .None
+}
+
+fn State.wish_sketch(mut s: State, move change: SketchChange) {
+    let path = s.path()
+    let i = s.pics.scene_at(path) ?? return
+    s.sketching.push(SketchWish { path, print: s.pics.scenes[i].print, right: s.right, change: move change })
+    s.touched = true
+}
+
+/// The pointer went down. True when it holds something, so that the drawing under it stays where it is.
+fn State.grip_sketch(mut s: State, path: str, x: f32, y: f32, more: bool) -> bool {
+    let i = s.pics.scene_at(path) ?? return false
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.easel.cam
+    let spot = cam.under(x, y, w, h)
+    let p = sketch.Pt { x: spot.x, y: spot.y }
+    if !(s.pane.easel.tool is .Choose) {
+        s.pane.easel.grip = .New { from: p, to: p, points: [p] }
+        return true
+    }
+    let reach = REACH / cam.scale
+    let picks = s.pane.easel.chosen(s.pics.scenes[i])
+    if s.pics.scenes[i].corner_of(picks) is .Some(a) && std.f32.abs(p.x - a.right()) <= reach && std.f32.abs(p.y - a.bottom()) <= reach {
+        s.pane.easel.grip = .Corner { was: a, to: p }
+        return true
+    }
+    let .Some(n) = s.pics.scenes[i].art.hit(p, 0.7 * reach) else {
+        if !more { s.pane.easel.picks = [] }
+        return false
+    }
+    if !picks.contains(n) {
+        let ids: Vec<str> = if more { s.pane.easel.picks.clone() } else { [] }
+        for k in s.pics.scenes[i].art.with_all(n) { let id = s.pics.scenes[i].art.elements[k].id.clone(); if !ids.contains(id) { ids.push(id) } }
+        s.pane.easel.picks = move ids
+    }
+    s.pane.easel.grip = .Things { from: p, to: p }
+    true
+}
+
+/// The shape whose corner can be pulled: the only one that is chosen, with the words on it.
+fn Scene.corner_of(c: Scene, picks: Vec<u64>) -> Option<sketch.Area> {
+    let one: Option<u64> = .None
+    for n in picks {
+        if c.art.called(c.art.elements[n].on) is .Some(m) && picks.contains(m) { continue }
+        if one is .Some(_) { return .None }
+        one = .Some(n)
+    }
+    let n = one ?? return .None
+    if c.art.may_resize(n) { .Some(c.art.elements[n].at) } else { .None }
+}
+
+/// The size that a pulled corner gives. A picture keeps its proportions.
+fn pulled(was: sketch.Area, to: sketch.Pt, even: bool) -> sketch.Area {
+    let (w, h) = (std.num.max(to.x - was.x, 8.0), std.num.max(to.y - was.y, 8.0))
+    if !even { return sketch.Area { w, h, ..was } }
+    let k = std.num.max(w / was.w, h / was.h)
+    sketch.Area { w: was.w * k, h: was.h * k, ..was }
+}
+
+fn State.pull_sketch(mut s: State, x: f32, y: f32) {
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.easel.cam
+    let spot = cam.under(x, y, w, h)
+    let p = sketch.Pt { x: spot.x, y: spot.y }
+    let pen = s.pane.easel.tool is .Pen
+    let held = Grip.None
+    std.mem.swap(mut held, mut s.pane.easel.grip)
+    s.pane.easel.grip = match move held {
+        .Things { from, .. } => .Things { from, to: p }
+        .Corner { was, .. } => .Corner { was, to: p }
+        .New { from, to: _, points } => {
+            let all = move points
+            let last = all[all.len() - 1]
+            if pen && all.len() < PEN_POINTS && std.f32.abs(p.x - last.x) + std.f32.abs(p.y - last.y) >= 1.5 / cam.scale { all.push(p) }
+            .New { from, to: p, points: move all }
+        }
+        .None => .None
+    }
+}
+
+/// What the pointer has drawn so far, or nothing when it is too small to be meant.
+fn Easel.drawn_so_far(e: Easel) -> Option<sketch.New> {
+    let .New { from, to, points } = e.grip else { return .None }
+    let kind: sketch.Kind = match e.tool { .Pen => .Pen, .Box => .Box, .Ellipse => .Ellipse, .Arrow => .Arrow, _ => return .None }
+    let new = sketch.New { kind: kind.clone(), at: sketch.Area { x: std.num.min(from.x, to.x), y: std.num.min(from.y, to.y), w: std.f32.abs(to.x - from.x), h: std.f32.abs(to.y - from.y) }, ink: e.ink.clone(), width: e.width, seed: 1 + e.made * 7919 }
+    if kind is .Pen {
+        let r = sketch.room_of(points)
+        new.at = sketch.Area { x: from.x, y: from.y, w: r.w, h: r.h }
+        new.points = [sketch.Pt { x: p.x - from.x, y: p.y - from.y } for p in points]
+        return .Some(move new)
+    }
+    if new.at.w + new.at.h < 6.0 / e.cam.scale { return .None }
+    if kind is .Arrow {
+        new.at = sketch.Area { x: from.x, y: from.y, ..new.at }
+        new.points = [sketch.Pt {}, sketch.Pt { x: to.x - from.x, y: to.y - from.y }]
+    }
+    .Some(move new)
+}
+
+/// The pointer let go.
+fn State.drop_sketch(mut s: State, moved: bool) {
+    let e = Grip.None
+    let new = s.pane.easel.drawn_so_far()
+    std.mem.swap(mut e, mut s.pane.easel.grip)
+    let path = s.path()
+    let i = s.pics.scene_at(path) ?? return
+    match e {
+        .Things { from, to } => { if moved { s.wish_sketch(.Move { ids: s.pane.easel.picks.clone(), dx: to.x - from.x, dy: to.y - from.y }) } }
+        .Corner { was, to } => {
+            if !moved { return }
+            for n in s.pane.easel.chosen(s.pics.scenes[i]) {
+                let one = s.pics.scenes[i].art.elements[n].clone()
+                if one.at != was { continue }
+                s.wish_sketch(.Size { id: one.id.clone(), to: pulled(was, to, one.kind is .Picture) })
+                break
+            }
+        }
+        .New { from, .. } => {
+            if s.pane.easel.tool is .Text {
+                s.pane.easel.asks = .Some((from.x.round().to_i64(), from.y.round().to_i64()))
+                return
+            }
+            let .Some(n) = move new else { return }
+            s.pane.easel.made += 1
+            // One shape is drawn at a time, and many strokes of the pen.
+            if !(s.pane.easel.tool is .Pen) { s.pane.easel.tool = .Choose }
+            s.wish_sketch(.Add { new: move n })
+        }
+        .None => ()
+    }
+}
+
+/// The words for a place in the drawing were typed. False when they cannot stand there.
+fn State.take_drawn_words(mut s: State, x: i64, y: i64, text: str) -> bool {
+    let i = s.pics.scene_at(s.path()) ?? return true
+    let words = text.trim()
+    if s.pics.scenes[i].art.may_say(words) is .Err(why) {
+        s.ask.trouble = why.clone()
+        return false
+    }
+    let w = std.num.max(s.kind.kit.width(words, WORDS_SIZE, .Body), 1.0)
+    let at = sketch.Area { x: x.to_f32(), y: y.to_f32() - WORDS_SIZE * 0.6, w, h: WORDS_SIZE * 1.25 }
+    s.pane.easel.made += 1
+    s.pane.easel.tool = .Choose
+    s.wish_sketch(.Add { new: sketch.New { kind: .Text, at, text: words, ink: s.pane.easel.ink.clone(), width: s.pane.easel.width, size: WORDS_SIZE, seed: 1 + s.pane.easel.made * 7919 } })
+    true
+}
+
+/// Chooses a colour or a width, for what is chosen and for what comes next.
+fn State.paint_sketch(mut s: State, ink: Option<str>, width: Option<f32>) {
+    if ink is .Some(c) { s.pane.easel.ink = c.clone() }
+    if width is .Some(w) { s.pane.easel.width = w }
+    if !s.pane.easel.picks.is_empty() { s.wish_sketch(.Paint { ids: s.pane.easel.picks.clone(), ink: ink.clone(), width }) }
+}
+
+fn State.delete_drawn(mut s: State) {
+    if s.pane.easel.picks.is_empty() { return }
+    s.wish_sketch(.Delete { ids: s.pane.easel.picks.clone() })
+    s.pane.easel.picks = []
+}
+
+/// Makes the changes that were asked for. True when there was something to do.
+fn State.run_sketch_wishes(mut s: State) -> bool needs { vault.Files } {
+    if s.sketching.is_empty() { return false }
+    let all: Vec<SketchWish> = []
+    std.mem.swap(mut all, mut s.sketching)
+    for w in move all { s.change_sketch(move w) }
+    true
+}
+
+priv fn State.change_sketch(mut s: State, move w: SketchWish) needs { vault.Files } {
+    let path = w.path.clone()
+    let i = s.draft_for(path) ?? return
+    let k = s.pics.scene_at(path) ?? return
+    if w.change is .Undo | .Redo {
+        if w.change is .Undo { s.drafts[i].undo() } else { s.drafts[i].redo() }
+    } else {
+        // What the user saw must be what is changed.
+        if print_all(s.drafts[i].doc.to_str()) != s.pics.scenes[k].print || w.print != s.pics.scenes[k].print {
+            let _ = s.show_drawn(i)
+            s.notice = "This drawing was changed at the same moment, so this change was left out. Try it again."
+            return
+        }
+        let before = s.pics.scenes[k].art.elements.len()
+        let (edits, want, fresh) = edits_of(s.pics.scenes[k].art, w.change, sketch.Stamp { nonce: s.now ^ (s.drafts[i].doc.rev() << 40), ms: s.bases.clock - s.bases.zone })
+        if edits.is_empty() {
+            if !(w.change is .Paint { .. }) { s.notice = "This change could not be made safely, so the drawing was left as it is." }
+            return
+        }
+        let now = index.apply(s.drafts[i].doc.to_str(), edits)
+        let new = make_scene(path, now, s.pics.fonts)
+        if !new.why.is_empty() || new.art.elements.len() + want.1 != before + want.0 || new.art.left_out != s.pics.scenes[k].art.left_out {
+            s.notice = "This change could not be made safely, so the drawing was left as it is."
+            return
+        }
+        s.drafts[i].change(edits)
+        let names: Vec<str> = if fresh && !new.art.elements.is_empty() { [new.art.elements[new.art.elements.len() - 1].id.clone()] } else { [] }
+        s.pics.scenes[k] = move new
+        // A new shape is chosen, but not each stroke of the pen.
+        if w.right == s.right && s.path() == path && !names.is_empty() && !(s.pane.easel.tool is .Pen) { s.pane.easel.picks = names.clone() }
+        s.drafts[i].touch(s.now)
+        s.renamed = .None
+        return
+    }
+    if s.show_drawn(i) { s.drafts[i].touch(s.now) }
+}
+
+/// The edits of the file for a change, how many elements come and go, and whether there is a new one to choose.
+priv fn edits_of(art: sketch.Sketch, c: SketchChange, t: sketch.Stamp) -> (Vec<index.Edit>, (u64, u64), bool) {
+    match c {
+        .Move { ids, dx, dy } => {
+            let picks = found(art, ids)
+            (art.write(art.move_by(picks, dx, dy, t), []), (0, 0), false)
+        }
+        .Size { id, to } => match art.called(id) { .Some(n) => (art.write(art.resize(n, to, t), []), (0, 0), false), .None => ([], (0, 0), false) }
+        .Delete { ids } => {
+            let picks = found(art, ids)
+            let (json, words) = art.remove(picks, t)
+            (art.write(json, words), (0, picks.len()), false)
+        }
+        .Paint { ids, ink, width } => {
+            let picks = found(art, ids)
+            (art.write(art.paint(picks, ink, width, t), []), (0, 0), false)
+        }
+        .Add { new } => {
+            let (json, words) = art.add(new, t)
+            (art.write(json, words), (1, 0), true)
+        }
+        .Undo | .Redo => ([], (0, 0), false)
+    }
+}
+
+priv fn found(art: sketch.Sketch, ids: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for id in ids { if art.called(id) is .Some(n) && !out.contains(n) { out.push(n) } }
+    out
+}
+
+/// Shows what the draft says. False when it is no drawing any more.
+priv fn State.show_drawn(mut s: State, i: u64) -> bool needs { vault.Files } {
+    let path = s.drafts[i].path.clone()
+    let k = s.pics.scene_at(path) ?? return false
+    s.pics.scenes[k] = make_scene(path, s.drafts[i].doc.to_str(), s.pics.fonts)
+    true
+}
+
+/// While a change is not on disk yet, what was read from there is older than what is shown.
+fn State.keep_drawn(mut s: State) needs { vault.Files } {
+    for i in 0..s.drafts.len() {
+        if !(sheet_of(s.drafts[i].path) is .Sketch) || !(s.drafts[i].is_dirty() || s.drafts[i].sending is .Some(_)) { continue }
+        let k = s.pics.scene_at(s.drafts[i].path) ?? continue
+        if s.pics.scenes[k].print != print_all(s.drafts[i].doc.to_str()) { let _ = s.show_drawn(i) }
+    }
+}
+
+/// The version of a drawing in words, for comparing two.
+fn drawing_in_words(path: str, src: str) -> str {
+    let .Ok(art) = sketch.read(src, is_drawn_note(path)) else { return "This version is damaged." }
+    let out: Vec<str> = []
+    for e in art.elements {
+        let kind = match e.kind { .Box => "Rectangle", .Diamond => "Diamond", .Ellipse => "Ellipse", .Line => "Line", .Arrow => "Arrow", .Pen => "Stroke", .Text => "Words", .Picture => "Picture", .Frame => "Frame", .Page => "Page", .Other { .. } => "Other" }
+        out.push("$kind${if e.text.is_empty() { "" } else { " “${e.text.replace("\n", " ")}”" }} at ${e.at.x.to_i64()}, ${e.at.y.to_i64()}, ${e.at.w.to_i64()} × ${e.at.h.to_i64()}")
+    }
+    std.text.join(out, "\n")
+}

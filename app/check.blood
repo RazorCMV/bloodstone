@@ -295,6 +295,7 @@ pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.Wi
     time_graph(mut s, mut sh, mut w)
     s.tell_time()
     time_bases(mut s, mut sh, mut w)
+    time_sketches(mut s, mut sh, mut w)
     if args.edit {
         s.may_edit = true
         s.pane.reader = Reader.say("")

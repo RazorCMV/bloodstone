@@ -64,7 +64,7 @@ pub fn Board.connect(b: Board, id: str, from: u64, from_side: Side, to: u64, to_
 }
 
 /// The bytes that go when some parts of a list of spans go, each with one comma.
-priv fn cut(spans: Vec<(u64, u64)>, gone: Vec<bool>, mut out: Vec<index.Edit>) {
+pub fn cut(spans: Vec<(u64, u64)>, gone: Vec<bool>, mut out: Vec<index.Edit>) {
     let kept: Option<u64> = .None
     let i: u64 = 0
     while i < spans.len() {
@@ -105,7 +105,7 @@ pub fn Board.remove_edge(b: Board, edge: u64) -> Vec<index.Edit> {
 }
 
 /// Gives one field a new value, written as JSON. Nothing takes the field away.
-priv fn set(src: str, j: Json, name: str, value: Option<str>, mut out: Vec<index.Edit>) {
+pub fn set(src: str, j: Json, name: str, value: Option<str>, mut out: Vec<index.Edit>) {
     match (j.find(name), value) {
         (.Some(i), .Some(v)) => {
             let at = j.fields[i].value

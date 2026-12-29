@@ -1,0 +1,10 @@
+namespace sketch
+
+/// How every drawing of the plugin begins.
+const HEAD: str = "N4KAkARALgngDgUwgLgAQQQDwMYEMA2AlgCYBOuA7hADTgQBuCpAzoQPYB2KqATLZMzYBXUtiRoIACyhQ4zZAHoFAc0JRJQgEYA6bGwC2CgF7N6hbEcK4OCtptbErHALRY8RMpWdx8Q1TdIEfARcZgRmBShcZQUebQBGbR4aOiCEfQQOKGZuAG1wMFAwYogSbghNABYALQBmAGEjAGsATUIAEQAGAHkAR0kANkwANW7ygDFU4sh"
+
+test "packing" {
+    assert pack("Hello, world") == "BIUwNmD2A0AEDukBOYAmQ==="
+    assert unpack("BIUwNmD2A0AEDukBOYAmQ===") == .Some("Hello, world")
+    for s in ["", "a", "aaaaaaaaaaaaaaaa", "ab", "ä🌱漢字 ab ab ab 🌱🌱", "{\n\t\"type\": \"excalidraw\"}"] { assert unpack(pack(s)) == .Some(s.clone()) }
+}

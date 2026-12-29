@@ -1,0 +1,368 @@
+/// What only Dataview reads in a note: fields between its words, and its list items and tasks.
+namespace dataview
+
+@derive(Eq, Show)
+pub struct Leaf {
+    fields: Vec<(str, base.Value)> = []
+    items: Vec<Item> = []
+    /// It holds more than is kept here.
+    cut: bool = false
+}
+
+/// A list item. Lines count from 0, and `start` is where its line starts in the file.
+@derive(Eq, Show)
+pub struct Item {
+    line: u64
+    count: u64 = 1
+    start: u64
+    /// Its first line as it is written, by which it is found again.
+    raw: str
+    /// All its words, with fields and signs.
+    text: str
+    /// `-`, or `1.` and the like.
+    symbol: str
+    /// The letter in its box. Nothing for an item that is no task.
+    status: Option<str> = .None
+    parent: Option<u64> = .None
+    kids: Vec<u64> = []
+    /// The heading above it, and the name behind `^`.
+    section: str = ""
+    id: str = ""
+    fields: Vec<(str, base.Value)> = []
+}
+
+pub fn Item.is_done(t: Item) -> bool { t.status is .Some(s) && (s == "x" || s == "X") }
+
+/// A field in brackets: where it stands, its name and what it says.
+@derive(Eq, Show)
+pub struct Inside { from: u64, to: u64, name: str, words: str, round: bool }
+
+/// No note has more of them than this.
+const ITEMS_MOST: u64 = 50000
+const FIELDS_MOST: u64 = 5000
+
+priv fn is_key(c: u8) -> bool { is_letter(c) || c == ' ' || c == '-' || c == '/' }
+
+/// All `[name:: value]` and `(name:: value)` in a line. Code has none.
+pub fn fields_at(s: str) -> Vec<Inside> {
+    let out: Vec<Inside> = []
+    if !s.contains("::") { return out }
+    let i: u64 = 0
+    // A line full of open brackets is not searched forever.
+    let left: u64 = 1_000_000
+    while i < s.len() && left > 0 {
+        let c = s.byte(i)
+        if c == '`' {
+            let n = index.run_of(s, i, '`')
+            i += n
+            let end = i
+            while end < s.len() && !(s.byte(end) == '`' && index.run_of(s, end, '`') == n) && left > 0 { left -= 1; end += if s.byte(end) == '`' { index.run_of(s, end, '`') } else { 1 } }
+            if end < s.len() { i = end + n }
+            continue
+        }
+        if c != '[' && c != '(' { i += 1; continue }
+        let k = i + 1
+        while k < s.len() && is_key(s.byte(k)) { k += 1 }
+        if k + 1 >= s.len() || s.byte(k) != ':' || s.byte(k + 1) != ':' || s[i + 1..k].trim_view().is_empty() { i += 1; continue }
+        // Brackets inside of it come in pairs.
+        let (open, close): (u8, u8) = if c == '[' { ('[', ']') } else { ('(', ')') }
+        let deep: u64 = 1
+        let end = k + 2
+        while end < s.len() && left > 0 {
+            left -= 1
+            let d = s.byte(end)
+            if d == '\\' { end += 2; continue }
+            if d == open { deep += 1 }
+            if d == close {
+                deep -= 1
+                if deep == 0 { break }
+            }
+            end += 1
+        }
+        if deep > 0 || end >= s.len() { i += 1; continue }
+        out.push(Inside { from: i, to: end + 1, name: s[i + 1..k].trim(), words: s[k + 2..end].trim(), round: c == '(' })
+        if out.len() >= 200 { return out }
+        i = end + 1
+    }
+    out
+}
+
+/// `name:: value` that has a line to itself. Signs around the name do not matter.
+priv fn line_field(s: str) -> Option<(str, str)> {
+    let cut = s.find("::") ?? return .None
+    let from: u64 = 0
+    while from < cut && !(std.text.is_ascii_alnum(s.byte(from)) || s.byte(from) >= 128) { from += 1 }
+    let to = cut
+    while to > from && (s.byte(to - 1) == '*' || s.byte(to - 1) == '_' || s.byte(to - 1) == '~' || s.byte(to - 1) == '`' || s.byte(to - 1) == ' ') { to -= 1 }
+    if from == to { return .None }
+    for i in from..to { if !is_key(s.byte(i)) { return .None } }
+    .Some((s[from..to].clone(), s[cut + 2..].trim()))
+}
+
+/// What a field says: a number, a date, a link and so on, several of them with commas between, or its words.
+pub fn read_value(words: str, home: u64, zone: i64) -> base.Value {
+    let s = words.trim()
+    if s.is_empty() { return .Nothing }
+    if read_one(s, home, zone) is .Some(v) { return v }
+    if s.len() < 10000 && s.contains(",") {
+        let all: Vec<base.Value> = []
+        let from: u64 = 0
+        let i: u64 = 0
+        let quoted = false
+        let linked = false
+        while i <= s.len() {
+            let c: u8 = if i < s.len() { s.byte(i) } else { ',' }
+            if i < s.len() {
+                if c == '"' && !linked { quoted = !quoted }
+                if !quoted && s[i..].starts_with("[[") { linked = true }
+                if linked && s[i..].starts_with("]]") { linked = false }
+            }
+            if (c == ',' && !quoted && !linked) || i == s.len() {
+                all.push(read_one(s[from..i].trim(), home, zone) ?? return .Text { text: s })
+                from = i + 1
+            }
+            i += 1
+            while i < s.len() && !s.is_char_boundary(i) { i += 1 }
+        }
+        return .List { all }
+    }
+    .Text { text: s }
+}
+
+priv fn read_one(s: str, home: u64, zone: i64) -> Option<base.Value> {
+    if s.is_empty() { return .None }
+    let c = s.byte(0)
+    if c == '"' && s.len() > 1 && s.ends_with("\"") && !s[1..s.len() - 1].contains("\"") { return .Some(.Text { text: s[1..s.len() - 1].clone() }) }
+    if s.starts_with("[[") || s.starts_with("![[") {
+        let inner = s[if c == '!' { 3 } else { 2 }..].clone()
+        if inner.ends_with("]]") && inner.len() > 2 && !inner[0..inner.len() - 2].contains("]]") { return .Some(base.read_word(if c == '!' { s[1..].clone() } else { s.clone() }, home)) }
+        return .None
+    }
+    let low = if s.len() < 6 { std.text.ascii_lower_str(s) } else { "" }
+    if low == "true" || low == "false" { return .Some(.Yes { on: low == "true" }) }
+    if low == "null" { return .Some(.Nothing) }
+    if c == '#' && s.len() > 1 {
+        for i in 1..s.len() { if !(is_letter(s.byte(i)) || s.byte(i) == '-' || s.byte(i) == '/') { return .None } }
+        return .Some(.Text { text: s.clone() })
+    }
+    if !std.text.is_ascii_digit(c) && c != '-' { return .None }
+    if is_number(s) && base.number_of(s) is .Some(n) { return .Some(.Num { n }) }
+    if read_time(s, zone) is .Some(v) { return .Some(v) }
+    if read_dur(s) is .Some(span) { return .Some(.Span { span }) }
+    .None
+}
+
+priv fn is_number(s: str) -> bool {
+    let points: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' && i == 0 { continue }
+        if c == '.' && i > 0 && i + 1 < s.len() { points += 1; continue }
+        if !std.text.is_ascii_digit(c) { return false }
+    }
+    points <= 1
+}
+
+/// The simple name of a field: `Due Date!` is also `due-date`.
+pub fn simple_name(name: str) -> str {
+    let out: str = ""
+    let low = std.text.lower(name)
+    let i: u64 = 0
+    while i < low.len() {
+        let next = i + 1
+        while !low.is_char_boundary(next) { next += 1 }
+        let c = low.byte(i)
+        if c == ' ' || c == '\t' { if !out.is_empty() && !out.ends_with("-") { out.push("-") } } else if is_letter(c) || c == '-' { out.push(low[i..next]) }
+        i = next
+    }
+    while out.ends_with("-") && !name.ends_with("-") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// Whether a field called `own` is the one that a query calls `name`.
+fn is_called(own: str, name: str) -> bool {
+    if own == name { return true }
+    // Most names differ already in how long they are.
+    if own.len() < name.len() { return false }
+    simple_name(own) == name
+}
+
+const SHORT: [(str, str); 9] = [("🗓", "due"), ("📅", "due"), ("📆", "due"), ("✅", "completion"), ("➕", "created"), ("🛫", "start"), ("⏳", "scheduled"), ("⌛", "scheduled"), ("❌", "cancelled")]
+
+priv fn short_fields(s: str) -> Vec<(str, base.Value)> {
+    let out: Vec<(str, base.Value)> = []
+    for (sign, name) in SHORT {
+        let at = s.find(sign) ?? continue
+        let i = at + sign.len()
+        if s[i..].starts_with("\u{fe0f}") { i += 3 }
+        while i < s.len() && s.byte(i) == ' ' { i += 1 }
+        if i + 10 <= s.len() && s.is_char_boundary(i + 10) && read_time(s[i..i + 10].clone(), 0) is .Some(v) { out.push((name.clone(), v)) }
+    }
+    out
+}
+
+/// An item's signs at the start of a line: where they start, where the words start, and the letter in the box.
+priv struct Head { at: u64, words: u64, symbol: str, status: Option<str> }
+
+priv fn head_of(line: str) -> Option<Head> {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let at = i
+    while i < line.len() && i - at < 9 && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+    if i >= line.len() { return .None }
+    let c = line.byte(i)
+    if !(if i == at { c == '-' || c == '*' || c == '+' } else { c == '.' || c == ')' }) { return .None }
+    i += 1
+    let symbol = line[at..i].clone()
+    if i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { return .None }
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let status: Option<str> = .None
+    if i + 2 < line.len() && line.byte(i) == '[' {
+        let end = i + 2
+        while end < line.len() && !line.is_char_boundary(end) { end += 1 }
+        if end < line.len() && line.byte(end) == ']' && line.byte(i + 1) != ']' && (end + 1 == line.len() || line.byte(end + 1) == ' ' || line.byte(end + 1) == '\t') {
+            status = .Some(line[i + 1..end].clone())
+            i = end + 1
+            while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+        }
+    }
+    .Some(Head { at, words: i, symbol, status })
+}
+
+/// How far a line is moved in. A tab goes to the next place that 4 divides.
+priv fn indent_of(line: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..line.len() {
+        if line.byte(i) == '\t' { n = n / 4 * 4 + 4 } else if line.byte(i) == ' ' { n += 1 } else { break }
+    }
+    n
+}
+
+/// Reads the note's text. `home` is its place in the vault.
+pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
+    let out = Leaf {}
+    let at = note.front_end(text)
+    let line: u64 = 0
+    for i in 0..at { if text.byte(i) == '\n' { line += 1 } }
+    let fence: Option<(u8, u64)> = .None
+    let section: str = ""
+    // The items that are open, with how far they are moved in.
+    let open: Vec<(u64, u64)> = []
+    let blank = false
+    while at < text.len() {
+        let start = at
+        let end = text.find_byte_from(at, |c: u8| c == '\n') ?? text.len()
+        at = end + 1
+        let number = line
+        line += 1
+        let stop = if end > start && text.byte(end - 1) == '\r' { end - 1 } else { end }
+        // Quotes hold lists as well.
+        let from = start
+        loop {
+            let i = from
+            while i < stop && text.byte(i) == ' ' && i - from < 4 { i += 1 }
+            if i >= stop || text.byte(i) != '>' { break }
+            from = i + 1
+            if from < stop && text.byte(from) == ' ' { from += 1 }
+        }
+        let s = text[from..stop].clone()
+        let bare = s.trim()
+        if fence is .Some((sign, long)) {
+            if !bare.is_empty() && bare.byte(0) == sign && index.run_of(bare, 0, sign) >= long && index.run_of(bare, 0, sign) == bare.len() { fence = .None }
+            continue
+        }
+        if bare.is_empty() { blank = true; continue }
+        if bare.starts_with("```") || bare.starts_with("~~~") {
+            fence = .Some((bare.byte(0), index.run_of(bare, 0, bare.byte(0))))
+            blank = false
+            continue
+        }
+        let far = indent_of(s)
+        if bare.byte(0) == '#' && far < 4 {
+            let n = index.run_of(bare, 0, '#')
+            if n <= 6 && n < bare.len() && bare.byte(n) == ' ' {
+                section = bare[n..].trim()
+                open = []
+                blank = false
+                continue
+            }
+        }
+        if head_of(s) is .Some(h) && out.items.len() < ITEMS_MOST && (far < 4 || !open.is_empty()) {
+            while !open.is_empty() && open[open.len() - 1].1 >= far { open.truncate(open.len() - 1) }
+            let words = s[h.words..].trim()
+            let id: str = ""
+            if words.starts_with("^") && !words.contains(" ") { id = words[1..].clone() } else if last_id(words) is .Some(cut) { id = words[cut + 2..].clone() }
+            let one = Item { line: number, start, raw: text[start..stop].clone(), text: words, symbol: h.symbol, status: h.status, section: section.clone(), id }
+            if !open.is_empty() {
+                let up = open[open.len() - 1].0
+                one.parent = .Some(up)
+                out.items[up].kids.push(out.items.len())
+            }
+            open.push((out.items.len(), far))
+            out.items.push(move one)
+            blank = false
+            continue
+        }
+        if !open.is_empty() {
+            // Words under an item belong to it, unless an empty line stands between and they are not moved in.
+            while !open.is_empty() && blank && open[open.len() - 1].1 >= far { open.truncate(open.len() - 1) }
+            if !open.is_empty() {
+                let i = open[open.len() - 1].0
+                out.items[i].count = number - out.items[i].line + 1
+                if out.items[i].text.len() < 20000 { out.items[i].text = "${out.items[i].text}\n$bare" }
+                blank = false
+                continue
+            }
+        }
+        blank = false
+        if out.fields.len() < FIELDS_MOST && bare.contains("::") {
+            let some = fields_at(bare)
+            if some.len() >= 200 { out.cut = true }
+            for f in some { out.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
+            if some.is_empty() && line_field(bare) is .Some((name, words)) { out.fields.push((name, read_value(words, home, zone))) }
+        }
+    }
+    let cut = out.items.len() >= ITEMS_MOST
+    for t in mut out.items {
+        let had: u64 = 0
+        if t.text.contains("::") {
+            for part in t.text.lines() {
+                let some = fields_at(part)
+                if some.len() >= 200 { cut = true }
+                for f in some { t.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
+                if some.is_empty() && line_field(part) is .Some((name, words)) { t.fields.push((name, read_value(words, home, zone))) }
+            }
+            had = t.fields.len()
+        }
+        // A field of an item that is no task belongs to the note as well.
+        if t.status is .None { for n in 0..had { if out.fields.len() < FIELDS_MOST { out.fields.push(t.fields[n].clone()) } } }
+        for f in short_fields(t.text) { t.fields.push(f.clone()) }
+    }
+    if cut || out.fields.len() >= FIELDS_MOST { out.cut = true }
+    out
+}
+
+/// Where a name such as ` ^plan` starts at the end of some words.
+fn last_id(s: str) -> Option<u64> {
+    let i = s.len()
+    while i > 0 && (std.text.is_ascii_alnum(s.byte(i - 1)) || s.byte(i - 1) == '-') { i -= 1 }
+    if i < s.len() && i >= 2 && s.byte(i - 1) == '^' && s.byte(i - 2) == ' ' { .Some(i - 2) } else { .None }
+}
+
+/// All fields of one name as one value: several of them make a list.
+fn fields_called(all: Vec<(str, base.Value)>, name: str, home: u64, mut out: Vec<base.Value>) {
+    for (own, v) in all { if is_called(own, name) { out.push(v.moved(home)) } }
+}
+
+/// The day in a file's name: `2026-05-27` or `20260527`.
+fn day_in(name: str) -> Option<i64> {
+    if name.len() < 8 { return .None }
+    for i in 0..=name.len() - 8 {
+        if !std.text.is_ascii_digit(name.byte(i)) || (i > 0 && std.text.is_ascii_digit(name.byte(i - 1))) { continue }
+        if i + 10 <= name.len() && name.is_char_boundary(i + 10) && note.read_day(name[i..i + 10]) is .Some(day) { return .Some(day * DAY) }
+        let end = i
+        while end < name.len() && std.text.is_ascii_digit(name.byte(end)) { end += 1 }
+        if end - i == 8 && note.read_day("${name[i..i + 4]}-${name[i + 4..i + 6]}-${name[i + 6..i + 8]}") is .Some(day) { return .Some(day * DAY) }
+    }
+    .None
+}

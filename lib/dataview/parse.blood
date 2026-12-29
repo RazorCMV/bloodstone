@@ -1,0 +1,594 @@
+/// The query language of Dataview: what may stand in a `dataview` block, and in `= …` between words.
+namespace dataview
+
+@derive(Copy, Eq, Show)
+pub enum Sign { Add, Sub, Mul, Div, Mod, Less, LessSame, More, MoreSame, Same, Other, And, Or }
+
+@derive(Eq, Show)
+pub enum Op {
+    Const { v: base.Value }
+    Name { name: str }
+    Get { name: str }
+    At
+    Not
+    Join { sign: Sign }
+    List
+    Object { keys: Vec<str> }
+    Call { name: str }
+    /// `(x) => …`
+    Given { names: Vec<str> }
+}
+
+/// `text` is how it was written, for the head of a column.
+@derive(Eq, Show)
+pub struct Expr { op: Op, kids: Vec<Expr> = [] }
+
+@derive(Eq, Show)
+pub struct Named { name: str, expr: Expr }
+
+/// Which notes a query looks at.
+@derive(Eq, Show)
+pub enum From {
+    All
+    Tag { tag: str }
+    Folder { path: str }
+    /// Notes that link to a note, or with `out` those it links to. Empty for the note with the query.
+    Link { to: str, out: bool }
+    Not { one: Vec<From> }
+    Join { and: bool, two: Vec<From> }
+}
+
+@derive(Eq, Show)
+pub enum Step {
+    Where { expr: Expr }
+    Sort { by: Vec<(Expr, bool)> }
+    Group { by: Named }
+    Flat { by: Named }
+    Limit { n: Expr }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Shape { List, Table, Task, Calendar }
+
+@derive(Eq, Show)
+pub struct Query { shape: Shape, id: bool = true, cols: Vec<Named> = [], from: From = .All, steps: Vec<Step> = [] }
+
+/// The query cannot be read, or asks for something that is not done here.
+pub struct Unclear { why: str }
+
+priv struct Parser { src: str, at: u64 = 0, deep: u64 = 0, parts: u64 = 0 }
+
+const DEEPEST: u64 = 60
+const PARTS_MOST: u64 = 3000
+/// A query longer than this is not read.
+const QUERY_BYTES: u64 = 20000
+
+fn is_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c >= 128 }
+
+fn unclear(why: str) -> Unclear { Unclear { why: why.clone() } }
+
+priv fn Parser.skip(mut p: Parser) {
+    while p.at < p.src.len() {
+        let c = p.src.byte(p.at)
+        if c == ' ' || c == '\n' || c == '\t' || c == '\r' { p.at += 1; continue }
+        // A comment runs to the end of its line.
+        if c == '/' && p.src[p.at..].starts_with("//") {
+            while p.at < p.src.len() && p.src.byte(p.at) != '\n' { p.at += 1 }
+            continue
+        }
+        return
+    }
+}
+
+priv fn Parser.peek(p: Parser) -> u8 { if p.at < p.src.len() { p.src.byte(p.at) } else { 0 } }
+
+priv fn Parser.sees(p: Parser, what: str) -> bool { p.src[p.at..].starts_with(what) }
+
+/// Whether the word `what` stands here, in any letters.
+priv fn Parser.sees_word(p: Parser, what: str) -> bool {
+    let end = p.at + what.len()
+    if end > p.src.len() || !p.src.is_char_boundary(end) || std.text.ascii_lower_str(p.src[p.at..end].clone()) != what { return false }
+    end == p.src.len() || !(is_letter(p.src.byte(end)) || p.src.byte(end) == '-')
+}
+
+priv fn Parser.eat_word(mut p: Parser, what: str) -> bool {
+    p.skip()
+    if !p.sees_word(what) { return false }
+    p.at += what.len()
+    true
+}
+
+priv fn Parser.eat(mut p: Parser, what: str) -> bool {
+    p.skip()
+    if !p.sees(what) { return false }
+    p.at += what.len()
+    true
+}
+
+/// What stands here, for a message.
+priv fn Parser.here(p: Parser) -> str {
+    let end = p.at
+    while end < p.src.len() && p.src.byte(end) != '\n' && end - p.at < 30 { end += 1 }
+    while !p.src.is_char_boundary(end) { end -= 1 }
+    let s = p.src[p.at..end].trim()
+    if s.is_empty() { "the end" } else { "“$s”" }
+}
+
+priv fn Parser.want(mut p: Parser, what: str) fails { Unclear } { if !p.eat(what) { fail unclear("there should be “$what” before ${p.here()}") } }
+
+/// The name of a field. A `-` belongs to it, as in `due-date`.
+priv fn Parser.name(mut p: Parser) -> str {
+    p.skip()
+    let from = p.at
+    if from >= p.src.len() || !is_letter(p.src.byte(from)) || std.text.is_ascii_digit(p.src.byte(from)) { return "" }
+    while p.at < p.src.len() && (is_letter(p.src.byte(p.at)) || p.src.byte(p.at) == '-') { p.at += 1 }
+    p.src[from..p.at].clone()
+}
+
+priv fn Parser.quoted(mut p: Parser) -> str fails { Unclear } {
+    p.at += 1
+    let out: str = ""
+    while p.at < p.src.len() {
+        let c = p.src.byte(p.at)
+        if c == '"' {
+            p.at += 1
+            return out
+        }
+        let next = p.at + 1
+        if c == '\\' && next < p.src.len() {
+            // `\d` in a pattern keeps its sign; `\"` and `\\` stand for what follows.
+            if p.src.byte(next) != '"' && p.src.byte(next) != '\\' { out.push("\\") }
+            p.at = next
+            next += 1
+        }
+        while !p.src.is_char_boundary(next) { next += 1 }
+        out.push(p.src[p.at..next])
+        p.at = next
+    }
+    fail unclear("a text has no closing quote")
+}
+
+/// `[[1, 2], [3]]` is a list of lists.
+priv fn Parser.starts_link(p: Parser) -> bool {
+    let i = p.at + 2
+    while i < p.src.len() && p.src.byte(i) != ']' && p.src.byte(i) != '[' { i += 1 }
+    i + 1 < p.src.len() && p.src.byte(i) == ']' && p.src.byte(i + 1) == ']'
+}
+
+priv fn Parser.link(mut p: Parser) -> (str, str) fails { Unclear } {
+    p.at += 2
+    let end = try { p.src.find_from("]]", p.at)? } catch { std.NotFound { .. } => fail unclear("a link has no closing brackets") }
+    let inner = p.src[p.at..end].clone()
+    if inner.contains("\n") { fail unclear("a link has no closing brackets") }
+    p.at = end + 2
+    let cut = inner.find("|") ?? inner.len()
+    (inner[0..cut].trim(), if cut < inner.len() { inner[cut + 1..].trim() } else { "" })
+}
+
+priv fn Parser.tag(mut p: Parser) -> str fails { Unclear } {
+    let from = p.at
+    p.at += 1
+    while p.at < p.src.len() && (is_letter(p.src.byte(p.at)) || p.src.byte(p.at) == '-' || p.src.byte(p.at) == '/') { p.at += 1 }
+    if p.at == from + 1 { fail unclear("there is no tag after #") }
+    p.src[from..p.at].clone()
+}
+
+priv fn Parser.enter(mut p: Parser) fails { Unclear } {
+    p.deep += 1
+    p.parts += 1
+    if p.deep > DEEPEST || p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+}
+
+/// `and` and `or` bind alike in Dataview, from left to right.
+priv fn Parser.expr(mut p: Parser) -> Expr fails { Unclear } {
+    p.enter()?
+    let a = p.compared()?
+    loop {
+        p.skip()
+        let sign: Sign = if p.sees_word("and") { .And } else if p.sees_word("or") { .Or } else if p.peek() == '&' { .And } else if p.peek() == '|' { .Or } else { break }
+        p.at += if p.peek() == '&' || p.peek() == '|' { 1 } else if sign == .And { 3 } else { 2 }
+        // Doubled signs come from other languages, and Dataview does not take them.
+        if p.peek() == '&' || p.peek() == '|' { fail unclear("Dataview writes “and” and “or” for ${p.here()}") }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+        let b = p.compared()?
+        a = Expr { op: .Join { sign }, kids: [move a, move b] }
+    }
+    p.deep -= 1
+    a
+}
+
+priv fn Parser.compared(mut p: Parser) -> Expr fails { Unclear } {
+    let a = p.sum()?
+    loop {
+        p.skip()
+        let (sign, n): (Sign, u64) = if p.sees("<=") { (.LessSame, 2) } else if p.sees(">=") { (.MoreSame, 2) } else if p.sees("!=") { (.Other, 2) } else if p.sees("<") { (.Less, 1) } else if p.sees(">") { (.More, 1) } else if p.sees("=") && !p.sees("=>") { (.Same, 1) } else { return a }
+        p.at += n
+        if p.peek() == '=' { fail unclear("Dataview compares with a single “=”") }
+        let b = p.sum()?
+        a = Expr { op: .Join { sign }, kids: [move a, move b] }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+    }
+}
+
+priv fn Parser.sum(mut p: Parser) -> Expr fails { Unclear } {
+    let a = p.product()?
+    loop {
+        p.skip()
+        let sign: Sign = match p.peek() { '+' => .Add, '-' => .Sub, _ => return a }
+        p.at += 1
+        let b = p.product()?
+        a = Expr { op: .Join { sign }, kids: [move a, move b] }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+    }
+}
+
+priv fn Parser.product(mut p: Parser) -> Expr fails { Unclear } {
+    let a = p.behind()?
+    loop {
+        p.skip()
+        let sign: Sign = match p.peek() { '*' => .Mul, '/' => .Div, '%' => .Mod, _ => return a }
+        p.at += 1
+        let b = p.behind()?
+        a = Expr { op: .Join { sign }, kids: [move a, move b] }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+    }
+}
+
+/// A value with `.name` and `[…]` behind it.
+priv fn Parser.behind(mut p: Parser) -> Expr fails { Unclear } {
+    let a = p.atom()?
+    loop {
+        if p.peek() == '.' {
+            p.at += 1
+            let name = p.name()
+            if name.is_empty() { fail unclear("there is no name after the point before ${p.here()}") }
+            a = Expr { op: .Get { name }, kids: [move a] }
+        } else if p.peek() == '[' && !p.sees("[[") {
+            p.at += 1
+            let at = p.expr()?
+            p.want("]")?
+            a = Expr { op: .At, kids: [move a, move at] }
+        } else if p.peek() == '(' && !(a.op is .Call { .. }) && !(a.op is .Const { .. }) {
+            fail unclear("only functions of Dataview itself can be called")
+        } else { return a }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+    }
+}
+
+priv fn constant(v: base.Value) -> Expr { Expr { op: .Const { v: v.clone() } } }
+
+/// The names in `(x, y) =>`, if that is what stands here.
+priv fn Parser.given(mut p: Parser) -> Option<Vec<str>> {
+    let from = p.at
+    let names: Vec<str> = []
+    p.at += 1
+    loop {
+        let n = p.name()
+        if n.is_empty() { break }
+        names.push(n)
+        if !p.eat(",") { break }
+    }
+    if p.eat(")") && p.eat("=>") { return .Some(names) }
+    p.at = from
+    .None
+}
+
+/// The words between the brackets of `date(…)` and `dur(…)`, when they are no expression.
+priv fn Parser.bare(p: Parser) -> Option<(str, u64)> {
+    let end = p.at
+    while end < p.src.len() && p.src.byte(end) != ')' && p.src.byte(end) != '(' && p.src.byte(end) != '"' && p.src.byte(end) != '\n' { end += 1 }
+    if end >= p.src.len() || p.src.byte(end) != ')' { return .None }
+    .Some((p.src[p.at..end].trim(), end + 1))
+}
+
+priv fn Parser.atom(mut p: Parser) -> Expr fails { Unclear } {
+    p.skip()
+    let c = p.peek()
+    if c == '"' { return constant(.Text { text: p.quoted()? }) }
+    if c == '#' { return constant(.Text { text: p.tag()? }) }
+    if p.sees("![[") { p.at += 1 }
+    if p.sees("[[") && p.starts_link() {
+        let (to, shown) = p.link()?
+        // Its place is filled in when the query is worked out.
+        return constant(.Link { to, shown, home: HERE })
+    }
+    if c == '!' {
+        p.at += 1
+        p.enter()?
+        let a = p.behind()?
+        p.deep -= 1
+        return Expr { op: .Not, kids: [move a] }
+    }
+    if c == '(' {
+        if p.given() is .Some(names) {
+            let body = p.expr()?
+            return Expr { op: .Given { names }, kids: [move body] }
+        }
+        p.at += 1
+        let a = p.expr()?
+        p.want(")")?
+        return a
+    }
+    if c == '[' {
+        p.at += 1
+        let kids: Vec<Expr> = []
+        if !p.eat("]") {
+            loop {
+                kids.push(p.expr()?)
+                if !p.eat(",") { break }
+            }
+            p.want("]")?
+        }
+        return Expr { op: .List, kids }
+    }
+    if c == '{' {
+        p.at += 1
+        let keys: Vec<str> = []
+        let kids: Vec<Expr> = []
+        if !p.eat("}") {
+            loop {
+                p.skip()
+                let key = if p.peek() == '"' { p.quoted()? } else { p.name() }
+                if key.is_empty() { fail unclear("a key is missing before ${p.here()}") }
+                p.want(":")?
+                keys.push(key)
+                kids.push(p.expr()?)
+                if !p.eat(",") { break }
+            }
+            p.want("}")?
+        }
+        return Expr { op: .Object { keys }, kids }
+    }
+    if std.text.is_ascii_digit(c) || (c == '-' && p.at + 1 < p.src.len() && std.text.is_ascii_digit(p.src.byte(p.at + 1))) {
+        let from = p.at
+        p.at += 1
+        while std.text.is_ascii_digit(p.peek()) { p.at += 1 }
+        if p.peek() == '.' && p.at + 1 < p.src.len() && std.text.is_ascii_digit(p.src.byte(p.at + 1)) {
+            p.at += 1
+            while std.text.is_ascii_digit(p.peek()) { p.at += 1 }
+        }
+        if is_letter(p.peek()) { fail unclear("a name cannot start with a digit: ${p.src[from..p.at]}${p.here()}") }
+        return constant(.Num { n: try { std.num.parse_f64(p.src[from..p.at])? } catch { std.Malformed { .. } => fail unclear("a number cannot be read") } })
+    }
+    let from = p.at
+    let name = p.name()
+    if name.is_empty() { fail unclear("a value is missing before ${p.here()}") }
+    let low = std.text.ascii_lower_str(name)
+    let after = p.at
+    p.skip()
+    if p.peek() != '(' {
+        p.at = after
+        if low == "true" || low == "false" { return constant(.Yes { on: low == "true" }) }
+        if low == "null" { return constant(.Nothing) }
+        // A command where a value should be means that the value is missing.
+        for word in COMMANDS { if word == low && p.at < p.src.len() && !(p.peek() == '.') && from > 0 && is_command(p.src, after) { fail unclear("a value is missing before “$name”") } }
+        return Expr { op: .Name { name } }
+    }
+    p.at += 1
+    if (low == "date" || low == "dur") && p.bare() is .Some((words, end)) {
+        let v: Option<base.Value> = if low == "date" { if is_day_word(words) { .Some(.Text { text: "\u{1}$words" }) } else { read_time(words, 0) } } else { match read_dur(words) { .Some(span) => .Some(.Span { span }), .None => .None } }
+        if v is .Some(known) {
+            p.at = end
+            if known is .Text { text } { return Expr { op: .Call { name: "date" }, kids: [constant(.Text { text: text.clone() })] } }
+            return constant(known)
+        }
+    }
+    let kids: Vec<Expr> = []
+    if !p.eat(")") {
+        loop {
+            kids.push(p.expr()?)
+            if !p.eat(",") { break }
+        }
+        p.want(")")?
+    }
+    check_call(low, kids)?
+    Expr { op: .Call { name: low }, kids }
+}
+
+/// Whether what follows a word at `at` looks like the rest of a command, and not like a field of that name.
+priv fn is_command(src: str, at: u64) -> bool {
+    let i = at
+    while i < src.len() && (src.byte(i) == ' ' || src.byte(i) == '\n') { i += 1 }
+    i < src.len() && i > at && (is_letter(src.byte(i)) || src.byte(i) == '"')
+}
+
+const COMMANDS: [str; 7] = ["from", "where", "sort", "group", "flatten", "limit", "as"]
+
+const DAY_WORDS: [str; 10] = ["today", "now", "tomorrow", "yesterday", "sow", "eow", "som", "eom", "soy", "eoy"]
+
+fn is_day_word(s: str) -> bool {
+    for w in DAY_WORDS { if w == s { return true } }
+    false
+}
+
+/// The home of a link that was written in the query itself.
+const HERE: u64 = 18446744073709551615
+
+/// `AND`, `OR` and brackets around tags, folders and links.
+priv fn Parser.from(mut p: Parser) -> From fails { Unclear } {
+    p.enter()?
+    let a = p.source()?
+    loop {
+        p.skip()
+        let and = p.sees_word("and") || p.peek() == '&'
+        if !and && !p.sees_word("or") && p.peek() != '|' { break }
+        p.at += if p.peek() == '&' || p.peek() == '|' { 1 } else if and { 3 } else { 2 }
+        p.parts += 1
+        if p.parts > PARTS_MOST { fail unclear("it has too many parts") }
+        let b = p.source()?
+        a = .Join { and, two: [move a, move b] }
+    }
+    p.deep -= 1
+    a
+}
+
+priv fn Parser.source(mut p: Parser) -> From fails { Unclear } {
+    p.skip()
+    let c = p.peek()
+    if c == '-' || c == '!' {
+        p.at += 1
+        p.enter()?
+        let one = p.source()?
+        p.deep -= 1
+        return .Not { one: [move one] }
+    }
+    if c == '(' {
+        p.at += 1
+        let a = p.from()?
+        p.want(")")?
+        return a
+    }
+    if c == '#' { return .Tag { tag: p.tag()? } }
+    if c == '"' {
+        let path = p.quoted()?
+        while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+        return .Folder { path: path.strip_prefix("/") ?? path }
+    }
+    if p.sees("[[") {
+        let (to, _) = p.link()?
+        return .Link { to: index.split_target(to).name, out: false }
+    }
+    if p.eat_word("outgoing") {
+        p.want("(")?
+        p.skip()
+        if !p.sees("[[") { fail unclear("outgoing() needs a link such as [[A note]]") }
+        let (to, _) = p.link()?
+        p.want(")")?
+        return .Link { to: index.split_target(to).name, out: true }
+    }
+    if p.sees_word("csv") { fail unclear("csv() in FROM is not supported here") }
+    fail unclear("FROM needs a #tag, a \"folder\" or a [[link]], not ${p.here()}")
+}
+
+/// An expression with its name: what is behind `AS`, or how it was written.
+priv fn Parser.named(mut p: Parser) -> Named fails { Unclear } {
+    p.skip()
+    let from = p.at
+    let expr = p.expr()?
+    let name = p.src[from..p.at].trim()
+    if p.eat_word("as") {
+        p.skip()
+        name = if p.peek() == '"' { p.quoted()? } else { p.name() }
+        if name.is_empty() { fail unclear("there is no name after AS") }
+    }
+    Named { name, expr }
+}
+
+/// Reads a whole query.
+pub fn read_query(src: str) -> Query fails { Unclear } {
+    if src.len() > QUERY_BYTES { fail unclear("it is too long") }
+    let p = Parser { src: src.clone() }
+    let shape: Shape = if p.eat_word("list") { .List } else if p.eat_word("table") { .Table } else if p.eat_word("task") { .Task } else if p.eat_word("calendar") { .Calendar } else {
+        if src.trim_view().is_empty() { fail unclear("it is empty") }
+        p.skip()
+        fail unclear("it must start with LIST, TABLE, TASK or CALENDAR, not ${p.here()}")
+    }
+    let q = Query { shape }
+    if (shape is .List || shape is .Table) && p.eat_word("without") {
+        if !p.eat_word("id") { fail unclear("WITHOUT needs ID behind it") }
+        q.id = false
+    }
+    p.skip()
+    if !p.is_done() && !p.starts_step() && !(shape is .Task) {
+        q.cols.push(p.named()?)
+        while shape is .Table && p.eat(",") { q.cols.push(p.named()?) }
+    }
+    if shape is .Table && !q.id && q.cols.is_empty() { fail unclear("TABLE WITHOUT ID needs a column") }
+    if shape is .Calendar && q.cols.is_empty() { fail unclear("CALENDAR needs a date, such as file.day") }
+    if p.eat_word("from") { q.from = p.from()? }
+    while !p.is_done() { q.steps.push(p.step()?) }
+    q
+}
+
+priv fn Parser.is_done(mut p: Parser) -> bool {
+    p.skip()
+    p.at >= p.src.len()
+}
+
+priv fn Parser.starts_step(p: Parser) -> bool {
+    for w in ["from", "where", "sort", "flatten", "limit"] { if p.sees_word(w) && !(p.at + w.len() < p.src.len() && p.src.byte(p.at + w.len()) == '.') { return true } }
+    p.sees_word("group") && std.text.ascii_lower_str(p.src[p.at + 5..].clone()).trim_view().starts_with("by")
+}
+
+priv fn Parser.step(mut p: Parser) -> Step fails { Unclear } {
+    if p.eat_word("where") { return .Where { expr: p.expr()? } }
+    if p.eat_word("limit") { return .Limit { n: p.expr()? } }
+    if p.eat_word("flatten") { return .Flat { by: p.named()? } }
+    if p.eat_word("group") {
+        if !p.eat_word("by") { fail unclear("GROUP needs BY behind it") }
+        return .Group { by: p.named()? }
+    }
+    if p.eat_word("sort") {
+        let by: Vec<(Expr, bool)> = []
+        loop {
+            let e = p.expr()?
+            let down = p.eat_word("desc") || p.eat_word("descending")
+            if !down { let _ = p.eat_word("asc") || p.eat_word("ascending") }
+            by.push((move e, down))
+            if !p.eat(",") { break }
+        }
+        return .Sort { by }
+    }
+    if p.sees_word("from") { fail unclear("FROM may stand only once, right behind the first line") }
+    fail unclear("${p.here()} is not a command that is known here")
+}
+
+/// Reads what stands behind the `=` of a query between words.
+pub fn read_expr(src: str) -> Expr fails { Unclear } {
+    if src.len() > QUERY_BYTES { fail unclear("it is too long") }
+    let p = Parser { src: src.clone() }
+    let e = p.expr()?
+    if !p.is_done() { fail unclear("${p.here()} is not understood") }
+    e
+}
+
+/// Whether an expression asks for a note's facts, and not only for a sum or a word. Code such as `=x` is left alone.
+pub fn Expr.asks(e: Expr) -> bool {
+    if e.op is .Call { .. } || (e.op is .Name { name } && name == "this") || (e.op is .Const { v } && v is .Link { .. }) { return true }
+    for k in e.kids { if k.asks() { return true } }
+    false
+}
+
+/// Whether some part of it is a field called `name`.
+fn Expr.names(e: Expr, name: str) -> bool {
+    match e.op { .Get { name: n } | .Name { name: n } => if n == name { return true }, .Const { v } => if v is .Text { text } && text == name { return true }, _ => {} }
+    for k in e.kids { if k.names(name) { return true } }
+    false
+}
+
+fn Expr.wants_links(e: Expr) -> bool { e.names("inlinks") || e.names("outlinks") }
+
+fn From.wants_links(f: From) -> bool {
+    match f {
+        .Link { .. } => true
+        .Not { one: all } | .Join { two: all, .. } => {
+            for g in all { if g.wants_links() { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Whether every link of the vault has to be followed first.
+pub fn Query.wants_links(q: Query) -> bool {
+    if q.from.wants_links() { return true }
+    for c in q.cols { if c.expr.wants_links() { return true } }
+    for s in q.steps {
+        let found = match s {
+            .Where { expr } | .Limit { n: expr } => expr.wants_links()
+            .Group { by } | .Flat { by } => by.expr.wants_links()
+            .Sort { by } => {
+                let any = false
+                for (e, _) in by { if e.wants_links() { any = true } }
+                any
+            }
+        }
+        if found { return true }
+    }
+    false
+}

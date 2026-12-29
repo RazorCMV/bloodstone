@@ -1,0 +1,217 @@
+/// Values as Dataview compares and shows them. They are the ones of `lib/base`, with a few shapes of `Object` for what is
+/// looked up only when it is asked for: a note's `file`, a list item, and a row that got a field of its own.
+namespace dataview
+
+/// What is known about the vault beyond `base.World`.
+pub struct Known {
+    leaves: Vec<Leaf> = []
+    /// Where the leaf of each file is, or `NONE`.
+    place: Vec<u64> = []
+    /// How many of the files are notes. They come first.
+    notes: u64 = 0
+    /// The files that link to each file. Only there after `tie`.
+    into: Vec<Vec<u64>> = []
+    /// How far the time in the room is from UTC, in milliseconds.
+    zone: i64 = 0
+    /// Weeks in a calendar start on Sunday.
+    sunday: bool = false
+    /// Some note holds more than is kept of it. Set by `tie`.
+    cut: bool = false
+}
+
+pub const NONE: u64 = 18446744073709551615
+
+const FILE_KEY: str = "\u{1}file"
+const ITEM_KEY: str = "\u{1}item"
+
+fn of_file(at: u64) -> base.Value { .Object { keys: [FILE_KEY.clone()], all: [.File { at }] } }
+
+fn of_item(at: u64, n: u64) -> base.Value { .Object { keys: [ITEM_KEY.clone()], all: [.File { at }, .Num { n: n.to_f64() }] } }
+
+/// A row with one more field. The empty key holds the row it was.
+fn with_field(row: base.Value, name: str, v: base.Value) -> base.Value {
+    if row is .Object { keys, all } && !keys.is_empty() && keys[0].is_empty() {
+        let (ks, vs) = (keys.clone(), all.clone())
+        let at = ks.find_index() { k => k == name }
+        if at is .Some(i) { vs[i] = v.clone() } else {
+            ks.push(name.clone())
+            vs.push(v.clone())
+        }
+        return .Object { keys: ks, all: vs }
+    }
+    .Object { keys: ["", name.clone()], all: [row.clone(), v.clone()] }
+}
+
+/// The file and the number of a list item.
+pub fn item_of(v: base.Value) -> Option<(u64, u64)> {
+    if v is .Object { keys, all } && !keys.is_empty() {
+        if keys[0] == ITEM_KEY && all[0] is .File { at } && all[1] is .Num { n } { return .Some((at, n.to_u64())) }
+        if keys[0].is_empty() { return item_of(all[0]) }
+    }
+    .None
+}
+
+pub fn Known.leaf(k: Known, at: u64) -> Option<view Leaf> {
+    if at >= k.place.len() { return .None }
+    k.leaves.get_view(k.place[at])
+}
+
+pub fn Known.item(k: Known, at: u64, n: u64) -> Option<view Item> {
+    let leaf = k.leaf(at) ?? return .None
+    leaf.items.get_view(n)
+}
+
+/// Follows every link of the vault once.
+pub fn Known.tie(mut k: Known, w: base.World) {
+    k.into = [[] for _ in 0..w.files.len()]
+    k.cut = false
+    for at in k.place { if k.leaves.get_view(at) is .Some(leaf) && leaf.cut { k.cut = true } }
+    for i in 0..w.files.len() {
+        for some in [w.files[i].links.view_of(), w.files[i].embeds.view_of()] {
+            for l in some {
+                let to = w.find(l, i) ?? continue
+                if to >= k.into.len() { continue }
+                let n = k.into[to].len()
+                if n == 0 || k.into[to][n - 1] != i { k.into[to].push(i) }
+            }
+        }
+    }
+}
+
+/// Where a link leads: the file's path, or its words when there is none, and the part behind `#`.
+pub fn aim(w: base.World, to: str, home: u64) -> (str, str, Option<u64>) {
+    let t = index.split_target(to)
+    match w.find(to, home) {
+        .Some(at) => if at < w.files.len() { (w.files[at].path.clone(), t.part, .Some(at)) } else { (t.name, t.part, .None) }
+        .None => (t.name, t.part, .None)
+    }
+}
+
+fn type_name(v: base.Value) -> str {
+    match v {
+        .Nothing => "null"
+        .Num { .. } => "number"
+        .Yes { .. } => "boolean"
+        .Date { .. } => "date"
+        .Span { .. } => "duration"
+        .List { .. } => "array"
+        .Link { .. } | .Image { .. } => "link"
+        .File { .. } | .Object { .. } => "object"
+        _ => "string"
+    }
+}
+
+fn is_true(v: base.Value) -> bool {
+    match v {
+        .Date { at, .. } => at != 0
+        .Span { span } => span.months != 0 || span.ms != 0
+        .Object { keys, .. } => !keys.is_empty()
+        .Link { .. } => true
+        _ => v.truthy()
+    }
+}
+
+/// How long a length of time is, with 30 days to a month as Luxon counts it, and 365 to a year.
+fn length_of(s: base.Span) -> i64 { (s.months / 12 * 365 + s.months % 12 * 30) * DAY + s.ms }
+
+/// Letters after digits after signs, large and small ones side by side.
+priv fn weight_of(c: u8) -> u64 {
+    let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+    if std.text.is_ascii_digit(c) { 1000 + low.to_u64() } else if low >= 'a' || c >= 128 { if low > 'z' && c < 128 { low.to_u64() } else { 2000 + low.to_u64() } } else { low.to_u64() }
+}
+
+/// No more letters than these decide about the order.
+const COMPARED: u64 = 1000
+
+pub fn by_words(a: str, b: str) -> std.Ordering {
+    if a == b { return .Equal }
+    let x: [u8] = a
+    let y: [u8] = b
+    let n = std.num.min(std.num.min(x.len, y.len), COMPARED)
+    let first: std.Ordering = .Equal
+    for i in 0..n {
+        if x[i] == y[i] { continue }
+        let (c, d) = (weight_of(x[i]), weight_of(y[i]))
+        if c != d { return std.Ord.cmp(c, d) }
+        // Only when all else is alike does a small letter come before a large one.
+        if first == .Equal { first = if x[i] > y[i] { .Less } else { .Greater } }
+    }
+    if x.len != y.len { return std.Ord.cmp(x.len, y.len) }
+    first
+}
+
+/// The order of any two values. Nothing comes before everything else, and other kinds stand by their names.
+pub fn compare(w: base.World, a: base.Value, b: base.Value) -> std.Ordering {
+    match (a, b) {
+        (.Nothing, .Nothing) => .Equal
+        (.Nothing, _) => .Less
+        (_, .Nothing) => .Greater
+        (.Num { n }, .Num { n: m }) => if n < m { .Less } else if n > m { .Greater } else { .Equal }
+        (.Text { text }, .Text { text: other }) => by_words(text, other)
+        (.Yes { on }, .Yes { on: other }) => if on == other { .Equal } else if other { .Less } else { .Greater }
+        (.Date { at, .. }, .Date { at: other, .. }) => std.Ord.cmp(at, other)
+        (.Span { span }, .Span { span: other }) => std.Ord.cmp(length_of(span), length_of(other))
+        (.Link { to, home, .. }, .Link { to: other, home: there, .. }) => {
+            if to == other && home == there { return .Equal }
+            let (p, part, _) = aim(w, to, home)
+            let (q, piece, _) = aim(w, other, there)
+            if p == q { by_words(part, piece) } else { by_words(p, q) }
+        }
+        (.List { all }, .List { all: others }) => {
+            for i in 0..std.num.min(all.len(), others.len()) {
+                let o = compare(w, all[i], others[i])
+                if o != .Equal { return o }
+            }
+            std.Ord.cmp(all.len(), others.len())
+        }
+        (.File { at }, .File { at: other }) => std.Ord.cmp(at, other)
+        (.Object { keys, all }, .Object { keys: names, all: others }) => {
+            for i in 0..std.num.min(keys.len(), names.len()) {
+                let o = by_words(keys[i], names[i])
+                if o != .Equal { return o }
+            }
+            for i in 0..std.num.min(all.len(), others.len()) {
+                let o = compare(w, all[i], others[i])
+                if o != .Equal { return o }
+            }
+            std.Ord.cmp(all.len(), others.len())
+        }
+        _ => by_words(type_name(a), type_name(b))
+    }
+}
+
+pub fn number_shown(n: f64) -> str { if std.f64.is_nan(n) { "NaN" } else if std.f64.is_infinite(n) { if n > 0.0 { "Infinity" } else { "-Infinity" } } else { base.number_shown(n) } }
+
+/// The words a link shows.
+pub fn link_label(to: str, shown: str) -> str {
+    if !shown.is_empty() { return shown.clone() }
+    let t = index.split_target(to)
+    let name = base.last_part(t.name)
+    if name.ends_with(".md") { name = name[0..name.len() - 3].clone() }
+    let part = t.part.strip_prefix("^") ?? t.part
+    if part.is_empty() { name } else if name.is_empty() { part } else { "$name > $part" }
+}
+
+/// A value as Markdown, as `string()` and `+` make it. Links stay links in it.
+pub fn Known.text(k: Known, w: base.World, v: base.Value) -> str {
+    match v {
+        .Nothing => "-"
+        .Num { n } => number_shown(n)
+        .Yes { on } => if on { "true" } else { "false" }
+        .Text { text } => text.clone()
+        .Date { at, timed } => time_shown(at, timed)
+        .Span { span } => dur_shown(span)
+        .List { all } => std.text.join([k.text(w, one) for one in all], ", ")
+        .Link { to, shown, home } => {
+            let (path, part, _) = aim(w, to, home)
+            "[[$path${if part.is_empty() { "" } else { "#$part" }}|${link_label("${if path.is_empty() { "" } else { path }}${if part.is_empty() { "" } else { "#$part" }}", shown)}]]"
+        }
+        .File { at } => if at < w.files.len() { w.files[at].path.clone() } else { "" }
+        .Object { keys, all } => {
+            if item_of(v) is .Some((at, n)) { return if k.item(at, n) is .Some(t) { t.text.clone() } else { "" } }
+            if !keys.is_empty() && (keys[0].is_empty() || keys[0] == FILE_KEY) { return if all[0] is .File { at } && at < w.files.len() { w.files[at].path.clone() } else { "{ … }" } }
+            "{ ${std.text.join(["${keys[i]}: ${k.text(w, all[i])}" for i in 0..keys.len()], ", ")} }"
+        }
+        _ => w.text(v)
+    }
+}

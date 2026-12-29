@@ -1,0 +1,314 @@
+/// Runs a query a part at a time, so that a long one never holds up a frame.
+namespace dataview
+
+/// What a query found. Each row has its cells; the first one is the note or the group, unless the query leaves it out.
+@derive(Eq, Show)
+pub struct Found {
+    shape: Shape
+    heads: Vec<str> = []
+    cells: Vec<Vec<base.Value>> = []
+    /// The rows themselves, for tasks.
+    rows: Vec<base.Value> = []
+    total: u64 = 0
+    grouped: bool = false
+    /// Rows that could not be worked out, and why the first of them could not.
+    left_out: u64 = 0
+    why: str = ""
+}
+
+/// No more rows than these are shown, and none may be made beyond the second number.
+pub const SHOWN_MOST: u64 = 1000
+const ROWS_MOST: u64 = 200000
+/// All steps of one query together.
+const STEPS_MOST: u64 = 40000000
+
+pub struct Run {
+    query: Query
+    this: u64
+    /// 0 chooses the notes, then comes each step, and last the cells.
+    stage: u64 = 0
+    at: u64 = 0
+    rows: Vec<base.Value> = []
+    next: Vec<base.Value> = []
+    keys: Vec<Vec<base.Value>> = []
+    failed: u64 = 0
+    why: str = ""
+    spent: u64 = 0
+    /// Where the links of FROM lead, in the order they are written.
+    aims: Vec<Option<u64>> = []
+    out: Found
+    done: Option<Result<Found, str>> = .None
+}
+
+pub fn Run.new(q: Query, this: u64) -> Run { Run { query: q.clone(), this, out: Found { shape: q.shape } } }
+
+pub fn Run.is_done(r: Run) -> bool { r.done is .Some(_) }
+
+priv fn Run.end(mut r: Run, why: str) { r.done = .Some(.Err(why.clone())) }
+
+priv fn From.aims(f: From, w: base.World, this: u64, mut out: Vec<Option<u64>>) {
+    match f {
+        .Link { to, .. } => out.push(if to.is_empty() { .Some(this) } else { w.find(to, this) })
+        .Not { one: all } | .Join { two: all, .. } => { for g in all { g.aims(w, this, mut out) } }
+        _ => {}
+    }
+}
+
+/// Whether a list in rising order has `n`.
+priv fn has_number(all: Vec<u64>, n: u64) -> bool {
+    let (lo, hi) = (0u64, all.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if all[mid] < n { lo = mid + 1 } else { hi = mid }
+    }
+    lo < all.len() && all[lo] == n
+}
+
+/// Whether note `at` belongs to `f`. `n` counts the links that were passed.
+priv fn Known.is_from(k: Known, w: base.World, f: From, at: u64, aims: Vec<Option<u64>>, mut n: u64) -> bool {
+    match f {
+        .All => true
+        .Tag { tag } => {
+            let low = std.text.lower(tag)
+            for t in w.files[at].tags {
+                if t.len() < low.len() { continue }
+                let own = std.text.lower(t)
+                if own == low || (own.starts_with(low) && own.byte(low.len()) == '/') { return true }
+            }
+            false
+        }
+        .Folder { path } => {
+            let own = w.files[at].path.clone()
+            if path.is_empty() || own == path || own == "$path.md" { return true }
+            own.len() > path.len() && own.starts_with(path) && own.byte(path.len()) == '/'
+        }
+        .Link { out, .. } => {
+            let to = aims[n]
+            n += 1
+            let .Some(i) = to else { return false }
+            if out { i < w.files.len() && at < k.into.len() && has_number(k.into[at], i) } else { i < k.into.len() && has_number(k.into[i], at) }
+        }
+        .Not { one } => !k.is_from(w, one[0], at, aims, mut n)
+        .Join { and, two } => {
+            // Both are asked, so that `n` counts all links.
+            let a = k.is_from(w, two[0], at, aims, mut n)
+            let b = k.is_from(w, two[1], at, aims, mut n)
+            if and { a && b } else { a || b }
+        }
+    }
+}
+
+/// Goes on for about `steps` steps. True when there is more to do.
+pub fn Known.work(k: Known, w: base.World, mut r: Run, steps: u64) -> bool {
+    let left = steps
+    while left > 0 && !r.is_done() {
+        let used = k.work_once(w, mut r)
+        r.spent += used
+        if r.spent > STEPS_MOST { r.end("it takes too long") }
+        left -= std.num.min(used, left)
+    }
+    !r.is_done()
+}
+
+/// Works an expression out for a row, and counts its steps. Nothing when the row has to be left out.
+priv fn Known.of_row(k: Known, w: base.World, mut r: Run, e: Expr, row: base.Value, mut used: u64) -> Option<base.Value> {
+    let s = Spot { row: row.clone(), this: r.this }
+    let v = k.eval(w, mut s, e)
+    used += ROW_STEPS - s.left + 1
+    if !s.stop.is_empty() {
+        r.end(s.stop)
+        return .None
+    }
+    if v is .Broken { why } {
+        r.failed += 1
+        if r.why.is_empty() { r.why = why.clone() }
+        return .None
+    }
+    .Some(v)
+}
+
+/// Goes to the next stage. When nothing at all could be worked out, that is what the query says.
+priv fn Run.turn(mut r: Run, move rows: Vec<base.Value>) {
+    if r.failed > 0 && r.failed >= r.at { return r.end(r.why) }
+    r.out.left_out += r.failed
+    if r.out.why.is_empty() { r.out.why = r.why.clone() }
+    r.failed = 0
+    r.why = ""
+    if rows.len() > ROWS_MOST { return r.end("it makes too many rows") }
+    r.rows = move rows
+    r.next = []
+    r.keys = []
+    r.at = 0
+    r.stage += 1
+}
+
+priv fn Run.taken(mut r: Run) -> Vec<base.Value> {
+    let rows: Vec<base.Value> = []
+    std.mem.swap(mut rows, mut r.next)
+    rows
+}
+
+/// One row of the stage that is on, or its end. Returns what it cost.
+priv fn Known.work_once(k: Known, w: base.World, mut r: Run) -> u64 {
+    let used: u64 = 1
+    if r.stage == 0 {
+        if r.at == 0 { r.query.from.aims(w, r.this, mut r.aims) }
+        if r.at >= k.notes {
+            r.failed = 0
+            let rows = r.taken()
+            r.turn(move rows)
+            return 1
+        }
+        let i = r.at
+        r.at += 1
+        let n: u64 = 0
+        if !k.is_from(w, r.query.from, i, r.aims, mut n) { return 1 }
+        if r.query.shape is .Task {
+            if k.leaf(i) is .Some(leaf) { for t in 0..leaf.items.len() { if leaf.items[t].status is .Some(_) { r.next.push(of_item(i, t)) } } }
+            if r.next.len() > ROWS_MOST { r.end("it makes too many rows") }
+        } else { r.next.push(.File { at: i }) }
+        return 2
+    }
+    if r.stage > r.query.steps.len() { return k.finish(w, mut r) }
+    let step = r.query.steps[r.stage - 1].clone()
+    if step is .Limit { n } {
+        let v = k.of_row(w, mut r, n, .Nothing, mut used)
+        if r.is_done() { return used }
+        if v is .Some(x) && x is .Num { n: most } && most >= 0.0 {
+            r.rows.truncate(std.num.min(most, r.rows.len().to_f64()).to_u64())
+            r.failed = 0
+            let rows: Vec<base.Value> = []
+            std.mem.swap(mut rows, mut r.rows)
+            r.turn(move rows)
+        } else { r.end("LIMIT needs a number") }
+        return used
+    }
+    if r.at < r.rows.len() {
+        let row = r.rows[r.at].clone()
+        r.at += 1
+        match step {
+            .Where { expr } => if k.of_row(w, mut r, expr, row, mut used) is .Some(v) && is_true(v) { r.next.push(row.clone()) }
+            .Sort { by } => {
+                let keys: Vec<base.Value> = []
+                for (e, _) in by { keys.push(k.of_row(w, mut r, e, row, mut used) ?? return used) }
+                r.keys.push(keys)
+                r.next.push(row.clone())
+            }
+            .Group { by } => {
+                let v = k.of_row(w, mut r, by.expr, row, mut used) ?? return used
+                r.keys.push([v])
+                r.next.push(row.clone())
+            }
+            .Flat { by } => {
+                let v = k.of_row(w, mut r, by.expr, row, mut used) ?? return used
+                match v {
+                    .List { all } => { for one in all { r.next.push(with_field(row, by.name, one)) } }
+                    _ => r.next.push(with_field(row, by.name, v))
+                }
+                if r.next.len() > ROWS_MOST { r.end("it makes too many rows") }
+            }
+            _ => {}
+        }
+        // A copy of a row costs as much as there is in it.
+        return used + row.weight()
+    }
+    let many = r.next.len()
+    match step {
+        .Sort { by } => {
+            let order: Vec<u64> = [i for i in 0..many]
+            let keys: Vec<Vec<base.Value>> = []
+            std.mem.swap(mut keys, mut r.keys)
+            order.sort_by { a, b =>
+                let o: std.Ordering = .Equal
+                for n in 0..by.len() {
+                    if o != .Equal { break }
+                    o = if by[n].1 { compare(w, keys[b][n], keys[a][n]) } else { compare(w, keys[a][n], keys[b][n]) }
+                }
+                ranked(o, a, b)
+            }
+            let rows = [r.next[i].clone() for i in order]
+            r.turn(move rows)
+        }
+        .Group { by } => {
+            let order: Vec<u64> = [i for i in 0..many]
+            let keys: Vec<Vec<base.Value>> = []
+            std.mem.swap(mut keys, mut r.keys)
+            order.sort_by { a, b => ranked(compare(w, keys[a][0], keys[b][0]), a, b) }
+            let rows: Vec<base.Value> = []
+            let i: u64 = 0
+            while i < many {
+                let some: Vec<base.Value> = []
+                let from = i
+                while i < many && compare(w, keys[order[from]][0], keys[order[i]][0]) == .Equal {
+                    some.push(r.next[order[i]].clone())
+                    i += 1
+                }
+                let key = keys[order[from]][0].clone()
+                let group: base.Value = .List { all: some }
+                rows.push(if by.name == "key" || by.name == "rows" { .Object { keys: ["key", "rows"], all: [key, group] } } else { .Object { keys: ["key", by.name.clone(), "rows"], all: [key.clone(), key, group] } })
+            }
+            r.out.grouped = true
+            r.turn(move rows)
+        }
+        _ => {
+            let rows = r.taken()
+            r.turn(move rows)
+        }
+    }
+    many + 1
+}
+
+/// The cells of one row, and at the end the result.
+priv fn Known.finish(k: Known, w: base.World, mut r: Run) -> u64 {
+    let used: u64 = 1
+    let q = r.query.shape
+    if r.at == 0 {
+        r.out.total = r.rows.len()
+        if q is .Table {
+            if r.query.id { r.out.heads.push(if r.out.grouped { "Group" } else { "File" }) }
+            for c in r.query.cols { r.out.heads.push(c.name.clone()) }
+        }
+    }
+    if q is .Task || r.at >= r.rows.len() || (r.out.cells.len() >= SHOWN_MOST && !(q is .Calendar)) {
+        if r.failed > 0 && r.failed >= r.at { r.end(r.why); return 1 }
+        r.out.total -= r.failed
+        r.out.left_out += r.failed
+        if r.out.why.is_empty() { r.out.why = r.why.clone() }
+        if q is .Task {
+            r.out.rows = r.taken_rows()
+        }
+        r.done = .Some(.Ok(r.out.clone()))
+        return 1 + r.out.cells.len()
+    }
+    let row = r.rows[r.at].clone()
+    r.at += 1
+    let cells: Vec<base.Value> = []
+    let s = Spot { row: row.clone(), this: r.this }
+    if r.query.id || r.query.cols.is_empty() {
+        cells.push(if r.out.grouped { k.get(w, mut s, row, "key") } else {
+            let file = k.get(w, mut s, row, "file")
+            k.get(w, mut s, file, "link")
+        })
+    }
+    for i in 0..r.query.cols.len() {
+        let e = r.query.cols[i].expr.clone()
+        cells.push(k.of_row(w, mut r, e, row, mut used) ?? return used)
+    }
+    r.out.cells.push(cells)
+    used
+}
+
+priv fn Run.taken_rows(mut r: Run) -> Vec<base.Value> {
+    let rows: Vec<base.Value> = []
+    std.mem.swap(mut rows, mut r.rows)
+    rows
+}
+
+/// The answer to a query between words, such as `= this.due`.
+pub fn Known.answer(k: Known, w: base.World, e: Expr, this: u64) -> Result<base.Value, str> {
+    let s = Spot { row: .File { at: this }, this }
+    let v = k.eval(w, mut s, e)
+    if !s.stop.is_empty() { return .Err(s.stop) }
+    if v is .Broken { why } { return .Err(why.clone()) }
+    .Ok(v)
+}

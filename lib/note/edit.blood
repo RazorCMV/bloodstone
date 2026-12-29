@@ -267,6 +267,24 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             s = std.num.min(match closing(src[0..to], std.num.min(s + if s < to && src.byte(s) == '^' { 2 } else { 1 }, to)) { .Some(e) => e + 1, .None => to }, to)
             continue
         }
+        if m < marks.len() && marks[m].start == p && marks[m].style.given {
+            // An answer stands for the code between its signs.
+            while s < to && src.byte(s) != '`' { s += 1 }
+            while m < marks.len() && marks[m].style.given && marks[m].start == p {
+                for _ in p..marks[m].end { out.push(s) }
+                p = marks[m].end
+                m += 1
+            }
+            let n: u64 = 0
+            while s + n < to && src.byte(s + n) == '`' { n += 1 }
+            let run: u64 = 0
+            s += n
+            while s < to && run < n {
+                run = if src.byte(s) == '`' { run + 1 } else { 0 }
+                s += 1
+            }
+            continue
+        }
         let want = plain.byte(p)
         if !code {
             if c == '[' && has(src, s, "[[") && !has(plain, p, "[[") {

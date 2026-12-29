@@ -313,6 +313,11 @@ fn State.plan_sweep(mut s: State) {
             }
         }
         if edits.is_empty() { continue }
+        // The words of a drawing stand twice in its file, so they are not replaced from here.
+        if is_drawn_note(d.path) {
+            s.sweep.odd.push(d.path.clone())
+            continue
+        }
         let ticked = [i >= linked.len() || !linked[i] for i in 0..edits.len()]
         let print = print_all(src)
         // What was left out stays left out while the new words are typed.

@@ -1,0 +1,374 @@
+/// Paints drawings: shapes as triangles, words and pictures as they are, layer by layer.
+namespace bloodsidian
+
+/// Where a drawing is on the screen: a point `p` of it is at `x + p.x * z`, `y + p.y * z` of a box of `w` by `h`.
+@derive(Copy)
+struct Lens { x: f32, y: f32, z: f32, w: f32, h: f32 }
+
+priv fn Lens.rect(l: Lens, a: sketch.Area) -> ui.Rect { ui.Rect { x: l.x + a.x * l.z, y: l.y + a.y * l.z, w: a.w * l.z, h: a.h * l.z } }
+
+/// Whether light ink stands on a dark ground.
+priv fn is_dark(look: theme.Theme) -> bool {
+    let g = look.color.ground
+    ((g >> 16) & 255) * 3 + ((g >> 8) & 255) * 6 + (g & 255) < 1280
+}
+
+priv fn shown_ink(i: sketch.Ink, dark: bool, share: f32) -> ui.Color {
+    let one = if dark { i.dark() } else { i }
+    ui.Color.from_rgb(one.rgb, one.alpha * share)
+}
+
+/// The colour behind a drawing. White or none is the colour of the app.
+priv fn sketch_ground(c: Scene, look: theme.Theme) -> u32 {
+    let g = c.art.ground
+    if g.alpha < 0.5 || g.rgb == 0xffffff { return look.color.ground }
+    if is_dark(look) { g.dark().rgb } else { g.rgb }
+}
+
+/// What the pointer moves, and how far, in points of the drawing.
+struct Going { who: Vec<u64> = [], x: f32 = 0.0, y: f32 = 0.0 }
+
+priv fn Going.lens(g: Going, n: u64, l: Lens) -> Lens { if g.who.contains(n) { Lens { x: l.x + g.x * l.z, y: l.y + g.y * l.z, ..l } } else { l } }
+
+/// Paints what can be seen of a drawing.
+fn draw_scene(s: State, c: Scene, place: str, l: Lens, going: Going, mut v: ui.View<Msg>) {
+    let look = s.look
+    let dark = is_dark(look)
+    let ground = sketch_ground(c, look)
+    if ground != look.color.ground { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: l.w, h: l.h }, fill: rgb(ground) }) }
+    let name = "${c.path}\n$place"
+    let at = s.pics.drawn.find_index() { d => d.place == name } ?? return
+    let cut = s.pics.drawn.get_view(at) ?? return
+    if cut.parts.len() != c.art.elements.len() { return }
+    let seen = sketch.Area { x: -l.x / l.z, y: -l.y / l.z, w: l.w / l.z, h: l.h / l.z }
+    let from: u64 = 0
+    while from < c.order.len() {
+        let end = from
+        while end < c.order.len() && c.order[end].1 == c.order[from].1 { end += 1 }
+        let here: Vec<u64> = []
+        for k in from..end { if c.rooms[c.order[k].0].meets(seen) { here.push(c.order[k].0) } }
+        if !here.is_empty() {
+            // Neighbours that are cut by the same frame, or by none, are drawn together.
+            let k: u64 = 0
+            while k < here.len() {
+                let frame = cut_by(c, here[k])
+                let last = k
+                while last < here.len() && cut_by(c, here[last]) == frame { last += 1 }
+                let part = match frame { .Some(a) => l.rect(a), .None => ui.Rect { x: 0.0, y: 0.0, w: l.w, h: l.h } }
+                let on = window_on(part, l.w, l.h).seen
+                let mine = Lens { x: l.x - on.x, y: l.y - on.y, z: l.z, w: on.w, h: on.h }
+                let tris: Vec<ui.engine.TriInst> = []
+                for n in here[k..last] { cut_tris(c, cut.parts[n], n, going.lens(n, mine), dark, ground, mut tris) }
+                let style = if frame is .Some(_) { v.style(ui.Style { clip_children: true }) } else { ui.StyleId.none() }
+                v.stack("s$from-$k", around(on)) { mut v => v.stack("on", within(on, style)) { mut v => v.tris(tris) } }
+                k = last
+            }
+            for n in here { if c.art.elements[n].kind is .Picture { draw_sketch_picture(s, c, n, going.lens(n, l), mut v) } }
+            v.stack("t$from", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => for n in here { draw_sketch_words(s, c, n, going.lens(n, l), dark, mut v) } }
+        }
+        from = end
+    }
+}
+
+/// The frame that an element is cut by, if it reaches out of it.
+priv fn cut_by(c: Scene, n: u64) -> Option<sketch.Area> {
+    let e = c.art.elements.get_view(n) ?? return .None
+    let f = c.art.called(e.frame) ?? return .None
+    if !(c.art.elements[f].kind is .Frame) || c.art.elements[f].angle != 0.0 { return .None }
+    let (box, own) = (c.art.elements[f].at, sketch.turned_room(e.full(), e.angle))
+    if own.x >= box.x && own.y >= box.y && own.right() <= box.right() && own.bottom() <= box.bottom() { .None } else { .Some(box) }
+}
+
+priv fn cut_tris(c: Scene, cut: Cut, n: u64, l: Lens, dark: bool, ground: u32, mut out: Vec<ui.engine.TriInst>) {
+    let e = c.art.elements.get_view(n) ?? return
+    let frame = sketch.Ink { rgb: 0xbbbbbb }
+    // With all of it in sight, no triangle has to be looked at.
+    let on = l.rect(c.rooms[n])
+    let whole = on.x >= 0.0 && on.y >= 0.0 && on.x + on.w <= l.w && on.y + on.h <= l.h
+    for m in cut.meshes {
+        let ink = match m.tone {
+            .Ink => shown_ink(if e.kind is .Frame { frame } else { e.ink }, dark && !(e.kind is .Frame), e.opacity * m.share)
+            .Fill => shown_ink(e.fill, dark, e.opacity * m.share)
+            .Ground => ui.Color.from_rgb(ground, e.opacity)
+        }
+        put_tris(m.tris, l, ink, whole, mut out)
+    }
+    if c.leaning.get_view(n) is .Some(tris) { put_tris(tris, l, shown_ink(e.ink, dark, e.opacity), whole, mut out) }
+}
+
+priv fn put_tris(tris: Vec<sketch.Tri>, l: Lens, ink: ui.Color, whole: bool, mut out: Vec<ui.engine.TriInst>) {
+    // Getting a colour ready takes longer than the rest, so it is done once.
+    let like = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ink, 1.0, ui.engine.NO_CLIP, 0)
+    for t in tris {
+        let (ax, ay) = (l.x + t.a.x * l.z, l.y + t.a.y * l.z)
+        let (bx, by) = (l.x + t.b.x * l.z, l.y + t.b.y * l.z)
+        let (cx, cy) = (l.x + t.c.x * l.z, l.y + t.c.y * l.z)
+        if !whole && ((ax < 0.0 && bx < 0.0 && cx < 0.0) || (ay < 0.0 && by < 0.0 && cy < 0.0) || (ax > l.w && bx > l.w && cx > l.w) || (ay > l.h && by > l.h && cy > l.h)) { continue }
+        out.push(ui.engine.TriInst { a: std.simd.f32x2.from_array([ax, ay]), b: std.simd.f32x2.from_array([bx, by]), c: std.simd.f32x2.from_array([cx, cy]), meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, t.inner * ui.engine.TRI_SHARP_AB, 0, 0]), ..like })
+    }
+}
+
+/// Words that are too small to read are a faint line.
+const LEAST_WORDS: f32 = 3.0
+
+/// One line of words in a box of the drawing.
+priv fn put_words(text: str, x: f32, y: f32, w: f32, line: f32, size: f32, side: sketch.Side, face: rich.Face, ink: ui.Color, mut v: ui.View<Msg>) {
+    let more: f32 = 24.0
+    let (left, wide, align) = match side { .Left => (x, w + more, ui.TextAlign.Left), .Center => (x - more, w + 2.0 * more, ui.TextAlign.Center), .Right => (x - more, w + more, ui.TextAlign.Right) }
+    let mark = mark_to(left, std.num.max(wide, 1.0), theme.TextSize { size, line }, ink, face, align)
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect { y: y + mark.at.y, ..mark.at }, ..mark })
+}
+
+priv fn draw_sketch_words(s: State, c: Scene, n: u64, l: Lens, dark: bool, mut v: ui.View<Msg>) {
+    let e = c.art.elements.get_view(n) ?? return
+    let look = s.look
+    let at = l.rect(e.at)
+    match e.kind {
+        .Text => {
+            if c.leaning.contains(n) || e.ink.alpha <= 0.0 { return }
+            let ink = shown_ink(e.ink, dark, e.opacity)
+            let face: rich.Face = if e.hand is .Code { .Code } else { .Body }
+            let lines = e.text.split("\n")
+            let widest: f32 = 0.0
+            for t in lines { widest = std.num.max(widest, s.kind.kit.width(t, e.size, face)) }
+            let by = shrink(e.at.w, widest)
+            let size = e.size * by * l.z
+            let high = e.line * l.z
+            if cut_by(c, n) is .Some(box) {
+                let on = window_on(l.rect(box), l.w, l.h)
+                let clip = v.style(ui.Style { clip_children: true })
+                v.stack("cut$n", around(on.seen)) { mut v =>
+                    v.stack("on", within(on.seen, clip)) { mut v =>
+                        for i in 0..lines.len() { if size >= LEAST_WORDS { put_words(lines[i].clone(), at.x - on.seen.x, at.y - on.seen.y + i.to_f32() * high, at.w, high, size, e.side, face, ink, mut v) } }
+                    }
+                }
+                return
+            }
+            for i in 0..lines.len() {
+                let y = at.y + i.to_f32() * high
+                if y > l.h || y + high < 0.0 || lines[i].trim_view().is_empty() { continue }
+                if size < LEAST_WORDS {
+                    let w = s.kind.kit.width(lines[i], size, face)
+                    let x = match e.side { .Left => at.x, .Center => at.x + (at.w - w) / 2.0, .Right => at.x + at.w - w }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: y + high * 0.3, w: std.num.max(w, 0.5), h: std.num.max(size * 0.5, 0.5) }, fill: shown_ink(e.ink, dark, e.opacity * 0.4) })
+                    continue
+                }
+                put_words(lines[i].clone(), at.x, y, at.w, high, size, e.side, face, ink, mut v)
+            }
+        }
+        .Frame => {
+            let size = std.num.clamp(14.0 * l.z, 9.0, 16.0)
+            put_words(if e.text.is_empty() { "Frame" } else { e.text.clone() }, at.x, at.y - size * 1.7, at.w, size * 1.6, size, .Left, .Body, rgb(look.color.muted), mut v)
+        }
+        .Page => draw_stand_in(s, "A page of the web: ${bare_link(e.link)}", at, mut v)
+        .Picture => match s.picture_in(c, n) {
+            .Ok(key) => match s.pics.items.get_view(key) {
+                .Some(.Ready { .. }) => ()
+                .Some(.Bad { why }) => draw_stand_in(s, "Cannot show this picture: $why.", at, mut v)
+                _ => draw_stand_in(s, "", at, mut v)
+            }
+            .Err(why) => {
+                if c.art.files.get_view(e.file) is .Some(.Formula { text }) && e.angle == 0.0 { draw_sketch_formula(s, text, at, dark, e.opacity, mut v) } else { draw_stand_in(s, why, at, mut v) }
+            }
+        }
+        _ => ()
+    }
+}
+
+/// A formula, as large as its box.
+priv fn draw_sketch_formula(s: State, tex: str, at: ui.Rect, dark: bool, share: f32, mut v: ui.View<Msg>) {
+    let ink = shown_ink(sketch.Ink { rgb: 0 }, dark, share)
+    let .Ok(f) = draw.formula(tex, 20.0, true, draw.ink(if dark { sketch.Ink { rgb: 0 }.dark().rgb } else { 0 }), s.kind.kit) else {
+        draw_stand_in(s, tex, at, mut v)
+        return
+    }
+    let _ = ink
+    if f.drawing.w <= 0.0 || at.w < 4.0 || at.x < 0.0 || at.y < 0.0 { return draw_stand_in(s, tex, at, mut v) }
+    let d = f.drawing.scaled(at.w / f.drawing.w)
+    v.stack("f${at.x} ${at.y}", around(ui.Rect { x: at.x, y: at.y, w: d.w, h: d.h })) { mut v => v.stack("on", within(ui.Rect { x: at.x, y: at.y, w: d.w, h: d.h }, ui.StyleId.none())) { mut v => draw_shapes(d, s.kind, mut v) } }
+}
+
+/// A box with a sentence, for what cannot be shown.
+priv fn draw_stand_in(s: State, words: str, at: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(look.color.panel), radius: look.space.row_corner, border_w: look.space.rule, border_color: rgb(look.color.strong_rule) })
+    let size = std.num.min(look.text.small.size, at.h * 0.3)
+    if size < 6.0 || at.w < 40.0 || words.is_empty() { return }
+    let _ = v.paint_text(words, ui.PaintText { at: ui.Rect { x: at.x + 8.0, y: at.y + 6.0, w: at.w - 16.0, h: std.num.max(at.h - 10.0, 1.0) }, color: rgb(look.color.muted), font: font(.Body, size) })
+}
+
+priv fn draw_sketch_picture(s: State, c: Scene, n: u64, l: Lens, mut v: ui.View<Msg>) {
+    let e = c.art.elements.get_view(n) ?? return
+    let .Ok(key) = s.picture_in(c, n) else { return }
+    let .Some(.Ready { id, .. }) = s.pics.items.get_view(key) else { return }
+    let whole = l.rect(sketch.turned_room(e.at, e.angle))
+    let part = match cut_by(c, n) { .Some(a) => l.rect(a), .None => ui.Rect { x: 0.0, y: 0.0, w: l.w, h: l.h } }
+    // What can be seen of it, in the box and in its frame.
+    let (x, y) = (std.num.max(std.num.max(whole.x, part.x), 0.0), std.num.max(std.num.max(whole.y, part.y), 0.0))
+    let (r, b) = (std.num.min(std.num.min(whole.x + whole.w, part.x + part.w), l.w), std.num.min(std.num.min(whole.y + whole.h, part.y + part.h), l.h))
+    if r - x < 0.5 || b - y < 0.5 { return }
+    let seen = ui.Rect { x, y, w: r - x, h: b - y }
+    let style = v.style(ui.Style { clip_children: true, opacity: e.opacity })
+    let picture = id
+    // Blood gives no node a negative place, but keeps a large one in the middle of a small one: so the picture stands in an even larger box.
+    let (left, right) = (seen.x - whole.x, whole.x + whole.w - r)
+    let (up, down) = (seen.y - whole.y, whole.y + whole.h - b)
+    let (side, over) = (std.num.max(left, right), std.num.max(up, down))
+    v.stack("i$n", around(seen)) { mut v =>
+        v.stack("on", ui.Box { w: .Fixed(seen.w), h: .Fixed(seen.h), align: .Center, justify: .Center, style }) { mut v =>
+            v.stack("in", ui.Box { w: .Fixed(seen.w + 2.0 * side), h: .Fixed(seen.h + 2.0 * over), pad: ui.Insets { left: side - left, top: over - up } }) { mut v => v.image("p", ui.Size { w: whole.w, h: whole.h }, picture) }
+        }
+    }
+}
+
+/// The drawing in a tab.
+fn draw_sketch(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
+    let (w, h) = s.canvas_room(right)
+    let whole = v.style(ui.Style { clip_children: true })
+    v.stack("sketch", ui.Box { w: .Fixed(w), h: .Fixed(h), style: whole }) { mut v =>
+        let path = p.path()
+        let trouble = s.pics.scene_trouble(path)
+        if !trouble.is_empty() && !p.easel.edit {
+            let (bad, empty) = match s.pics.scene_at(path) { .Some(i) => (!s.pics.scenes[i].why.is_empty(), s.pics.scenes[i].why.is_empty()), .None => (false, false) }
+            draw_canvas_words(trouble, if bad { "The file was left as it is." } else if empty && s.may_edit { keys("Press Ctrl+E to draw.") } else { "" }, w, h, s.look, mut v)
+            if !empty { return }
+        }
+        let c = s.pics.scenes.get_view(s.pics.scene_at(path) ?? 0) ?? return
+        if p.easel.placed != path { return }
+        let cam = p.easel.cam
+        let l = Lens { x: w / 2.0 - cam.x * cam.scale, y: h / 2.0 - cam.y * cam.scale, z: cam.scale, w, h }
+        let going = match p.easel.grip { .Things { from, to } if p.easel.moved => Going { who: p.easel.chosen(c), x: to.x - from.x, y: to.y - from.y }, _ => Going {} }
+        draw_scene(s, c, if right { "r" } else { "l" }, l, going, mut v)
+        if p.easel.edit { draw_sketch_hand(s, p, c, l, going, mut v) }
+        draw_sketch_bar(s, p, c, w, h, mut v)
+        if p.easel.edit { draw_sketch_tools(s, p, w, mut v) }
+    }
+}
+
+/// The size, and what the pointer is over or what cannot be shown.
+priv fn draw_sketch_bar(s: State, p: Pane, c: Scene, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = look.text.small.line
+    let pad: f32 = 6.0
+    let slim = s.is_slim()
+    let words = if p.easel.over is .Some(n) && n < c.art.elements.len() { "Opens ${bare_link(link_of(c.art.elements[n]))}" } else { c.lacks.clone() }
+    let tools: Vec<(str, f32, SketchAct)> = [("–", 28.0, .Grow { by: 0.8 }), ("${(p.easel.cam.scale * 100.0).round().to_u64()}%", 50.0, .Fit), ("+", 28.0, .Grow { by: 1.25 })]
+    if !slim { tools.push(("Show all", 72.0, .Fit)) }
+    if s.may_edit { tools.push((if p.easel.edit { "Done" } else { "Edit" }, 48.0, .Edit)) }
+    let all: f32 = 0.0
+    for (_, wide, _) in tools { all += wide }
+    let y = h - line - 2.0 * pad - look.space.sidebar_pad
+    let box = ui.Rect { x: std.num.max((w - all) / 2.0 - pad, 0.0), y, w: all + 2.0 * pad, h: line + 2.0 * pad }
+    if !words.is_empty() {
+        let size = look.text.small.size
+        let room = std.num.min(s.kind.kit.width(words, size, .Body) + 24.0, w - 16.0)
+        let at = ui.Rect { x: (w - room) / 2.0, y: y - line - 14.0, w: room, h: line + 6.0 }
+        v.stack("words", around(at)) { mut v =>
+            v.stack("on", within(at, ui.StyleId.none())) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, fill: rgb(look.color.panel), radius: look.space.row_corner, border_w: look.space.rule, border_color: rgb(look.color.rule) })
+                let _ = v.paint_text(s.kind.kit.cut(words, size, .Body, room - 12.0), mark_to(4.0, at.w - 8.0, theme.TextSize { size, line: at.h }, rgb(look.color.text), .Body, .Center))
+            }
+        }
+    }
+    v.stack("bar", around(box)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(pad) })
+        v.row("in", within(box, style)) { mut v =>
+            for i in 0..tools.len() {
+                let (label, wide, act) = tools[i].clone()
+                draw_tool("b$i", label, wide, false, look, mut v, .Sketch { act })
+            }
+        }
+        // A click between the buttons is not one on the drawing.
+        v.on_input() { move e => if e.kind is .Down { .. } | .Up { .. } | .Move { .Take } else { .Pass } }
+    }
+}
+
+/// A drawing in a note.
+fn draw_sketch_block(s: State, p: Pane, b: note.Block, block: u64, at: ui.Rect, room: f32, mut v: ui.View<Msg>) {
+    let t = index.split_target(b.target)
+    let trouble = s.pics.scene_trouble(t.name)
+    let (w, h) = s.pics.sketch_size(b, room, s.look)
+    let box = ui.Rect { w, h, ..at }
+    let clip = v.style(ui.Style { clip_children: true, radius: s.look.space.row_corner })
+    let path = t.name.clone()
+    v.stack("sketch", around(box)) { mut v =>
+        v.stack("on", within(box, clip)) { mut v =>
+            if !trouble.is_empty() {
+                let _ = v.paint_text(trouble, ui.PaintText { at: ui.Rect { x: 0.0, y: 0.0, w, h }, color: rgb(s.look.color.muted), font: font(.Body, s.look.text.body.size) })
+            } else if s.pics.scenes.get_view(s.pics.scene_at(t.name) ?? 0) is .Some(c) {
+                let part = c.part(t.part)
+                let z = w / std.num.max(part.w, 1.0)
+                draw_scene(s, c, "${place_of(p)}$block", Lens { x: -part.x * z, y: -part.y * z, z, w, h }, Going {}, mut v)
+            }
+        }
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Sketch { act: .Open { path: path.clone(), tab: e.mods.cmd } }) } else { .Take }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// What is chosen, and what the pointer is drawing.
+priv fn draw_sketch_hand(s: State, p: Pane, c: Scene, l: Lens, going: Going, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = rgb(look.color.blue)
+    let picks = p.easel.chosen(c)
+    if p.easel.drawn_so_far() is .Some(new) {
+        let dark = is_dark(look)
+        let ink = shown_ink(sketch.ink_of(new.ink) ?? sketch.Ink {}, dark, 1.0)
+        let tris: Vec<ui.engine.TriInst> = []
+        for m in new.preview(l.z) { put_tris(m.tris, l, ink, false, mut tris) }
+        v.stack("new", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => v.tris(tris) }
+    }
+    v.stack("chosen", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v =>
+        if c.room_of(picks) is .Some(a) {
+            let at = going_rect(l, a, going)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x - 5.0, y: at.y - 5.0, w: at.w + 10.0, h: at.h + 10.0 }, fill: ui.Color.clear(), radius: look.space.row_corner, border_w: look.space.rule, border_color: line })
+        }
+        if c.corner_of(picks) is .Some(a) && !p.easel.moved {
+            let at = l.rect(a)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x + at.w - 1.0, y: at.y + at.h - 1.0, w: 11.0, h: 11.0 }, fill: rgb(look.color.ground), radius: 3.0, border_w: 1.5, border_color: line })
+        }
+        if p.easel.grip is .Corner { was, to } && p.easel.moved {
+            let even = picks.any({ n => c.art.elements[n].kind is .Picture })
+            let _ = v.paint_rect(ui.PaintRect { at: l.rect(pulled(was, to, even)), fill: ui.Color.clear(), border_w: 1.5, border_color: line })
+        }
+    }
+}
+
+priv fn going_rect(l: Lens, a: sketch.Area, g: Going) -> ui.Rect { l.rect(sketch.Area { x: a.x + g.x, y: a.y + g.y, ..a }) }
+
+/// The tools, colours and widths, above the drawing. In a narrow window they take two lines.
+priv fn draw_sketch_tools(s: State, p: Pane, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = look.text.small.line
+    let pad: f32 = 6.0
+    let tools: Vec<(str, f32, SketchTool)> = [("Choose", 56.0, .Choose), ("Pen", 36.0, .Pen), ("Box", 36.0, .Box), ("Ellipse", 54.0, .Ellipse), ("Arrow", 48.0, .Arrow), ("Words", 50.0, .Text)]
+    let first: f32 = 0.0
+    for (_, wide, _) in tools { first += wide }
+    let inks: f32 = 24.0 * sketch.INKS.len.to_f32()
+    let second: f32 = inks + 3.0 * 46.0 + 12.0
+    let one = first + second + 2.0 * pad <= w - 16.0
+    let box = ui.Rect { x: std.num.max((w - (if one { first + second } else { std.num.max(first, second) }) - 2.0 * pad) / 2.0, 0.0), y: look.space.sidebar_pad, w: (if one { first + second } else { std.num.max(first, second) }) + 2.0 * pad, h: (if one { line } else { 2.0 * line + pad }) + 2.0 * pad }
+    v.stack("tools", around(box)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(pad) })
+        v.stack("in", within(box, style)) { mut v =>
+            v.row("a", ui.Box { w: .Fixed(first), h: .Fixed(line) }) { mut v => for (label, wide, tool) in tools { draw_tool(label, label, wide, p.easel.tool == tool, look, mut v, .Sketch { act: .Take { tool } }) } }
+            v.row("b", ui.Box { w: .Fill, h: .Fixed(if one { line } else { 2.0 * line + pad }), pad: ui.Insets { left: if one { first + 12.0 } else { 0.0 }, top: if one { 0.0 } else { line + pad } } }) { mut v =>
+                for ink in sketch.INKS {
+                    v.stack(ink, ui.Box { w: .Fixed(24.0), h: .Fixed(line) }) { mut v =>
+                        let on = p.easel.ink == ink
+                        let r: f32 = if on { 9.0 } else { 7.0 }
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 12.0 - r, y: line / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, fill: shown_ink(sketch.ink_of(ink) ?? sketch.Ink {}, is_dark(look), 1.0), radius: r, border_w: if on { 2.0 } else { 0.0 }, border_color: rgb(look.color.muted) })
+                        v.on_click(.Sketch { act: .Ink { ink: ink.clone() } })
+                    }
+                }
+                for (label, width) in SKETCH_WIDTHS { draw_tool(label, label, 46.0, p.easel.width == width, look, mut v, .Sketch { act: .Width { width } }) }
+            }
+        }
+        v.on_input() { move e => if e.kind is .Down { .. } | .Up { .. } | .Move { .Take } else { .Pass } }
+    }
+}

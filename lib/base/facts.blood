@@ -29,7 +29,7 @@ priv fn is_shown(text: str, l: index.LinkAt) -> bool {
 /// The same facts for a file that has another place in the vault now.
 pub fn Fact.move_to(mut f: Fact, home: u64) { f.props = [(k.clone(), v.moved(home)) for (k, v) in f.props] }
 
-priv fn Value.moved(v: Value, home: u64) -> Value {
+pub fn Value.moved(v: Value, home: u64) -> Value {
     match v {
         .Link { to, shown, .. } => .Link { to: to.clone(), shown: shown.clone(), home }
         .Image { of, .. } => .Image { of: of.clone(), home }

@@ -1,0 +1,11 @@
+/// Dataview queries, and the Tasks plugin's: reads them and finds what they ask for. It touches no files and runs no scripts.
+Package {
+    name: "dataview"
+    caps: []
+    deps: [
+        Dep { name: "base", allow_ffi: true },
+        Dep { name: "index" },
+        Dep { name: "note" },
+        Dep { name: "regex", allow_ffi: true },
+    ]
+}
