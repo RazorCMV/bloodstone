@@ -123,6 +123,18 @@ text("In", years, "years")
 - All words must match; `"exact words"` must stay together; `path:folder` and `tag:name` narrow the search.
 - `Cmd+O` opens a note by part of its name.
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
+- `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.
+- The same panel renames or merges a tag, with the tags below it, and renames a property. Code, links and addresses stay as they are.
+
+### Keep the vault in order
+
+These are in the command palette (`Cmd+P`).
+
+- `Cmd+Shift+N` adds a line or a task to today's note without leaving the open one.
+- **New unique note** makes a note named after this minute, such as `202612291045`.
+- **Sort notes** puts the newest or oldest change on top, or goes by name either way.
+- **Unused attachments and notes without links** lists them and moves the ticked ones to `.trash`.
+- **Merge this note into another** adds its text there and points all links there. `Cmd+Z` makes them two again.
 
 ![Searching the vault for lease](docs/images/search.png)
 
@@ -178,6 +190,8 @@ text("In", years, "years")
 | `Cmd+Shift+P` | Show or hide properties at the top of notes |
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
+| `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
+| `Cmd+Shift+N` | Add a line to today's note |
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
