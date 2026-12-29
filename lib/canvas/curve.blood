@@ -23,6 +23,8 @@ pub fn Side.out(s: Side) -> Spot {
     match s { .Top => Spot { y: -1.0 }, .Right => Spot { x: 1.0 }, .Bottom => Spot { y: 1.0 }, .Left => Spot { x: -1.0 } }
 }
 
+pub fn Side.across(s: Side) -> Side { match s { .Top => .Bottom, .Right => .Left, .Bottom => .Top, .Left => .Right } }
+
 /// The side of `a` that looks at the middle of `b`.
 pub fn facing(a: Area, b: Area) -> Side {
     let (dx, dy) = (b.x + b.w / 2.0 - a.x - a.w / 2.0, b.y + b.h / 2.0 - a.y - a.h / 2.0)

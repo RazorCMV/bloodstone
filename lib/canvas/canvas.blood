@@ -192,3 +192,7 @@ pub fn Board.files(b: Board) -> Vec<str> {
     }
     out
 }
+
+/// The node or the line with this name.
+pub fn Board.node_called(b: Board, id: str) -> Option<u64> { b.nodes.find_index() { n => n.id == id } }
+pub fn Board.edge_called(b: Board, id: str) -> Option<u64> { b.edges.find_index() { e => e.id == id } }
