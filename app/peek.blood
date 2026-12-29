@@ -1,0 +1,219 @@
+/// A card with the start of a note, while the pointer rests on a link to it. It never takes the keyboard.
+namespace bloodsidian
+
+/// Where something stands in the window.
+@derive(Copy, Eq, Show)
+pub struct Spot { x: f32, y: f32, w: f32, h: f32 }
+
+@derive(Copy, Eq, Show)
+pub enum PeekAct {
+    /// The pointer came to a link, which stands at `at` in the window. `held`: with Ctrl.
+    Rest { row: u64, cell: u64, mark: u64, at: Spot, held: bool }
+    /// It left the link, or the card.
+    Off
+    /// It is in the card.
+    Stay
+    Scroll { dy: f32 }
+    Open { tab: bool }
+    Close
+}
+
+pub struct Peek {
+    /// The note to show and the part of it, and since when the pointer rests on the link.
+    path: str = ""
+    part: str = ""
+    since: Option<u64> = .None
+    /// The link, in the window.
+    link: Spot = Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The card, once it is there.
+    on: bool = false
+    pane: Pane = no_pane()
+    at: Spot = Spot { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The pointer is in the card.
+    inside: bool = false
+    /// When the pointer left both.
+    gone: Option<u64> = .None
+}
+
+/// The pointer rests this long before the card comes, and may leave this long before it goes.
+const REST_NS: u64 = 350_000_000
+const GRACE_NS: u64 = 220_000_000
+/// How far the card stands from the link, and from the window's edge.
+const PEEK_GAP: f32 = 6.0
+const PEEK_EDGE: f32 = 12.0
+/// What is cut from the empty space above a note.
+const PEEK_UP: f32 = 30.0
+
+priv fn no_pane() -> Pane { Pane { reader: Reader.say("") } }
+
+/// Whether a card is coming or going, so that the window must look at the clock often.
+fn Peek.waits(p: Peek) -> bool { p.since is .Some(_) || p.gone is .Some(_) }
+
+/// A card that goes from under the pointer is not told that the pointer left it.
+priv fn State.close_peek(mut s: State) {
+    if s.peek.inside { s.over = false }
+    s.peek = Peek {}
+}
+
+fn State.act_on_peek(mut s: State, act: PeekAct) {
+    match act {
+        .Rest { row, cell, mark, at, held } => {
+            s.over = true
+            // While writing, links are passed all the time. Then the card comes only with Ctrl.
+            if s.has_panel() || s.drawer || (s.pane.editing && !held) || (s.in_page && s.is_slim()) { return }
+            let Some((link, from)) = s.link_at(row, cell, mark) else { return }
+            let .Note { target } = link else { return }
+            let t = index.split_target(target)
+            let .Some(path) = s.lib.path_for(t.name, from) else { return }
+            if vault.is_picture(path) { return }
+            if s.peek.on && s.peek.path == path && s.peek.part == t.part {
+                s.peek.gone = .None
+                return
+            }
+            s.peek = Peek { path, part: t.part, since: .Some(s.now), link: at }
+        }
+        .Off => {
+            s.over = false
+            s.peek.inside = false
+            s.peek.since = .None
+            if s.peek.on { s.peek.gone = .Some(s.now) }
+        }
+        .Stay => {
+            s.over = true
+            s.peek.inside = true
+            s.peek.gone = .None
+        }
+        .Scroll { dy } => { let _ = s.peek.pane.reader.list.scroll_by(dy) }
+        .Open { tab } => {
+            let (path, part) = (s.peek.path.clone(), s.peek.part.clone())
+            s.close_peek()
+            s.open(path, part, tab)
+        }
+        .Close => { s.close_peek() }
+    }
+}
+
+/// What the user does elsewhere ends the card. True when closing it was all that Escape was for.
+fn State.peek_hears(mut s: State, msg: Msg) -> bool {
+    if !s.peek.on && s.peek.since is .None { return false }
+    // What comes from a side is unpacked first, and then asked about again.
+    if msg is .At { .. } | .Peek { .. } | .Over { .. } | .CopyDone | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd { return false }
+    let shown = s.peek.on
+    s.close_peek()
+    shown && msg is .Edit { op: .Leave }
+}
+
+/// Brings the card when it is time, and takes it away. True when there is something new to draw.
+pub fn State.run_peek(mut s: State) -> bool needs { vault.Files, Ruler } {
+    if s.peek.since is .Some(t) && s.now >= t + REST_NS {
+        s.peek.since = .None
+        s.make_peek()
+        return true
+    }
+    if s.peek.gone is .Some(t) && s.now >= t + GRACE_NS {
+        s.close_peek()
+        return true
+    }
+    if s.peek.on {
+        s.peek.pane.reader.prepare(s.peek.at.w - 2.0 * s.look.space.side_slim, s.peek_view(), s.pics, s.kind, s.look)
+        s.peek.pane.reader.want_pictures(mut s.pics)
+    }
+    false
+}
+
+/// Rests the pointer on the first link that is on show and leads to a note, for a picture.
+fn State.peek_for_picture(mut s: State) {
+    let x = s.side_width() + s.note_side(s.right)
+    let top = s.look.space.tabs
+    for i in 0..s.pane.reader.rows.len() {
+        let y = ui.engine.points(s.pane.reader.list.rows.top(i) - s.pane.reader.list.offset())
+        if y > s.height / 2.0 { return }
+        let block = s.pane.reader.rows[i].block
+        for m in 0..s.pane.reader.page.note.blocks[block].text.marks.len() {
+            s.act_on_peek(.Rest { row: i, cell: 0, mark: m, at: Spot { x, y: top + y, w: 80.0, h: s.look.text.body.line }, held: false })
+            if s.peek.since is .Some(_) {
+                s.now += REST_NS
+                return
+            }
+        }
+    }
+}
+
+/// How high the note in the card is, without the line above it.
+priv fn State.peek_view(s: State) -> f32 { std.num.max(s.peek.at.h - s.look.text.section.line - s.look.space.tight, 10.0) }
+
+priv fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
+    let sp = s.look.space
+    let path = s.peek.path.clone()
+    // What was typed and is not saved yet is shown as well.
+    let found: Result<str, vault.ReadError> = if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
+    let w = std.num.min(sp.peek, s.width - 2.0 * PEEK_EDGE)
+    let inner = w - 2.0 * sp.side_slim
+    let reader = match found { .Ok(src) => Reader.open(read_page(src, path, s.lib), sp.peek_high, s.look), .Err(why) => Reader.say(cannot_show(why)) }
+    reader.page.path = path
+    reader.now = s.now
+    let head = s.look.text.section.line + sp.tight
+    let high = head + sp.note_top + 2.0 * s.look.text.body.line
+    if reader.message.is_empty() {
+        reader.prepare(inner, sp.peek_high, s.pics, s.kind, s.look)
+        let top = ui.engine.units(PEEK_UP)
+        if !s.peek.part.is_empty() && reader.page.note.find_part(s.peek.part) is .Some((block, _)) {
+            reader.goal = .Some(reader.spot_at(block, s.look))
+            reader.prepare(inner, sp.peek_high, s.pics, s.kind, s.look)
+            top = reader.list.offset()
+        }
+        // As high as the note, if that is not much.
+        let rest = ui.engine.points(reader.list.rows.total() - top) - sp.note_bottom + sp.block
+        high = std.num.clamp(rest + head, 3.0 * head, sp.peek_high)
+        // The empty space above the text is not needed here.
+        let _ = reader.list.scroll_to(top)
+    }
+    let link = s.peek.link
+    let (above, below) = (link.y - PEEK_GAP - PEEK_EDGE, s.height - link.y - link.h - PEEK_GAP - PEEK_EDGE)
+    let under = below >= high || below >= above
+    high = std.num.min(high, std.num.max(if under { below } else { above }, 3.0 * head))
+    let x = std.num.clamp(link.x - sp.side_slim, PEEK_EDGE, std.num.max(s.width - w - PEEK_EDGE, PEEK_EDGE))
+    s.peek.at = Spot { x, y: if under { link.y + link.h + PEEK_GAP } else { link.y - PEEK_GAP - high }, w, h: high }
+    let top = reader.list.offset()
+    reader.prepare(inner, s.peek_view(), s.pics, s.kind, s.look)
+    let _ = reader.list.scroll_to(top)
+    reader.prepare(inner, s.peek_view(), s.pics, s.kind, s.look)
+    s.peek.pane = Pane { reader: move reader }
+    s.peek.on = true
+}
+
+pub fn draw_peek(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let at = ui.Rect { x: s.peek.at.x, y: s.peek.at.y, w: s.peek.at.w, h: s.peek.at.h }
+    let size = look.text.section
+    let style = v.style(ui.Style {
+        radius: sp.corner, bg: .Some(rgb(c.ground)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+        fade_enter: true, enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+    })
+    v.stack("peek", around(at)) { mut v =>
+        v.stack("card", within(at, style)) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: sp.rule, y: sp.rule, w: at.w - 2.0 * sp.rule, h: size.line + sp.tight }, fill: rgb(c.panel), radius: sp.corner })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: sp.rule, y: size.line - sp.tight, w: at.w - 2.0 * sp.rule, h: 2.0 * sp.tight + sp.rule }, fill: rgb(c.panel) })
+            let folder = std.path.parent(s.peek.path) ?? ""
+            let label = if s.peek.part.is_empty() { file_title(s.peek.path) } else { "${file_title(s.peek.path)} › ${s.peek.part.replace("^", "").replace("#", " › ")}" }
+            let mark = mark_at(sp.side_slim, at.w * 0.62, theme.TextSize { size: size.size, line: size.line + sp.tight }, rgb(c.text), .Bold)
+            let _ = v.paint_text(label, mark)
+            let _ = v.paint_text(folder, mark_to(at.w * 0.66, at.w * 0.34 - sp.side_slim, theme.TextSize { size: look.text.small.size, line: size.line + sp.tight }, rgb(c.muted), .Body, .Right))
+            v.stack("body", ui.Box { h: .Fill, pad: ui.Insets { left: sp.side_slim, top: size.line + sp.tight, right: sp.side_slim, bottom: sp.rule } }) { mut v => draw_reader(s, s.peek.pane, mut v) }
+            // Over everything, so that the whole card is one thing to click.
+            v.stack("cover", ui.Box { w: .Fixed(at.w), h: .Fixed(at.h) }) { mut _v => () }
+            v.on_input() { move e =>
+                match e.kind {
+                    .Down { button: .Left, .. } => .Take
+                    .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Peek { act: .Open { tab: e.mods.cmd } }) } else { .Take }
+                    .Wheel { dy, .. } => .Send(.Peek { act: .Scroll { dy } })
+                    .Move => if s.peek.gone is .Some(_) || !s.over { .Send(.Peek { act: .Stay }) } else { .Take }
+                    .Leave => .Send(.Peek { act: .Off })
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}

@@ -18,6 +18,8 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Show or hide the sidebar", "Ctrl+\\", .Sidebar)
         command("Show or hide the calendar", "", .Calendar { act: .Toggle })
         command("Show or hide the sections", "Ctrl+Shift+O", .Sections)
+        command("Show or hide links and backlinks", "Ctrl+Shift+B", .Around { act: .Show { tab: .Links } })
+        command("Show or hide tags", "", .Around { act: .Show { tab: .Tags } })
         command("Show or hide properties", "Ctrl+Shift+P", .Props)
         command("Split the window, or close this side", "Ctrl+Shift+\\", .Split)
         command("Go back", if mac { "Ctrl+Alt+←" } else { "Alt+←" }, .Travel { back: true })

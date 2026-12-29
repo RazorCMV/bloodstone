@@ -102,7 +102,7 @@ bloodstone [FOLDER] [--edit] [--note PATH] [--shot out.png | --check | --bench]
 
 `--show` is mainly for pictures and debugging: `split`, `props`, `graph`, `near`, `look`, `git`, `commits`,
 `run`, `output`, `playing`, `played`, `steps`, `large`, `told`, `here`, `new`, `newprop`, `rename`,
-`delete`, `property`, `names`, `selection`, `conflict` and `agent`. With `--find TEXT`, `--show found`
+`delete`, `property`, `names`, `selection`, `conflict`, `links`, `tags`, `peek` and `agent`. With `--find TEXT`, `--show found`
 opens a match.
 
 ## Tests and checks

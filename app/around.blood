@@ -1,0 +1,567 @@
+/// The panel beside the note: its sections, what links to it and where it leads, and all tags. Without room beside the
+/// note, it lies over it.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum SideTab { Sections, Links, Tags }
+
+@derive(Copy, Eq, Show)
+pub enum AroundAct {
+    /// Shows this part of the panel, or hides the panel when it is there already.
+    Show { tab: SideTab }
+    /// Shows or hides the panel as it was.
+    Toggle
+    /// Only for the panel over the note.
+    Close
+    Scroll { dy: f32 }
+    Pick { row: u64, tab: bool }
+    /// Makes a link of the name in this row.
+    Link { row: u64 }
+    /// Takes the last such link back.
+    Unlink
+}
+
+/// The three parts of the links.
+const BACK: u64 = 0
+const SAID: u64 = 1
+const WAYS: u64 = 2
+
+@derive(Eq, Show)
+pub enum AroundRow {
+    Head { part: u64, count: u64 }
+    Note { part: u64, hit: u64 }
+    Line { part: u64, hit: u64, line: u64 }
+    Way { at: u64 }
+    Tag { at: u64 }
+    Say { text: str }
+}
+
+pub struct Around {
+    tab: SideTab = .Sections
+    /// It lies over the note.
+    over: bool = false
+    /// Notes changed since it was put together, or another part is wanted.
+    stale: bool = true
+    /// The note it is about, what was typed until then, and when that was looked at.
+    path: str = ""
+    typed: u64 = 0
+    looked: u64 = 0
+    reading: bool = false
+    back: Vec<index.Hit> = []
+    said: Vec<index.Hit> = []
+    ways: Vec<index.Way> = []
+    tags: Vec<index.TagRow> = []
+    /// The parts and the tags that are folded.
+    shut: [bool; 3] = [false, false, false]
+    folded: Vec<str> = []
+    rows: Vec<AroundRow> = []
+    /// The lines of text, at the same places as `rows`.
+    placed: Vec<Option<rich.Placed>> = []
+    list: ui.VList = empty_list()
+    width: f32 = 0.0
+    /// The note in which a link was made last, and its text's number right after that.
+    linked: Option<(str, u64)> = .None
+}
+
+/// After this long without typing the panel looks at the text again.
+const TYPED_NS: u64 = 400_000_000
+
+/// Whether links or tags are on show.
+fn State.shows_around(s: State) -> bool { !(s.around.tab is .Sections) && (s.around.over || s.shows_sections()) }
+
+fn State.around_width(s: State) -> f32 {
+    let sp = s.look.space
+    if s.around.over { std.num.min(sp.sections + 40.0, s.width - sp.slim_rest) } else { sp.sections }
+}
+
+/// The height of the part under the names of the tabs.
+priv fn State.around_view(s: State) -> f32 {
+    std.num.max(s.height - s.look.text.small.line - s.look.space.tight - (if s.around.over { s.look.space.sidebar_pad } else { s.look.space.tabs }), 0.0)
+}
+
+fn State.show_side(mut s: State, tab: SideTab) {
+    let was = s.around.tab
+    s.touched = true
+    if tab != was {
+        s.around.tab = tab
+        s.around.stale = true
+        let _ = s.around.list.scroll_to(0)
+    }
+    if s.may_show_sections() {
+        s.around.over = false
+        s.sections = !s.sections || tab != was
+        return
+    }
+    s.around.over = !s.around.over || tab != was
+    s.drawer = false
+    s.rose = s.now
+}
+
+/// Does what was clicked. True when the search has appeared, which wants the keyboard.
+fn State.act_around(mut s: State, act: AroundAct) -> bool {
+    match act {
+        .Show { tab } => s.show_side(tab)
+        .Toggle => {
+            let tab = s.around.tab
+            s.show_side(tab)
+        }
+        .Close => { s.around.over = false }
+        .Scroll { dy } => { let _ = s.around.list.scroll_by(dy) }
+        .Pick { row, tab } => return s.pick_around(row, tab)
+        .Link { row } => {
+            if row >= s.around.rows.len() || !s.may_edit { return false }
+            let .Line { part: SAID, hit, line } = s.around.rows[row] else { return false }
+            let h = s.around.said[hit].lines[line].clone()
+            if h.marks.is_empty() { return false }
+            s.jobs.push(.Link { path: s.around.said[hit].path.clone(), to: s.around.path.clone(), at: h.at, words: h.text[h.marks[0].0..h.marks[0].1].clone() })
+        }
+        .Unlink => {
+            let .Some((path, rev)) = s.around.linked.clone() else { return false }
+            s.around.linked = .None
+            let i = s.draft_at(path) ?? return false
+            if s.drafts[i].doc.rev() != rev { return false }
+            s.drafts[i].undo()
+            s.drafts[i].touch(s.now)
+            s.drafts[i].due_ns = 1
+            s.other_is_stale(path)
+            s.notice = "The link in ${file_title(path)} is gone again."
+        }
+    }
+    false
+}
+
+priv fn State.pick_around(mut s: State, row: u64, tab: bool) -> bool {
+    if row >= s.around.rows.len() { return false }
+    match s.around.rows[row].clone() {
+        .Head { part, .. } => {
+            s.around.shut[part] = !s.around.shut[part]
+            s.around.width = 0.0
+            return false
+        }
+        .Tag { at } => {
+            s.around.over = false
+            s.find.on = true
+            s.find.check = true
+            s.find.text = "tag:${s.around.tags[at].name}"
+            s.find.stale = true
+            return true
+        }
+        .Way { at } => {
+            let w = s.around.ways[at].clone()
+            match w.path { .Some(p) => s.open(p, "", tab), .None => s.jobs.push(.Grow { from: s.around.path.clone(), name: w.name, spot: .None }) }
+        }
+        .Note { part, hit } => s.open_hit(part, hit, 0, tab)
+        .Line { part, hit, line } => s.open_hit(part, hit, line, tab)
+        .Say { .. } => return false
+    }
+    s.around.over = false
+    false
+}
+
+/// Opens a note at one of the lines on show.
+priv fn State.open_hit(mut s: State, part: u64, hit: u64, line: u64, tab: bool) {
+    let h = if part == BACK { s.around.back[hit].clone() } else { s.around.said[hit].clone() }
+    if s.tree.find(h.path) is .None { return }
+    s.open(h.path, "", tab)
+    if line >= h.lines.len() { return }
+    let l = h.lines[line].clone()
+    let long = if l.marks.is_empty() { 0 } else { l.marks[0].1 - l.marks[0].0 }
+    s.pane.wanted = .Some(Goal { path: h.path, found: .Some((l.at, l.at + long)) })
+}
+
+/// Folds or opens the tags below one.
+fn State.fold_tag(mut s: State, row: u64) {
+    if row >= s.around.rows.len() { return }
+    let .Tag { at } = s.around.rows[row] else { return }
+    let name = s.around.tags[at].name.clone()
+    if s.around.folded.contains(name) { s.around.folded.retain() { f => f != name } } else { s.around.folded.push(name) }
+    s.around.width = 0.0
+}
+
+/// The other names that the open note gives itself in its properties.
+priv fn State.aliases(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in s.pane.reader.props {
+        if p.name != "aliases" && p.name != "alias" { continue }
+        match p.value {
+            .List { items } => { for i in items { out.push(i.clone()) } }
+            .Text { text } => out.push(text.clone())
+            _ => ()
+        }
+    }
+    out
+}
+
+/// Brings links and tags up to date before a frame, while they are on show. True when there is something new to draw.
+pub fn State.run_around(mut s: State) -> bool needs { vault.Files, Ruler } {
+    if !s.shows_around() { return false }
+    // Without writing, a place in a note is only known while the notes are kept.
+    if !s.may_edit { s.find.used = s.now }
+    let path = s.path()
+    let typed = s.drafts.len() * 1_000_000
+    for d in s.drafts { typed += d.doc.rev() }
+    let fresh = !s.around.stale && path == s.around.path
+    if fresh && (typed == s.around.typed || s.now < s.around.looked + TYPED_NS) {
+        s.around.list.view = ui.engine.units(s.around_view())
+        if s.around.width == s.around_width() { return false }
+        s.lay_around()
+        return true
+    }
+    if path != s.around.path {
+        // Nothing of another note may stay on show.
+        s.around.back = []
+        s.around.said = []
+        s.around.ways = []
+        s.around.path = path.clone()
+        let _ = s.around.list.scroll_to(0)
+        s.around.stale = true
+    }
+    s.find.used = s.now
+    if s.read_books() {
+        if !s.around.reading {
+            s.around.reading = true
+            s.lay_around()
+        }
+        return true
+    }
+    s.around.reading = false
+    s.sync_books()
+    if s.around.tab is .Tags { s.around.tags = s.books.tag_tree() } else if !path.is_empty() {
+        s.around.back = s.books.links_to(s.lib.index, path)
+        s.around.said = s.books.mentions(path, s.aliases())
+        s.around.ways = s.books.ways_from(s.lib.index, s.lib.notes, path)
+    }
+    s.around.stale = false
+    s.around.typed = typed
+    s.around.looked = s.now
+    s.lay_around()
+    true
+}
+
+/// A line of a note as it is read: without the signs of links, lists, tables and code.
+fn line_text(l: index.HitLine) -> note.Text {
+    let t = l.text
+    let out = ""
+    let marks: Vec<note.Inline> = []
+    let i: u64 = 0
+    let bold = note.Style { bold: true }
+    while i < t.len() && (t.byte(i) == '-' || t.byte(i) == '*' || t.byte(i) == '+' || t.byte(i) == '#' || t.byte(i) == '>' || t.byte(i) == '|') {
+        let end = index.run_of(t, i, t.byte(i)) + i
+        if end < t.len() && t.byte(end) != ' ' { break }
+        i = std.num.min(end + 1, t.len())
+    }
+    while i < t.len() {
+        let hit = l.marks.find_index() { m => i >= m.0 && i < m.1 }
+        if hit is .None {
+            // `[[name#part|label]]` reads as its label, or as `name#part`.
+            let open: u64 = if t[i..].starts_with("![[") { 3 } else if t[i..].starts_with("[[") { 2 } else { 0 }
+            let n = t[i..].find("]]") ?? 0
+            if open > 0 && n > open {
+                let (from, to) = (i + open, i + n)
+                let inside = t[from..to].clone()
+                let bar = inside.find("|") ?? inside.len()
+                let words = if bar < inside.len() { inside[bar + 1..].clone() } else { inside.replace("#", " › ") }
+                let start = out.len()
+                out.push(words)
+                if l.marks.any({ m => m.0 >= from && m.0 < to }) { marks.push(note.Inline { start, end: out.len(), style: bold }) }
+                i = to + 2
+                continue
+            }
+            if t.byte(i) == '`' || t[i..].starts_with("**") || t[i..].starts_with("==") {
+                i += if t.byte(i) == '`' { 1 } else { 2 }
+                continue
+            }
+            if t.byte(i) == '|' {
+                // The end of a table's row says nothing, and between two cells stands a dot.
+                if !t[i + 1..].trim_view().is_empty() { out.push("·") }
+                i += 1
+                continue
+            }
+        }
+        let next = if hit is .Some(h) { l.marks[h].1 } else {
+            let k = i + 1
+            while !t.is_char_boundary(k) { k += 1 }
+            k
+        }
+        let start = out.len()
+        out.push(t[i..next])
+        if hit is .Some(_) { marks.push(note.Inline { start, end: out.len(), style: bold }) }
+        i = next
+    }
+    note.Text { plain: out, marks }
+}
+
+priv fn line_setting(look: theme.Theme) -> rich.Setting { rich.Setting { size: look.text.snippet, inline_code: look.text.inline_code } }
+
+/// How far lines are moved in, and the room for the button that makes a link.
+const LINE_IN: f32 = 14.0
+const LINK_WIDE: f32 = 42.0
+
+/// How many lines hold a name that could be a link: only those have the button.
+priv fn has_button(s: State, r: AroundRow) -> bool { s.may_edit && r is .Line { part: SAID, .. } }
+
+priv fn State.add_hits(mut s: State, part: u64, hits: Vec<index.Hit>, empty: str) {
+    let total: u64 = 0
+    for h in hits { total += h.total }
+    s.around.rows.push(.Head { part, count: total })
+    if s.around.shut[part] { return }
+    if hits.is_empty() { s.around.rows.push(.Say { text: empty.clone() }) }
+    for h in 0..std.num.min(hits.len(), index.AROUND_NOTES) {
+        s.around.rows.push(.Note { part, hit: h })
+        for l in 0..hits[h].lines.len() { s.around.rows.push(.Line { part, hit: h, line: l }) }
+    }
+    if hits.len() > index.AROUND_NOTES { s.around.rows.push(.Say { text: "and ${hits.len() - index.AROUND_NOTES} more notes" }) }
+}
+
+/// Makes the rows of the panel. What is at its top stays there.
+priv fn State.lay_around(mut s: State) needs { Ruler } {
+    let was = s.around.list.offset()
+    let look = s.look
+    let w = s.around_width()
+    let sp = look.space
+    s.around.width = w
+    s.around.rows = []
+    if s.around.reading { s.around.rows.push(.Say { text: "Reading the notes…" }) } else if s.around.tab is .Tags {
+        // Below a folded tag nothing is shown.
+        let hidden: Option<u64> = .None
+        for i in 0..s.around.tags.len() {
+            let t = s.around.tags[i].clone()
+            if hidden is .Some(d) && t.depth > d { continue }
+            hidden = if t.parent && s.around.folded.contains(t.name) { .Some(t.depth) } else { .None }
+            s.around.rows.push(.Tag { at: i })
+        }
+        if s.around.tags.is_empty() { s.around.rows.push(.Say { text: "No tags yet. Write #name in a note." }) }
+    } else if s.around.path.is_empty() { s.around.rows.push(.Say { text: "Open a note to see its links." }) } else {
+        let (back, said) = (s.around.back.clone(), s.around.said.clone())
+        s.add_hits(BACK, back, "No note links here yet.")
+        s.add_hits(SAID, said, "No other note names it.")
+        s.around.rows.push(.Head { part: WAYS, count: s.around.ways.len() })
+        if !s.around.shut[WAYS] {
+            if s.around.ways.is_empty() { s.around.rows.push(.Say { text: "This note links to no other." }) }
+            for i in 0..s.around.ways.len() { s.around.rows.push(.Way { at: i }) }
+        }
+    }
+    s.around.placed = []
+    let heights: Vec<i64> = []
+    let line = if s.is_slim() { sp.slim_row } else { look.text.section.line }
+    for i in 0..s.around.rows.len() {
+        let r = s.around.rows[i].clone()
+        let (h, p): (f32, Option<rich.Placed>) = match r {
+            .Head { part, .. } => (line + if part == 0 { 0.0 } else { sp.block }, .None)
+            .Line { part, hit, line: l } => {
+                let text = line_text(if part == BACK { s.around.back[hit].lines[l] } else { s.around.said[hit].lines[l] })
+                let room = w - sp.sidebar_pad - sp.row_corner * 2.0 - LINE_IN - sp.row_corner - if has_button(s, r) { LINK_WIDE } else { 0.0 }
+                let p = place(text, line_setting(look), room, s.kind)
+                (p.height() + 3.0 * sp.tight, .Some(p))
+            }
+            _ => (line, .None)
+        }
+        heights.push(ui.engine.units(h))
+        s.around.placed.push(p)
+    }
+    heights.push(ui.engine.units(sp.jump))
+    s.around.list = ui.VList.from(heights.len() + 1, 0, heights, [false for _ in heights], s.around_view(), line)
+    let _ = s.around.list.scroll_to(was)
+}
+
+/// Whether Ctrl+Z takes back a link that was made here.
+fn State.may_unlink(s: State) -> bool {
+    let .Some((path, rev)) = s.around.linked else { return false }
+    !s.pane.editing && s.draft_at(path) is .Some(i) && s.drafts[i].doc.rev() == rev
+}
+
+/// How a link in `from` to the note at `to` is written when it stands for `words`.
+fn State.link_text(s: State, from: str, to: str, words: str, in_table: bool) -> str {
+    if s.lib.path_for(words, from) is .Some(p) && p == to { return "[[$words]]" }
+    let title = file_title(to)
+    let name = if s.lib.path_for(title, from) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
+    "[[$name${if in_table { "\\" } else { "" }}|$words]]"
+}
+
+/// Makes a link of the words at `at` in the note at `path`: one step that can be undone, saved at once. True when it was made.
+fn State.make_link(mut s: State, path: str, to: str, at: u64, words: str) -> bool needs { vault.Files } {
+    if s.draft_at(path) is .None {
+        match vault.read_note(s.lib.root, path) {
+            .Ok(src) => s.drafts.push(Draft.new(path, src))
+            .Err(why) => {
+                s.notice = cannot_show(why)
+                return false
+            }
+        }
+    }
+    let i = s.draft_at(path) ?? return false
+    if s.drafts[i].needs_care() {
+        s.notice = "${file_title(path)} has a conflict. Open it and choose a version first."
+        return false
+    }
+    let text = s.drafts[i].doc.to_str()
+    let end = at + words.len()
+    // The note may have changed since the panel was put together.
+    let same = end <= text.len() && text.is_char_boundary(at) && text.is_char_boundary(end) && text[at..end] == words && !index.closed_parts(text).any({ c => at < c.1 && end > c.0 })
+    s.around.stale = true
+    if !same {
+        s.notice = "${file_title(path)} has changed. The list is up to date now."
+        return false
+    }
+    let (from, _) = note.line_around(text, at)
+    s.drafts[i].swap(at, end, s.link_text(path, to, words, text[from..at].trim_start_view().starts_with("|")))
+    s.drafts[i].touch(s.now)
+    s.drafts[i].due_ns = 1
+    s.around.linked = .Some((path.clone(), s.drafts[i].doc.rev()))
+    s.other_is_stale(path)
+    s.keep_step()
+    s.notice = keys("${file_title(path)} links here now. Ctrl+Z takes it back.")
+    true
+}
+
+/// The button that shows the panel: a small window whose right side is filled while the panel is there.
+fn draw_around_button(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let sp = look.space
+    let (w, h) = (sp.side_button, sp.tabs - 2.0 * sp.tight)
+    let (wide, high, part): (f32, f32, f32) = (18.0, 14.0, 6.0)
+    let (x, y) = (((w - wide) / 2.0).floor(), ((look.text.tab.line - high) / 2.0).floor())
+    let on = s.around.over || (s.sections && s.may_show_sections())
+    let ink = rgb(if on { look.color.text } else { look.color.muted })
+    let style = v.style(ui.Style { radius: sp.row_corner, hover_bg: .Some(rgb(look.color.panel)), transition: .Curve(gentle(look)), animate: true })
+    v.stack("around-button", ui.Box { w: .Fixed(w), h: .Fixed(std.num.min(look.text.tab.line, h)), style }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: wide, h: high }, fill: ui.Color.clear(), radius: 3.0, border_w: 1.5, border_color: ink })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x + wide - part, y, w: if on { part } else { 1.5 }, h: high }, fill: ink, radius: if on { 3.0 } else { 0.0 } })
+        v.on_click(.Around { act: .Toggle })
+    }
+}
+
+/// The names of the three parts, the one on show underlined.
+priv fn draw_side_tabs(s: State, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = look.text.small
+    let tabs: [(str, SideTab); 3] = [("Sections", .Sections), ("Links", .Links), ("Tags", .Tags)]
+    v.row("parts", ui.Box { h: .Fixed(size.line), gap: look.space.sidebar_pad, pad: ui.Insets { left: look.space.row_corner * 2.0 } }) { mut v =>
+        for (name, tab) in tabs {
+            let on = s.around.tab == tab
+            let wide = rich.plain_width(name, .Body, s.kind.kit.adv) * size.size + 4.0
+            v.stack("p$name", ui.Box { w: .Fixed(wide), h: .Fixed(size.line) }) { mut v =>
+                let _ = v.paint_text(name, mark_at(0.0, wide, size, rgb(if on { c.text } else { c.muted }), .Body))
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: size.line - 5.0, w: wide - 4.0, h: 2.0 }, fill: rgb(c.blue), radius: 1.0 }) }
+                if !on { v.on_click(.Around { act: .Show { tab } }) }
+            }
+        }
+    }
+}
+
+/// The panel's contents, `w` wide.
+fn draw_around(s: State, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let appears = v.style(ui.Style { fade_enter: true, transition: .Curve(gentle(look)), animate: true })
+    v.col("around", ui.Box { w: .Fixed(w), h: .Fill, style: appears }) { mut v =>
+        draw_side_tabs(s, w, mut v)
+        v.stack("gap", ui.Box { h: .Fixed(look.space.tight) }) { mut _v => () }
+        if s.around.tab is .Sections { draw_sections(s, w, mut v) } else {
+            let at = s.around.list.shown()
+            v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+                for i in at.first..std.num.min(at.end, s.around.list.len()) {
+                    let h = ui.engine.points(s.around.list.rows.height(i))
+                    if i < s.around.rows.len() { draw_around_row(s, i, w - look.space.sidebar_pad, h, mut v) } else { v.stack("end", ui.Box { h: .Fixed(h) }) { mut _v => () } }
+                }
+            }
+        }
+    }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.Around { act: .Scroll { dy } }), .Down { .. } => .Take, _ => .Pass } }
+}
+
+priv fn draw_around_row(s: State, i: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let left = sp.row_corner * 2.0
+    let row = s.around.rows[i].clone()
+    let acts = !(row is .Say { .. })
+    let line = if s.is_slim() { sp.slim_row } else { look.text.section.line }
+    let size = theme.TextSize { size: look.text.section.size, line }
+    let small = theme.TextSize { size: look.text.small.size, line }
+    let style = v.style(ui.Style { radius: sp.row_corner, hover_bg: if acts && !(row is .Head { .. }) { .Some(rgb(c.panel)) } else { .None }, transition: .Curve(gentle(look)), animate: true })
+    // A button inside a row must come after what is painted, and stand outside the part that opens the note.
+    v.stack("a$i", ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.stack("on", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
+            match row {
+                .Head { part, count } => {
+                    let name = if part == BACK { "Links to this note" } else if part == SAID { "Named, but not linked" } else { "Links from this note" }
+                    let top = h - line
+                    let mark = mark_at(left, w - left - 40.0, size, rgb(c.text), .Bold)
+                    let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { y: mark.at.y + top, ..mark.at }, ..mark })
+                    let end = mark_to(w - 60.0, 52.0, small, rgb(c.muted), .Body, .Right)
+                    let _ = v.paint_text(if s.around.shut[part] { "$count  ›" } else { "$count  ⌄" }, ui.PaintText { at: ui.Rect { y: end.at.y + top, ..end.at }, ..end })
+                }
+                .Note { part, hit } => {
+                    let one = if part == BACK { s.around.back[hit].clone() } else { s.around.said[hit].clone() }
+                    let _ = v.paint_text(file_title(one.path), mark_at(left, w - left - 34.0, size, rgb(c.link), .Body))
+                    if one.total > 1 { let _ = v.paint_text("${one.total}", mark_to(w - 32.0, 24.0, small, rgb(c.muted), .Body, .Right)) }
+                }
+                .Line { part, hit, line: l } => {
+                    let text = line_text(if part == BACK { s.around.back[hit].lines[l] } else { s.around.said[hit].lines[l] })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: left, y: sp.tight, w: sp.quote_bar, h: h - 2.0 * sp.tight }, fill: rgb(c.rule) })
+                    if s.around.placed[i] is .Some(p) { paint_runs(p, text, Pen { x: left + LINE_IN, y: 1.5 * sp.tight, top: 0.0, bottom: h, ink: c.muted }, line_setting(look), s.kind, look, mut v) }
+                }
+                .Way { at } => {
+                    let way = s.around.ways[at].clone()
+                    let gone = way.path is .None
+                    let _ = v.paint_text(file_title(way.path ?? way.name), mark_at(left, w - left - if gone { 78.0 } else { 34.0 }, size, rgb(if gone { c.muted } else { c.link }), .Body))
+                    if gone { let _ = v.paint_text(if s.may_edit { "make it" } else { "missing" }, mark_to(w - 74.0, 66.0, small, rgb(c.muted), .Body, .Right)) }
+                    else if way.count > 1 { let _ = v.paint_text("${way.count}", mark_to(w - 32.0, 24.0, small, rgb(c.muted), .Body, .Right)) }
+                }
+                .Tag { at } => {
+                    let t = s.around.tags[at].clone()
+                    let x = left + t.depth.to_f32() * sp.row_indent
+                    let _ = v.paint_text(if t.depth == 0 { "#${t.name}" } else { std.path.file_name(t.name) ?? t.name }, mark_at(x + sp.row_indent, w - x - sp.row_indent - 40.0, size, rgb(c.text), .Body))
+                    let _ = v.paint_text("${t.count}", mark_to(w - 40.0, 32.0, small, rgb(c.muted), .Body, .Right))
+                }
+                .Say { text } => { let _ = v.paint_text(text, mark_at(left, w - left, size, rgb(c.muted), .Body)) }
+            }
+        }
+        v.on_input() { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Take
+                .Up { button: .Left } => if acts && is_inside(e.x, e.y, e.rect) { .Send(.Around { act: .Pick { row: i, tab: e.mods.cmd } }) } else { .Take }
+                .Wheel { dy, .. } => .Send(.Around { act: .Scroll { dy } })
+                _ => .Pass
+            }
+        }
+        if has_button(s, row) {
+            let spot = ui.Rect { x: w - LINK_WIDE + 2.0, y: 1.5 * sp.tight - 2.0, w: LINK_WIDE - 6.0, h: look.text.snippet.line + 4.0 }
+            let looks = v.style(ui.Style { radius: sp.row_corner, bg: .Some(rgb(c.panel)), hover_bg: .Some(rgb(c.chosen)), border_w: sp.rule, border: .Some(rgb(c.rule)), transition: .Curve(gentle(look)), animate: true })
+            v.stack("link", around(spot)) { mut v =>
+                v.stack("on", within(spot, looks)) { mut v =>
+                    let _ = v.paint_text("Link", mark_to(0.0, spot.w, theme.TextSize { size: look.text.small.size, line: spot.h }, rgb(c.link), .Body, .Center))
+                    v.on_click(.Around { act: .Link { row: i } })
+                }
+            }
+        }
+        if row is .Tag { at } && s.around.tags[at].parent {
+            let t = s.around.tags[at].clone()
+            let spot = ui.Rect { x: left + t.depth.to_f32() * sp.row_indent - 4.0, y: 0.0, w: sp.row_indent + 2.0, h }
+            v.stack("fold", around(spot)) { mut v =>
+                v.stack("on", within(spot, ui.StyleId.none())) { mut v =>
+                    let _ = v.paint_text(if s.around.folded.contains(t.name) { "›" } else { "⌄" }, mark_at(4.0, spot.w, size, rgb(c.muted), .Bold))
+                    v.on_click(.FoldTag { row: i })
+                }
+            }
+        }
+    }
+}
+
+/// The panel over the note, for windows without room beside it. A click beside it closes it.
+fn draw_around_over(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let w = s.around_width()
+    let pad = look.space.sidebar_pad
+    let left = !look.layout.sidebar_right
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(look.color.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.row("around-over", ui.Box { h: .Fill, pad: ui.Insets { left: if left { s.width - w - pad } else { 0.0 } }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let ground = v.style(ui.Style { bg: .Some(rgb(look.color.ground)), pad: ui.Insets { left: pad, top: pad }, border_w: look.space.rule, border: .Some(rgb(look.color.rule)) })
+        v.stack("sheet", ui.Box { w: .Fixed(w + pad), h: .Fill, style: ground }) { mut v => draw_around(s, w, mut v) }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.Around { act: .Close }), .Wheel { .. } => .Take, _ => .Pass } }
+}

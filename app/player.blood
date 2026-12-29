@@ -108,7 +108,7 @@ pub fn State.tick(mut s: State, now: u64) -> bool {
 
 /// Whether the next picture will be another one.
 pub fn State.is_moving(s: State) -> bool {
-    if s.moving { return true }
+    if s.moving || s.peek.waits() { return true }
     for x in s.pics.plays { if !(x.player.run is .Still) { return true } }
     false
 }

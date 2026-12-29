@@ -1,0 +1,261 @@
+/// What surrounds one note: which notes link to it, which only name it, and where it leads. Also all tags, as a tree.
+namespace index
+
+/// How many lines of one note are shown, and how many notes.
+const AROUND_LINES: u64 = 12
+pub const AROUND_NOTES: u64 = 200
+/// A name must have this many bytes to be looked for in the text of notes.
+const NAME_LEAST: u64 = 2
+
+/// A link that leads out of a note. Without a path there is no such note.
+@derive(Eq, Show)
+pub struct Way { name: str, path: Option<str>, count: u64 }
+
+/// A tag, or the part of tags that they share. `count` is the number of notes with it or with one below it.
+@derive(Eq, Show)
+pub struct TagRow { name: str, depth: u64, count: u64, parent: bool }
+
+priv fn title_of(path: str) -> str { key_of(last_part(path)) }
+
+/// Notes by their name, so that a list does not jump around when one of them is changed.
+priv fn sort_hits(mut all: Vec<Hit>) {
+    all.sort_by { a, b =>
+        let (x, y) = (title_of(a.path), title_of(b.path))
+        if x == y { std.Ord.cmp(a.path, b.path) } else { std.Ord.cmp(x, y) }
+    }
+}
+
+/// The lines around some places in a note. Places in one line share it.
+priv fn Doc.lines_for(d: Doc, places: Vec<(u64, u64)>) -> Hit {
+    let hit = Hit { path: d.path.clone(), lines: [], total: places.len(), named: false }
+    let i: u64 = 0
+    while i < places.len() && hit.lines.len() < AROUND_LINES {
+        let end = line_end(d.low, places[i].0)
+        let marks: Vec<(u64, u64)> = []
+        let first = places[i].0
+        while i < places.len() && places[i].0 < end {
+            marks.push(places[i])
+            i += 1
+        }
+        if marks.is_empty() { break }
+        hit.lines.push(d.shown(d.cut(first), first, move marks))
+    }
+    hit
+}
+
+/// Whether `name`, in a link inside `from`, means the file at `path`. Most links are ruled out by their last word alone, `want`.
+priv fn Index.leads(x: Index, name: str, from: str, path: str, want: str) -> bool { title_of(name) == want && x.find(name, from) is .Some(i) && x.paths[i] == path }
+
+/// The notes that link to `path`, with the lines around those links.
+pub fn Books.links_to(l: Books, x: Index, path: str) -> Vec<Hit> {
+    let want = title_of(path)
+    let out: Vec<Hit> = []
+    for d in l.docs {
+        if d.path == path { continue }
+        if !d.links.any({ n => x.leads(n, d.path, path, want) }) { continue }
+        let places = [(a.from, a.to) for a in links_at(d.text()) if x.leads(a.name, d.path, path, want)]
+        out.push(d.lines_for(places))
+    }
+    sort_hits(mut out)
+    out
+}
+
+/// Where the note at `path` leads, each place once, in the order of the note. Pictures and other files are left out.
+pub fn Books.ways_from(l: Books, x: Index, notes: u64, path: str) -> Vec<Way> {
+    let out: Vec<Way> = []
+    let i = l.docs.find_index() { d => d.path == path } ?? return out
+    for name in l.docs[i].links {
+        let found = x.find(name, path)
+        if found is .Some(f) && (f >= notes || x.paths[f] == path) { continue }
+        let to: Option<str> = match found { .Some(f) => .Some(x.paths[f].clone()), .None => .None }
+        let same = out.find_index() { w => if to is .Some(p) { w.path == .Some(p.clone()) } else { w.path is .None && title_of(w.name) == title_of(name) } }
+        if same is .Some(s) { out[s].count += 1 } else { out.push(Way { name: name.clone(), path: to, count: 1 }) }
+    }
+    out
+}
+
+priv fn is_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' }
+
+priv fn may_touch(edge: u8, beside: u8) -> bool { !is_letter(beside) && (beside < 128 || edge >= 128) }
+
+/// Whether the words from `from` to `to` stand alone. Letters of other scripts often have no spaces between words, so they
+/// may touch each other.
+priv fn stands_alone(low: str, from: u64, to: u64) -> bool {
+    (from == 0 || may_touch(low.byte(from), low.byte(from - 1))) && (to == low.len() || may_touch(low.byte(to - 1), low.byte(to)))
+}
+
+/// Where a note's own text cannot take a new link: properties, code, links, web addresses, HTML and tags. In order.
+pub fn closed_parts(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    if text.starts_with("---\n") || text.starts_with("---\r\n") {
+        let at = line_end(text, 0) + 1
+        while at < text.len() {
+            let end = line_end(text, at)
+            if text[at..end].trim_view() == "---" {
+                out.push((0, end))
+                i = end
+                break
+            }
+            at = end + 1
+        }
+    }
+    let fresh = i == 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if fresh {
+            fresh = false
+            let at = i
+            while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '>') { at += 1 }
+            let mark: u8 = if at < text.len() && text.byte(at) == '~' { '~' } else { '`' }
+            let n = run_of(text, at, mark)
+            if n >= 3 {
+                let from = i
+                i = line_end(text, at) + 1
+                while i < text.len() {
+                    let a = i
+                    while a < text.len() && (text.byte(a) == ' ' || text.byte(a) == '>') { a += 1 }
+                    let closes = run_of(text, a, mark) >= n
+                    i = line_end(text, a) + 1
+                    if closes { break }
+                }
+                i = std.num.min(i, text.len())
+                out.push((from, i))
+                fresh = true
+                continue
+            }
+        }
+        if c == '\n' {
+            fresh = true
+            i += 1
+            continue
+        }
+        let end: u64 = 0
+        if c == '`' {
+            let n = run_of(text, i, '`')
+            let j = i + n
+            while j < text.len() && !(text.byte(j) == '\n' && j + 1 < text.len() && text.byte(j + 1) == '\n') {
+                let m = run_of(text, j, '`')
+                if m == n {
+                    end = j + m
+                    break
+                }
+                j += std.num.max(m, 1)
+            }
+            if end == 0 { end = i + n }
+        } else if c == '[' {
+            // `[[name]]`, `[text](address)`, or a footnote. A lone bracket closes nothing.
+            let stop = line_end(text, i)
+            let deep: u64 = 0
+            let j = i
+            while j < stop {
+                if text.byte(j) == '[' { deep += 1 }
+                if text.byte(j) == ']' {
+                    deep -= 1
+                    if deep == 0 { break }
+                }
+                j += 1
+            }
+            if j < stop {
+                let wiki = text.byte(i + 1) == '['
+                if j + 1 < stop && text.byte(j + 1) == '(' {
+                    let k = j + 1
+                    while k < stop && text.byte(k) != ')' { k += 1 }
+                    end = std.num.min(k + 1, stop)
+                } else if wiki || text.byte(i + 1) == '^' { end = j + 1 }
+            }
+        } else if c == '<' && i + 1 < text.len() && (std.text.is_ascii_alnum(text.byte(i + 1)) || text.byte(i + 1) == '/' || text.byte(i + 1) == '!') {
+            let stop = line_end(text, i)
+            let j = i
+            while j < stop && text.byte(j) != '>' { j += 1 }
+            if j < stop { end = j + 1 }
+        } else if c == 'h' && (text[i..].starts_with("http://") || text[i..].starts_with("https://")) || (c == '#' && i + 1 < text.len() && text.byte(i + 1) > 32 && text.byte(i + 1) != '#' && (i == 0 || text.byte(i - 1) <= 32)) {
+            end = i
+            while end < text.len() && text.byte(end) > 32 { end += 1 }
+        }
+        if end > i {
+            out.push((i, end))
+            i = end
+        } else { i += 1 }
+    }
+    out
+}
+
+/// Where a text names one of `names`, which are in small letters, outside of links and code. Longer names win.
+priv fn named_in(low: str, text: str, names: Vec<str>) -> Vec<(u64, u64)> {
+    let found: Vec<(u64, u64)> = []
+    for n in names {
+        let i: u64 = 0
+        while next_match(low, n, i) is .Some(m) {
+            i = m + n.len()
+            if !stands_alone(low, m, i) { continue }
+            let to = i
+            if !found.any({ f => m < f.1 && to > f.0 }) { found.push((m, to)) }
+            if found.len() >= COUNT_MAX { break }
+        }
+    }
+    if found.is_empty() { return found }
+    found.sort()
+    let shut = closed_parts(text)
+    let at: u64 = 0
+    let out: Vec<(u64, u64)> = []
+    for f in found {
+        while at < shut.len() && shut[at].1 <= f.0 { at += 1 }
+        if at < shut.len() && shut[at].0 < f.1 { continue }
+        out.push(f)
+    }
+    out
+}
+
+/// The notes that say the name of the note at `path`, or one of its other names, without linking to it.
+pub fn Books.mentions(l: Books, path: str, aliases: Vec<str>) -> Vec<Hit> {
+    let names: Vec<str> = []
+    let title = last_part(path)
+    if title.len() > 3 && std.text.ascii_lower_str(title).ends_with(".md") { title = title[0..title.len() - 3].clone() }
+    names.push(std.text.ascii_lower_str(title.trim()))
+    for a in aliases {
+        let n = std.text.ascii_lower_str(a.trim())
+        if !names.contains(n) { names.push(n) }
+    }
+    names.retain() { n => n.len() >= NAME_LEAST }
+    names.sort_by { a, b => std.Ord.cmp(b.len(), a.len()) }
+    let out: Vec<Hit> = []
+    for d in l.docs {
+        if d.path == path || !names.any({ n => d.low.contains(n) }) { continue }
+        let places = named_in(d.low, d.text(), names)
+        if !places.is_empty() { out.push(d.lines_for(places)) }
+    }
+    sort_hits(mut out)
+    out
+}
+
+/// All tags. Under each stand those that begin with it and `/`; of tags side by side, those in most notes come first.
+pub fn Books.tag_tree(l: Books) -> Vec<TagRow> {
+    let counts: std.Map<str, u64> = std.Map.new()
+    for d in l.docs {
+        let own: Vec<str> = []
+        for t in d.tags {
+            let name = ""
+            for p in t.split("/") {
+                if p.is_empty() { continue }
+                name = if name.is_empty() { p.clone() } else { "$name/$p" }
+                if !own.contains(name) { own.push(name.clone()) }
+            }
+        }
+        for t in own { counts.insert(t.clone(), (counts.get_cloned(t) ?? 0) + 1) }
+    }
+    let below: std.Map<str, Vec<(u64, str)>> = std.Map.new()
+    for name in counts.keys() { below.push_entry(std.path.parent(name) ?? "", (counts.get_cloned(name) ?? 0, name.clone())) }
+    let out: Vec<TagRow> = []
+    put_tags(below, "", 0, mut out)
+    out
+}
+
+priv fn put_tags(below: std.Map<str, Vec<(u64, str)>>, parent: str, depth: u64, mut out: Vec<TagRow>) {
+    let all = below.get_cloned(parent) ?? return
+    all.sort_by { a, b => if a.0 == b.0 { std.Ord.cmp(a.1, b.1) } else { std.Ord.cmp(b.0, a.0) } }
+    for (count, name) in all {
+        out.push(TagRow { name: name.clone(), depth, count, parent: below.contains(name) })
+        put_tags(below, name, depth + 1, mut out)
+    }
+}

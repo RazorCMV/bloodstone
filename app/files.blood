@@ -41,6 +41,10 @@ pub enum FileJob {
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
     Picture { path: str, right: bool, bytes: Vec<u8> }
     Trash { path: str }
+    /// Makes the note that a link leads to, and opens it.
+    Grow { from: str, name: str, spot: Option<LinkSpot> }
+    /// Makes a link to `to` of the words at `at`.
+    Link { path: str, to: str, at: u64, words: str }
     /// Settles a conflict: takes the version on disk, and puts the typed one in a new note or in the backups.
     Take { path: str, beside: bool }
     /// Brings back a note that another program deleted.
@@ -266,6 +270,8 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                     s.refresh(vault.list_all(s.lib.root))
                 } else { s.say_failed("Cannot delete this note", outcome) }
             }
+            .Grow { from, name, spot } => { if s.grow(from, name, spot) { changed = true } }
+            .Link { path, to, at, words } => { let _ = s.make_link(path, to, at, words) }
             .Take { path, beside } => { if s.take_theirs(path, beside) { changed = true } }
             .Restore { path } => {
                 let i = s.draft_at(path) ?? continue

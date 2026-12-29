@@ -7,6 +7,9 @@ pub struct Settings {
     /// Where pasted pictures go. With `beside`, the folder starts at the note's own.
     pictures: str = ""
     beside: bool = false
+    /// Where notes go that a link makes. With `fresh_beside`, beside the note with the link.
+    fresh: str = ""
+    fresh_beside: bool = false
     /// The folder with the templates. Empty when there is none.
     templates: str = ""
     date: str = "YYYY-MM-DD"
@@ -55,7 +58,10 @@ priv fn diary(w: Vec<str>, usual: str) -> Diary {
 
 pub fn read_settings(root: str) -> Settings needs { Files } {
     let s = Settings {}
-    let place = words(root, "app.json", "", ["attachmentFolderPath"])[0].clone()
+    let app = words(root, "app.json", "", ["attachmentFolderPath", "newFileLocation", "newFileFolderPath"])
+    let place = app[0].clone()
+    s.fresh_beside = app[1] == "current"
+    if app[1] == "folder" { s.fresh = inside(app[2]) ?? "" }
     // `./` and what follows it start at the note's folder.
     s.beside = place == "." || place.starts_with("./")
     s.pictures = inside(if s.beside { place[1..].clone() } else { place }) ?? ""
@@ -69,6 +75,9 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.week = diary(w, s.week.format)
     s
 }
+
+/// The folder for a note made by a link in the note at `path`.
+pub fn Settings.note_folder(s: Settings, path: str) -> str { if s.fresh_beside { std.path.parent(path) ?? "" } else { s.fresh.clone() } }
 
 /// The folder for pictures pasted into the note at `path`.
 pub fn Settings.picture_folder(s: Settings, path: str) -> str {

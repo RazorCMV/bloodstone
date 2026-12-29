@@ -54,6 +54,11 @@ pub enum Msg {
     Tasks { act: TasksAct }
     Calendar { act: CalendarAct }
     Board { act: BoardAct }
+    /// The panel beside the note, with links and tags.
+    Around { act: AroundAct }
+    FoldTag { row: u64 }
+    /// The card that shows where a link leads.
+    Peek { act: PeekAct }
     CopyDone
     Travel { back: bool }
     Tab { at: u64 }
@@ -190,6 +195,8 @@ pub struct State {
     days: Days = Days {}
     tasks: Tasks = Tasks {}
     calendar: Calendar = Calendar {}
+    around: Around = Around {}
+    peek: Peek = Peek {}
     /// The folders whose code notes may show.
     folders: Vec<coderef.Folder> = []
     /// What the user agreed to run, until the app closes.
@@ -296,6 +303,7 @@ pub fn State.resize(mut s: State, width: f32, height: f32) {
     s.height = height
     s.touched = true
     if !s.is_slim() { s.drawer = false }
+    if s.may_show_sections() { s.around.over = false }
     s.fit_tree()
 }
 
@@ -404,6 +412,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
             let .Some(path) = s.lib.path_for(t.name, from) else { return }
             if !vault.is_picture(path) { s.open(path, t.part, tab) }
         }
+        .Missing => s.want_missing(row, cell, mark)
         _ => ()
     }
 }
@@ -469,6 +478,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.inside = std.Map.new()
     s.find.check = true
     s.calendar.stale = true
+    s.around.stale = true
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
     s.tree = Tree.new(move all.entries)
@@ -535,8 +545,8 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
     }
     state.Saved {
-        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, props: s.props, still: s.pics.still
         calendar: match s.calendar.wish { .Some(w) => if w { 1 } else { 2 }, .None => 0 }
+        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Sections => "" }), props: s.props, still: s.pics.still
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
@@ -556,6 +566,7 @@ priv fn Pane.restore(mut p: Pane, tabs: Vec<str>, active: u64, tree: Tree) {
 pub fn State.restore(mut s: State, saved: state.Saved) {
     s.sidebar = saved.sidebar
     s.sections = saved.sections
+    s.around.tab = if saved.beside == "links" { .Links } else if saved.beside == "tags" { .Tags } else { .Sections }
     s.props = saved.props
     s.pics.still = saved.still
     s.calendar.wish = if saved.calendar == 0 { .None } else { .Some(saved.calendar == 1) }
@@ -607,6 +618,7 @@ priv fn State.pick(mut s: State, hit: u64) {
 }
 
 pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if s.peek_hears(msg) { return cmds }
     let had = s.has_panel()
     let out = take(mut s, move msg, move cmds)
     if s.has_panel() && !had {
@@ -739,6 +751,9 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             let was = s.pane.board.field is .Some(_)
             if s.act_on_board(act) { cmds.focus(s.card_field()) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
         }
+        .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
+        .FoldTag { row } => s.fold_tag(row)
+        .Peek { act } => s.act_on_peek(act)
         .AskNumber { row, item } => { if s.ask_number(row, item) { cmds.focus(ask_field()) } }
         .KeepValues { row } => s.keep_values(row)
         .CopyDone => {
@@ -782,8 +797,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.touched = true
         }
         .Sections => {
-            s.sections = !s.sections
-            s.touched = true
+            s.show_side(.Sections)
         }
         .Section { block } => {
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
@@ -940,6 +954,9 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'O' }, ctrl_shift, .Sections)
     v.key(.Char { ch: 'g' }, ctrl_shift, .Git { act: .Open })
     v.key(.Char { ch: 'G' }, ctrl_shift, .Git { act: .Open })
+    v.key(.Char { ch: 'b' }, ctrl_shift, .Around { act: .Show { tab: .Links } })
+    v.key(.Char { ch: 'B' }, ctrl_shift, .Around { act: .Show { tab: .Links } })
+    if s.peek.on { v.key(.Escape, plain, .Peek { act: .Close }) }
     v.key(.Char { ch: 'f' }, ctrl_shift, .FindOpen)
     v.key(.Char { ch: 'F' }, ctrl_shift, .FindOpen)
     v.key(.Char { ch: 'x' }, ctrl_shift, .Tasks { act: .Open })
@@ -1008,10 +1025,15 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Down, plain, .AskStep { down: true })
         return
     }
+    if s.around.over {
+        v.key(.Escape, plain, .Around { act: .Close })
+        return
+    }
     if s.drawer {
         v.key(.Escape, plain, .Sidebar)
         return
     }
+    if s.may_unlink() { v.key(.Char { ch: 'z' }, ctrl, .Around { act: .Unlink }) }
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })
@@ -1168,8 +1190,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
+        if s.around.over { draw_around_over(s, mut v) }
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }
+        if !s.has_panel() && s.peek.on { draw_peek(s, mut v) }
         if s.quick.on { draw_quick(s, s.quick, mut v) }
         if s.find.on { draw_find(s, s.find, mut v) }
         if s.tasks.on { draw_tasks(s, s.tasks, mut v) }

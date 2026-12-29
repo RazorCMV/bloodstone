@@ -51,6 +51,8 @@
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+- **Links and tags:** `lib/index/around.blood` finds what links to a note, what only names it, and all tags; `app/around.blood` draws them in
+  the panel beside the note, `app/peek.blood` the card at a link, `app/grow.blood` makes missing notes. `--show links|tags|peek` draws them.
 - **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
   or `--show light-graph` and the like, draws one. `color.blue` is the accent, whatever its colour is.
 - **Commands:** `app/commands.blood` lists what the palette offers (`--show commands`). Add a new key there as well.

@@ -1,0 +1,285 @@
+/// Links, tags, the card at a link, and notes that a link makes.
+namespace bloodsidian
+
+priv fn shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    put("/l/Plan.md", "---\naliases: [beds]\n---\n# Plan\n\nSee [[Kiln]], [[Nowhere]] and [run](file:///bin/sh).\n\n| a |\n|---|\n| [[In a table]] |\n")
+    put("/l/Kiln.md", "# Kiln\n\nText.\n\n## Firing\n\nHot.\n\n${paragraph_lines(40)}")
+    put("/l/Log.md", "First line.\n\nOur plan is late, and the beds are dry. #work/plan\n\nSee [[Plan]].\n\n| x |\n|---|\n| the plan |\n")
+    put("/l/sub/Plan.md", "Another plan. #work\n")
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/l", vault.list_all("/l"), move kind, 1400.0, 800.0)
+    s.may_edit = true
+    s.now = 1_000_000_000
+    s.open("Plan.md", "", false)
+    beat(mut s)
+    s
+}
+
+priv fn settle(mut s: State) needs { vault.Files, Ruler } { while s.run_around() {} }
+
+/// The panel, one short line for each row.
+priv fn told(s: State) -> Vec<str> {
+    [match r {
+        .Head { count, .. } => "= $count"
+        .Note { part, hit } => if part == BACK { s.around.back[hit].path.clone() } else { s.around.said[hit].path.clone() }
+        .Line { part, hit, line } => "  ${if part == BACK { s.around.back[hit].lines[line].text } else { s.around.said[hit].lines[line].text }}"
+        .Way { at } => s.around.ways[at].name.clone()
+        .Tag { at } => "${s.around.tags[at].name} ${s.around.tags[at].count}"
+        .Say { text } => text.clone()
+    } for r in s.around.rows]
+}
+
+priv fn row_at(s: State, text: str) -> u64 { told(s).find_index() { t => t.contains(text) } ?? 999 }
+
+priv fn words_in(b: note.Block, cell: u64) -> note.Text { if cell == 0 { b.text.clone() } else { b.cells[cell - 1].clone() } }
+
+/// Clicks the link that reads `words`.
+priv fn follow(mut s: State, words: str) needs { vault.Files, Ruler, Board } {
+    for i in 0..s.pane.reader.rows.len() {
+        let b = s.pane.reader.page.note.blocks[s.pane.reader.rows[i].block].clone()
+        for cell in 0..b.cells.len() + 1 {
+            let t = words_in(b, cell)
+            for m in 0..t.marks.len() {
+                if t.plain[t.marks[m].start..t.marks[m].end] != words { continue }
+                ask_for(mut s, .Follow { row: i, cell, mark: m, tab: false })
+                return
+            }
+        }
+    }
+    assert false
+}
+
+test "the panel shows links, names and ways out, and a click leads to the place" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        ask_for(mut s, .Around { act: .Show { tab: .Links } })
+        settle(mut s)
+        assert s.sections && !s.around.over
+        assert told(s) == [
+            "= 1", "Log.md", "  See [[Plan]]."
+            "= 4", "Log.md", "  Our plan is late, and the beds are dry. #work/plan", "  | the plan |", "sub/Plan.md", "  Another plan. #work"
+            "= 3", "Kiln", "Nowhere", "In a table"
+        ]
+        let row = row_at(s, "Our plan")
+        ask_for(mut s, .Around { act: .Pick { row, tab: false } })
+        assert s.path() == "Log.md" && s.pane.found == .Some((17, 21))
+        settle(mut s)
+        assert told(s)[1] == "No note links here yet."
+        // Folding a part, and the same key again hides the panel.
+        ask_for(mut s, .Around { act: .Pick { row: 0, tab: false } })
+        settle(mut s)
+        assert !told(s).contains("No note links here yet.")
+        ask_for(mut s, .Around { act: .Show { tab: .Links } })
+        assert !s.sections && !s.shows_around()
+    }
+}
+
+test "a name becomes a link in one step, and Ctrl+Z takes it back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.sys.Clock.Test } {
+        provide { save.Notes.Disk("/l", "/kept") } {
+            let s = shelf()
+            ask_for(mut s, .Around { act: .Show { tab: .Links } })
+            settle(mut s)
+            let row = row_at(s, "| the plan |")
+            ask_for(mut s, .Around { act: .Link { row } })
+            let _ = s.run_jobs()
+            assert text_of(s, "Log.md").contains("| the [[plan]] |")
+            s.now += 1_000_000_000
+            settle(mut s)
+            assert row_at(s, "| the plan |") == 999 && s.may_unlink()
+            ask_for(mut s, .Around { act: .Unlink })
+            assert text_of(s, "Log.md").contains("| the plan |") && !s.may_unlink()
+            // Another name keeps its words.
+            assert s.link_text("Log.md", "Plan.md", "beds", false) == "[[Plan|beds]]" && s.link_text("Log.md", "Plan.md", "beds", true) == "[[Plan\\|beds]]"
+            assert s.link_text("Log.md", "sub/Plan.md", "plan", false) == "[[sub/Plan|plan]]"
+            // A text that is no longer there is not touched.
+            assert !s.make_link("Log.md", "Plan.md", 0, "plan") && !s.may_unlink()
+        }
+    }
+}
+
+test "nothing is linked or made without the right to write" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.sys.Clock.Test } {
+        provide { save.Notes.Disk("/l", "/kept") } {
+            let s = shelf()
+            s.may_edit = false
+            ask_for(mut s, .Around { act: .Show { tab: .Links } })
+            settle(mut s)
+            let row = row_at(s, "Our plan")
+            ask_for(mut s, .Around { act: .Link { row } })
+            assert s.jobs.is_empty()
+            follow(mut s, "Nowhere")
+            let _ = s.run_jobs()
+            assert s.path() == "Plan.md" && s.notice.contains("no note called Nowhere") && s.tree.find("Nowhere.md") is .None
+        }
+    }
+}
+
+test "a link to a missing note makes it where Obsidian would" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard, std.sys.Clock.Test } {
+        provide { save.Notes.Disk("/l", "/kept") } {
+            let s = shelf()
+            // An address that is refused stays refused.
+            follow(mut s, "run")
+            let _ = s.run_jobs()
+            assert s.path() == "Plan.md" && s.notice.contains("not opened")
+            follow(mut s, "In a table")
+            let _ = s.run_jobs()
+            beat(mut s)
+            assert s.path() == "In a table.md" && s.pane.editing
+            s.vault.fresh = "New ones"
+            assert s.grow("Plan.md", "Nowhere", .None)
+            beat(mut s)
+            assert s.path() == "New ones/Nowhere.md"
+            s.vault.fresh_beside = true
+            assert s.place_for("x", "sub/Plan.md") == "sub/x" && s.place_for("a/x", "sub/Plan.md") == "a/x"
+            assert !s.grow("Plan.md", "../out", .None) && !s.grow("Plan.md", "a.pdf", .None)
+            assert !s.grow("Plan.md", "Kiln", .None) && s.notice.contains("a.pdf")
+        }
+    }
+}
+
+test "tags are a tree, and a click searches for one" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        ask_for(mut s, .Around { act: .Show { tab: .Tags } })
+        settle(mut s)
+        assert told(s) == ["work 2", "work/plan 1"]
+        ask_for(mut s, .FoldTag { row: 0 })
+        settle(mut s)
+        assert told(s) == ["work 2"]
+        ask_for(mut s, .Around { act: .Pick { row: 0, tab: false } })
+        assert s.find.on && s.find.text == "tag:work"
+        assert s.to_save().beside == "tags"
+    }
+}
+
+test "without room the panel lies over the note, and Escape closes it" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        s.width = 390.0
+        ask_for(mut s, .Around { act: .Toggle })
+        assert s.around.over && s.around.tab is .Sections && !s.sections
+        ask_for(mut s, .Around { act: .Show { tab: .Links } })
+        settle(mut s)
+        assert s.around.over && s.around_width() < 390.0
+        let row = row_at(s, "Kiln")
+        ask_for(mut s, .Around { act: .Pick { row, tab: false } })
+        assert !s.around.over && s.path() == "Kiln.md"
+    }
+}
+
+test "a card comes after a rest on a link, waits for the pointer, and goes" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        let at = Spot { x: 400.0, y: 200.0, w: 40.0, h: 20.0 }
+        let row = s.pane.reader.rows.find_index() { r => s.pane.reader.page.note.blocks[r.block].text.plain.starts_with("See") } ?? 0
+        ask_for(mut s, .Peek { act: .Rest { row, cell: 0, mark: 0, at, held: false } })
+        assert !s.run_peek() && !s.peek.on && s.peek.waits()
+        // Leaving early means no card.
+        ask_for(mut s, .Peek { act: .Off })
+        s.now += 2 * REST_NS
+        assert !s.run_peek() && !s.peek.waits()
+        ask_for(mut s, .Peek { act: .Rest { row, cell: 0, mark: 0, at, held: false } })
+        s.now += REST_NS
+        assert s.run_peek() && s.peek.on && s.peek.pane.reader.page.note.blocks[0].text.plain == "Kiln" && s.path() == "Plan.md"
+        assert s.peek.at.y >= at.y + at.h && s.peek.at.y + s.peek.at.h <= s.height
+        // From the link into the card.
+        ask_for(mut s, .Peek { act: .Off })
+        ask_for(mut s, .Peek { act: .Stay })
+        s.now += 2 * GRACE_NS
+        let _ = s.run_peek()
+        assert s.peek.on
+        let was = s.peek.pane.reader.list.offset()
+        ask_for(mut s, .Peek { act: .Scroll { dy: 120.0 } })
+        assert s.peek.pane.reader.list.offset() > was && s.pane.reader.list.offset() == 0
+        ask_for(mut s, .Peek { act: .Open { tab: false } })
+        assert !s.peek.on && s.path() == "Kiln.md"
+    }
+}
+
+test "a card never stands in the way of writing" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        let at = Spot { x: 400.0, y: 700.0, w: 40.0, h: 20.0 }
+        let row = s.pane.reader.rows.find_index() { r => s.pane.reader.page.note.blocks[r.block].text.plain.starts_with("See") } ?? 0
+        ask_for(mut s, .Edit { op: .Begin })
+        ask_for(mut s, .Peek { act: .Rest { row, cell: 0, mark: 0, at, held: false } })
+        assert !s.peek.waits()
+        ask_for(mut s, .Peek { act: .Rest { row, cell: 0, mark: 0, at, held: true } })
+        s.now += REST_NS
+        assert s.run_peek() && s.peek.on && s.peek.at.y + s.peek.at.h <= at.y
+        // Escape closes only the card, and typing closes it as well.
+        ask_for(mut s, .Edit { op: .Leave })
+        assert !s.peek.on && s.pane.editing
+        ask_for(mut s, .Peek { act: .Rest { row, cell: 0, mark: 0, at, held: true } })
+        s.now += REST_NS
+        assert s.run_peek() && s.peek.on
+        ask_for(mut s, .Edit { op: .Type { text: "x" } })
+        assert !s.peek.on && text_of(s, "Plan.md").contains("x")
+    }
+}
+
+test "a line around a link reads like the note, not like its source" {
+    let of = index.HitLine { at: 0, line: 1, text: "| Wed | `drip`, see [[Plan#Wet|the rule]] and ![[Plan#Wet]] |", marks: [(22, 26), (49, 53)] }
+    let t = line_text(of)
+    assert t.plain.trim() == "Wed · drip, see the rule and Plan › Wet"
+    assert [t.plain[m.start..m.end].clone() for m in t.marks] == ["the rule", "Plan › Wet"]
+    let cut = line_text(index.HitLine { at: 0, line: 1, text: "- [ ] the plan [[open", marks: [(10, 14)] })
+    assert cut.plain == "[ ] the plan [[open" && cut.plain[cut.marks[0].start..cut.marks[0].end] == "plan"
+}
+
+priv fn redraw(mut w: ui.Scene<Msg>, s: State, mut shell: ui.FakeShell) {
+    w.invalidate()
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "through the window: rest on a link, go into the card, scroll, Escape, and click" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = shelf()
+        s.may_edit = false
+        let w = ui.Scene.new<Msg>(1400.0, 800.0)
+        let shell = ui.FakeShell {}
+        redraw(mut w, s, mut shell)
+        // Looks for the first link with the pointer.
+        let (x, y): (f32, f32) = (0.0, 0.0)
+        for i in 0..40 {
+            for k in 0..30 {
+                if s.peek.waits() { break }
+                x = 300.0 + k.to_f32() * 20.0
+                y = 60.0 + i.to_f32() * 10.0
+                w.input_with(mut s, .Move { x, y }, draw, update)
+            }
+        }
+        assert s.peek.waits() && s.peek.path == "Kiln.md" && x >= s.peek.link.x && x <= s.peek.link.x + s.peek.link.w && y >= s.peek.link.y
+        s.now += REST_NS
+        assert s.run_peek()
+        redraw(mut w, s, mut shell)
+        w.input_with(mut s, .Move { x: s.peek.at.x + 100.0, y: s.peek.at.y + 100.0 }, draw, update)
+        s.now += 2 * GRACE_NS
+        let _ = s.run_peek()
+        assert s.peek.on
+        w.input_with(mut s, .Wheel { x: s.peek.at.x + 100.0, y: s.peek.at.y + 100.0, dy: 150.0 }, draw, update)
+        assert s.peek.on && s.pane.reader.list.offset() == 0
+        w.input_with(mut s, .Key { key: .Escape }, draw, update)
+        assert !s.peek.on
+        // Again, and this time out of it: it goes by itself.
+        w.input_with(mut s, .Move { x: 1300.0, y: 700.0 }, draw, update)
+        w.input_with(mut s, .Move { x, y }, draw, update)
+        s.now += REST_NS
+        assert s.run_peek()
+        redraw(mut w, s, mut shell)
+        let at = s.peek.at
+        w.input_with(mut s, .Move { x: at.x + 100.0, y: at.y + 100.0 }, draw, update)
+        w.input_with(mut s, .Move { x: 1300.0, y: 790.0 }, draw, update)
+        s.now += GRACE_NS
+        assert s.run_peek() && !s.peek.on
+        w.input_with(mut s, .Move { x, y }, draw, update)
+        s.now += REST_NS
+        assert s.run_peek()
+        redraw(mut w, s, mut shell)
+        w.input_with(mut s, .Down { x: at.x + 100.0, y: at.y + 100.0 }, draw, update)
+        w.input_with(mut s, .Up { x: at.x + 100.0, y: at.y + 100.0 }, draw, update)
+        assert !s.peek.on && s.path() == "Kiln.md"
+    }
+}

@@ -56,6 +56,8 @@ pub struct Texts {
     /// Small buttons and hints.
     small: TextSize = TextSize { size: 12.5, line: 34.0 }
     section: TextSize = TextSize { size: 13.5, line: 26.0 }
+    /// The lines around links, in the panel beside the note.
+    snippet: TextSize = TextSize { size: 13.0, line: 19.0 }
     field: TextSize = TextSize { size: 17.0, line: 42.0 }
     hit: TextSize = TextSize { size: 15.0, line: 36.0 }
     /// A line found by a search, and a property.
@@ -117,7 +119,7 @@ pub struct Spaces {
     side_button: f32 = 36.0
     tab_max: f32 = 240.0
     tab_line: f32 = 3.0
-    sections: f32 = 230.0
+    sections: f32 = 268.0
     /// Inside callouts and embedded notes.
     box_x: f32 = 22.0
     box_y: f32 = 14.0
@@ -137,6 +139,9 @@ pub struct Spaces {
     quick_corner: f32 = 14.0
     /// The box that searches in all notes.
     find: f32 = 900.0
+    /// The card that shows where a link leads, and the most it is high.
+    peek: f32 = 540.0
+    peek_high: f32 = 380.0
     /// The names of properties.
     prop: f32 = 170.0
     /// The widest a chart gets, and how high its plot is.

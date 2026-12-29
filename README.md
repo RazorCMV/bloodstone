@@ -179,7 +179,8 @@ text("In", years, "years")
 | `Cmd+W`, `Cmd+Shift+T` | Close the tab; open the closed tab again |
 | `Cmd+click` | Open a link or note in a new tab |
 | `Cmd+\` | Show or hide the sidebar, like the button beside the tabs |
-| `Cmd+Shift+O` | Show or hide the list of sections |
+| `Cmd+Shift+O`, `Cmd+Shift+B` | Show or hide the list of sections; links to this note, places that only name it, and links from it |
+| Pointer on a link | Shows the note it leads to (while writing, with `Cmd`); a link to a missing note makes it |
 | `Cmd+Shift+P` | Show or hide properties at the top of notes |
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
