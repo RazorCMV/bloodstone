@@ -1,0 +1,410 @@
+/// Works out an expression for one row.
+namespace dataview
+
+/// Where an expression is worked out. `row` is a note, a list item, or what grouping and flattening made of them.
+pub struct Spot {
+    row: base.Value
+    /// The file with the query.
+    this: u64
+    names: Vec<(str, base.Value)> = []
+    /// How many steps are left before it counts as endless.
+    left: u64 = ROW_STEPS
+    /// Why the whole query cannot be answered, and not only this row.
+    stop: str = ""
+    deep: u64 = 0
+}
+
+const ROW_STEPS: u64 = 400000
+/// The longest text that an expression may make.
+const LONGEST: u64 = 100000
+
+fn broken(why: str) -> base.Value { .Broken { why: why.clone() } }
+
+/// Ends the query: what it asks for is not known or not done here.
+fn Spot.halt(mut s: Spot, why: str) -> base.Value {
+    if s.stop.is_empty() { s.stop = why.clone() }
+    .Broken { why: why.clone() }
+}
+
+fn yes(on: bool) -> base.Value { .Yes { on } }
+fn count(n: u64) -> base.Value { .Num { n: n.to_f64() } }
+fn words(text: str) -> base.Value { .Text { text: text.clone() } }
+
+/// Takes steps away. False when none are left.
+fn Spot.pay(mut s: Spot, n: u64) -> bool {
+    if n >= s.left {
+        s.left = 0
+        let _ = s.halt("this query takes too many steps")
+        return false
+    }
+    s.left -= n
+    true
+}
+
+/// A value costs as much as there is in it, so that nothing can grow without end.
+priv fn Spot.charge(mut s: Spot, move v: base.Value) -> base.Value {
+    if v is .Text { text } && text.len() > LONGEST { return s.halt("this query makes a text that is too long") }
+    if s.pay(v.weight()) { v } else { broken("this query takes too many steps") }
+}
+
+pub fn Known.eval(k: Known, w: base.World, mut s: Spot, e: Expr) -> base.Value {
+    if !s.pay(1) || !s.stop.is_empty() { return broken(s.stop) }
+    match e.op {
+        .Const { v } => match v {
+            .Link { to, shown, home } => if home == HERE {
+                if to.is_empty() || to == "#" { k.link_to(w, s.this) } else { .Link { to: to.clone(), shown: shown.clone(), home: s.this } }
+            } else { v.clone() }
+            _ => v.clone()
+        }
+        .Name { name } => {
+            for i in 0..s.names.len() {
+                let at = s.names.len() - 1 - i
+                if s.names[at].0 == name {
+                    let out = s.names[at].1.clone()
+                    return s.charge(out)
+                }
+            }
+            if name == "this" { return .File { at: s.this } }
+            if name == "row" { return s.row.clone() }
+            let row = s.row.clone()
+            let v = k.get(w, mut s, row, name)
+            s.charge(v)
+        }
+        .Get { name } => {
+            let from = k.eval(w, mut s, e.kids[0])
+            if from is .Broken { .. } { return from }
+            let v = k.get(w, mut s, from, name)
+            s.charge(v)
+        }
+        .At => {
+            let from = k.eval(w, mut s, e.kids[0])
+            if from is .Broken { .. } { return from }
+            let at = k.eval(w, mut s, e.kids[1])
+            let v = match (from, at) {
+                (_, .Broken { .. }) => at.clone()
+                (.Nothing, _) | (_, .Nothing) => base.Value.Nothing
+                (.List { all }, .Num { n }) => if n >= 0.0 && n < all.len().to_f64() { all[n.to_u64()].clone() } else { base.Value.Nothing }
+                (.Text { text }, .Num { n }) => if n >= 0.0 && n < 1.0e9 && n < std.text.char_count(text).to_f64() { words(part_of(text, n.to_u64(), n.to_u64() + 1)) } else { base.Value.Nothing }
+                (_, .Text { text }) => k.get(w, mut s, from, text)
+                _ => broken("${from.kind()} has no entry at ${at.kind()}")
+            }
+            s.charge(v)
+        }
+        .Not => {
+            let v = k.eval(w, mut s, e.kids[0])
+            if v is .Broken { .. } { v } else { yes(!is_true(v)) }
+        }
+        .Join { sign } => {
+            let a = k.eval(w, mut s, e.kids[0])
+            if a is .Broken { .. } { return a }
+            if (sign == .And && !is_true(a)) || (sign == .Or && is_true(a)) { return yes(sign == .Or) }
+            let b = k.eval(w, mut s, e.kids[1])
+            if b is .Broken { .. } { return b }
+            if sign == .And || sign == .Or { return yes(is_true(b)) }
+            let v = k.join(w, sign, a, b)
+            s.charge(v)
+        }
+        .List => {
+            let all: Vec<base.Value> = []
+            for one in e.kids {
+                let v = k.eval(w, mut s, one)
+                if v is .Broken { .. } { return v }
+                all.push(v)
+            }
+            s.charge(.List { all })
+        }
+        .Object { keys } => {
+            let all: Vec<base.Value> = []
+            for one in e.kids {
+                let v = k.eval(w, mut s, one)
+                if v is .Broken { .. } { return v }
+                all.push(v)
+            }
+            s.charge(.Object { keys: keys.clone(), all })
+        }
+        .Call { name } => {
+            s.deep += 1
+            if s.deep > 100 { return s.halt("this query is too deep") }
+            let v = k.call(w, mut s, name, e.kids)
+            s.deep -= 1
+            s.charge(v)
+        }
+        .Given { .. } => broken("a function such as (x) => … can only stand inside map(), filter() and the like")
+    }
+}
+
+/// Letters `from` up to `to` of a text.
+fn part_of(text: str, from: u64, to: u64) -> str {
+    let i: u64 = 0
+    let n: u64 = 0
+    let start = text.len()
+    while i < text.len() {
+        if n == from { start = i }
+        if n >= to { break }
+        i += 1
+        while i < text.len() && !text.is_char_boundary(i) { i += 1 }
+        n += 1
+    }
+    if start >= i { "" } else { text[start..i].clone() }
+}
+
+fn Known.link_to(k: Known, w: base.World, at: u64) -> base.Value { if at < w.files.len() { .Link { to: w.files[at].path.clone(), shown: "", home: at } } else { .Nothing } }
+
+/// Properties as Dataview reads them: a length of time counts as one, and a web address is text.
+priv fn plain_value(v: base.Value, zone: i64) -> base.Value {
+    match v {
+        .Web { url, shown } => if shown.is_empty() { words(url) } else { words("[$shown]($url)") }
+        .Text { text } => if read_dur(text) is .Some(span) { .Span { span } } else if text.len() < 36 && read_time(text, zone) is .Some(d) { d } else { v.clone() }
+        .List { all } => .List { all: [plain_value(one, zone) for one in all] }
+        .Object { keys, all } => .Object { keys: keys.clone(), all: [plain_value(one, zone) for one in all] }
+        _ => v.clone()
+    }
+}
+
+/// A field of a note: from its properties and from its text.
+pub fn Known.page_field(k: Known, w: base.World, at: u64, name: str) -> base.Value {
+    if name == "file" { return of_file(at) }
+    let f = w.files.get_view(at) ?? return .Nothing
+    let all: Vec<base.Value> = []
+    for (own, v) in f.props { if is_called(own, name) { all.push(plain_value(v, k.zone)) } }
+    if k.leaf(at) is .Some(leaf) { fields_called(leaf.fields, name, at, mut all) }
+    joined(all)
+}
+
+/// Several fields of one name are one list.
+priv fn joined(all: Vec<base.Value>) -> base.Value {
+    if all.is_empty() { return .Nothing }
+    if all.len() == 1 { return all[0].clone() }
+    let out: Vec<base.Value> = []
+    for v in all { if v is .List { all: some } { for one in some { out.push(one.clone()) } } else { out.push(v.clone()) } }
+    .List { all: out }
+}
+
+/// `#a/b` also counts as `#a`.
+priv fn all_levels(tags: Vec<str>) -> Vec<base.Value> {
+    let out: Vec<str> = []
+    for t in tags {
+        for i in 1..=t.len() { if i == t.len() || t.byte(i) == '/' { if !out.contains(t[0..i].clone()) { out.push(t[0..i].clone()) } } }
+    }
+    [words(t) for t in out]
+}
+
+/// The day of a note: from its name, or from a field called `date`.
+fn Known.day_of(k: Known, w: base.World, at: u64) -> base.Value {
+    let f = w.files.get_view(at) ?? return .Nothing
+    if day_in(base.bare_name(f.path)) is .Some(ms) { return .Date { at: ms, timed: false } }
+    for name in ["date", "Date"] { if k.page_field(w, at, name) is .Date { at: ms, timed } { return .Date { at: ms, timed } } }
+    .Nothing
+}
+
+priv fn at_midnight(v: base.Value) -> base.Value { if v is .Date { at, .. } { .Date { at: base.days_in(at) * DAY, timed: false } } else { v.clone() } }
+
+fn Known.file_field(k: Known, w: base.World, mut s: Spot, at: u64, name: str) -> base.Value {
+    let f = w.files.get_view(at) ?? return .Nothing
+    match name {
+        "name" => words(base.bare_name(f.path))
+        "folder" => words(std.path.parent(f.path) ?? "")
+        "path" => words(f.path)
+        "ext" => words(base.ending(f.path))
+        "link" => k.link_to(w, at)
+        "size" => count(f.size)
+        "ctime" | "cday" => match f.made {
+            .Some(ms) => if name == "ctime" { .Date { at: ms, timed: true } } else { .Date { at: base.days_in(ms) * DAY, timed: false } }
+            .None => s.halt("it is not known here when a file was made, so file.$name cannot be used")
+        }
+        "mtime" | "mday" => match f.changed {
+            .Some(ms) => if name == "mtime" { .Date { at: ms, timed: true } } else { .Date { at: base.days_in(ms) * DAY, timed: false } }
+            .None => s.halt("it is not known when a file was changed, so file.$name cannot be used")
+        }
+        "day" => k.day_of(w, at)
+        "tags" => .List { all: all_levels(f.tags) }
+        "etags" => .List { all: [words(t.clone()) for t in f.tags] }
+        "aliases" => {
+            let out: Vec<base.Value> = []
+            for (own, v) in f.props { if own == "aliases" || own == "alias" { match v { .List { all } => { for one in all { out.push(words(k.text(w, one))) } }, .Nothing => {}, _ => { for one in k.text(w, v).split(",") { out.push(words(one.trim())) } } } } }
+            .List { all: out }
+        }
+        "inlinks" => if at < k.into.len() { .List { all: [k.link_to(w, i) for i in k.into[at]] } } else { s.halt("the links are not known yet") }
+        "outlinks" => {
+            let out: Vec<base.Value> = []
+            let seen: std.Set<str> = std.Set.new()
+            for some in [f.links.view_of(), f.embeds.view_of()] {
+                for l in some {
+                    let (path, _, to) = aim(w, l, at)
+                    if !seen.insert(path.clone()) { continue }
+                    out.push(if to is .Some(i) { k.link_to(w, i) } else { .Link { to: path, shown: "", home: at } })
+                }
+            }
+            .List { all: out }
+        }
+        "tasks" | "lists" => {
+            let leaf = k.leaf(at) ?? return .List { all: [] }
+            .List { all: [of_item(at, i) for i in 0..leaf.items.len() if name == "lists" || leaf.items[i].status is .Some(_)] }
+        }
+        "frontmatter" => .Object { keys: [own.clone() for (own, _) in f.props], all: [plain_value(v, k.zone) for (_, v) in f.props] }
+        "starred" => s.halt("file.starred is not known here")
+        _ => .Nothing
+    }
+}
+
+fn Known.item_field(k: Known, w: base.World, mut s: Spot, at: u64, n: u64, name: str) -> base.Value {
+    let t = k.item(at, n) ?? return .Nothing
+    let f = w.files.get_view(at) ?? return .Nothing
+    match name {
+        "text" | "visual" => return words(t.text)
+        "status" => return if t.status is .Some(c) { words(c.clone()) } else { .Nothing }
+        "checked" => return if t.status is .Some(c) { yes(c != " ") } else { .Nothing }
+        "completed" => return if t.status is .Some(_) { yes(t.is_done()) } else { .Nothing }
+        "fullyCompleted" => return if t.status is .Some(_) { yes(k.all_done(mut s, at, n)) } else { .Nothing }
+        "task" => return yes(t.status is .Some(_))
+        "line" => return count(t.line)
+        "lineCount" => return count(t.count)
+        "path" => return words(f.path)
+        "section" | "header" => return .Link { to: if t.section.is_empty() { f.path.clone() } else { "${f.path}#${t.section}" }, shown: "", home: at }
+        "link" => return .Link { to: if !t.id.is_empty() { "${f.path}#^${t.id}" } else if t.section.is_empty() { f.path.clone() } else { "${f.path}#${t.section}" }, shown: "", home: at }
+        "symbol" => return words(t.symbol)
+        "blockId" => return if t.id.is_empty() { .Nothing } else { words(t.id) }
+        "tags" => return .List { all: [words("#$one") for one in note.tags_of(t.text, 0)] }
+        "outlinks" => return .List { all: [.Link { to: l.clone(), shown: "", home: at } for l in index.links_in(t.text)] }
+        "children" | "subtasks" => return .List { all: [of_item(at, i) for i in t.kids] }
+        "annotated" => return yes(!t.fields.is_empty())
+        "parent" => return if t.parent is .Some(p) && k.item(at, p) is .Some(up) { count(up.line) } else { .Nothing }
+        "position" => {
+            let start: base.Value = .Object { keys: ["line"], all: [count(t.line)] }
+            let end: base.Value = .Object { keys: ["line"], all: [count(t.line + t.count - 1)] }
+            return .Object { keys: ["start", "end"], all: [start, end] }
+        }
+        _ => {}
+    }
+    let all: Vec<base.Value> = []
+    fields_called(t.fields, name, at, mut all)
+    if !all.is_empty() { return joined(all) }
+    k.page_field(w, at, name)
+}
+
+/// Whether a task and all below it are done.
+priv fn Known.all_done(k: Known, mut s: Spot, at: u64, n: u64) -> bool {
+    let open: Vec<u64> = [n]
+    while !open.is_empty() {
+        let i = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        let t = k.item(at, i) ?? continue
+        if (t.status is .Some(_) && !t.is_done()) || !s.pay(1) { return false }
+        for c in t.kids { open.push(c) }
+    }
+    true
+}
+
+/// What stands behind a point.
+pub fn Known.get(k: Known, w: base.World, mut s: Spot, v: base.Value, name: str) -> base.Value {
+    match v {
+        .Broken { .. } => v.clone()
+        .Nothing => .Nothing
+        .File { at } => k.page_field(w, at, name)
+        .Object { keys, all } => {
+            if keys.is_empty() { return .Nothing }
+            if keys[0] == FILE_KEY && all[0] is .File { at } { return k.file_field(w, mut s, at, name) }
+            if keys[0] == ITEM_KEY && item_of(v) is .Some((at, n)) { return k.item_field(w, mut s, at, n, name) }
+            for i in 0..keys.len() { if keys[i] == name && !(i == 0 && name.is_empty()) { return all[i].clone() } }
+            if keys[0].is_empty() { return k.get(w, mut s, all[0], name) }
+            .Nothing
+        }
+        // A name behind a list asks each of its entries.
+        .List { all } => {
+            let out: Vec<base.Value> = []
+            for one in all {
+                if !s.pay(1) { return broken(s.stop) }
+                let found = k.get(w, mut s, one, name)
+                match found {
+                    .Broken { .. } => return found
+                    .Nothing => {}
+                    .List { all: some } => {
+                        if !s.pay(some.len()) { return broken(s.stop) }
+                        for x in some { out.push(x.clone()) }
+                    }
+                    _ => out.push(found)
+                }
+            }
+            .List { all: out }
+        }
+        .Link { to, home, .. } => match aim(w, to, home).2 { .Some(at) => k.page_field(w, at, name), .None => .Nothing }
+        .Date { at, .. } => {
+            let day = base.days_in(at)
+            let (y, m, d) = note.day_parts(day)
+            let ms = at - day * DAY
+            let n: i64 = match name {
+                "year" => y
+                "month" => m
+                "day" => d
+                "weekyear" => week_of(day).0
+                "week" => week_of(day).1
+                "weekday" => weekday(day)
+                "hour" => ms / 3600000
+                "minute" => ms / 60000 % 60
+                "second" => ms / 1000 % 60
+                "millisecond" => ms % 1000
+                _ => return broken("a date has no field called $name")
+            }
+            .Num { n: n.to_f64() }
+        }
+        .Span { .. } => s.halt("the parts of a length of time, such as .$name, are not known here; durationformat() gives them")
+        _ => broken("${v.kind()} has no field called $name")
+    }
+}
+
+priv fn moved(at: i64, timed: bool, by: base.Span, back: bool) -> base.Value {
+    let to = base.later(at, if back { base.Span { months: -by.months, ms: -by.ms } } else { by })
+    if base.may_show(to) { .Date { at: to, timed: timed || by.ms % DAY != 0 } } else { broken("the date is too far away") }
+}
+
+/// Arithmetic and comparing.
+fn Known.join(k: Known, w: base.World, sign: Sign, a: base.Value, b: base.Value) -> base.Value {
+    match sign {
+        .Same => return yes(compare(w, a, b) == .Equal)
+        .Other => return yes(compare(w, a, b) != .Equal)
+        .Less => return yes(compare(w, a, b) == .Less)
+        .LessSame => return yes(compare(w, a, b) != .Greater)
+        .More => return yes(compare(w, a, b) == .Greater)
+        .MoreSame => return yes(compare(w, a, b) != .Less)
+        _ => {}
+    }
+    if a is .Nothing || b is .Nothing { return .Nothing }
+    match (a, b) {
+        (.Num { n: x }, .Num { n: y }) => return .Num { n: match sign { .Add => x + y, .Sub => x - y, .Mul => x * y, .Div => x / y, _ => if y == 0.0 { 0.0 / 0.0 } else { x - std.f64.trunc(x / y) * y } } }
+        (.Date { at, .. }, .Date { at: other, .. }) => if sign == .Sub { return .Span { span: base.Span { ms: at - other } } }
+        (.Date { at, timed }, .Span { span }) => if sign == .Add || sign == .Sub { return moved(at, timed, span, sign == .Sub) }
+        (.Span { span }, .Date { at, timed }) => if sign == .Add { return moved(at, timed, span, false) }
+        (.Span { span }, .Span { span: other }) => if sign == .Add || sign == .Sub {
+            let turn: i64 = if sign == .Add { 1 } else { -1 }
+            return .Span { span: base.Span { months: clip(span.months + turn * other.months), ms: clip(span.ms + turn * other.ms) } }
+        }
+        (.Span { span }, .Num { n }) => if sign == .Mul || (sign == .Div && n != 0.0) {
+            let by = if sign == .Mul { n } else { 1.0 / n }
+            let months = span.months.to_f64() * by
+            if !(std.f64.abs(months) < 1.0e9) || !(std.f64.abs(span.ms.to_f64() * by) < 1.0e16) { return broken("this length of time is too long") }
+            if std.f64.fract(months) != 0.0 { return .Span { span: base.Span { ms: (length_of(span).to_f64() * by).to_i64() } } }
+            return .Span { span: base.Span { months: months.to_i64(), ms: (span.ms.to_f64() * by).to_i64() } }
+        }
+        (.Text { text }, .Num { n }) | (.Num { n }, .Text { text }) => if sign == .Mul {
+            if n <= 0.0 || std.f64.is_nan(n) { return words("") }
+            if n * text.len().to_f64() > LONGEST.to_f64() { return broken("the text becomes too long") }
+            let out: str = ""
+            for _ in 0..n.to_u64() { out.push(text) }
+            return words(out)
+        }
+        (.List { all }, .List { all: more }) => if sign == .Add {
+            let out = all.clone()
+            for one in more { out.push(one.clone()) }
+            return .List { all: out }
+        }
+        _ => {}
+    }
+    if sign == .Add && (a is .Text { .. } || b is .Text { .. } || a is .Link { .. } || b is .Link { .. }) && !is_whole(a) && !is_whole(b) { return words("${k.text(w, a)}${k.text(w, b)}") }
+    let mark: str = match sign { .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", _ => "%" }
+    broken("$mark does not work with ${a.kind()} and ${b.kind()}")
+}
+
+priv fn clip(n: i64) -> i64 { std.num.clamp(n, -1000000000000000, 1000000000000000) }
+
+/// A whole note, or a part of one that has no words of its own.
+fn is_whole(v: base.Value) -> bool { v is .File { .. } || (v is .Object { keys, .. } && !keys.is_empty() && (keys[0].is_empty() || keys[0] == FILE_KEY)) }

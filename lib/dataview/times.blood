@@ -1,0 +1,336 @@
+/// Dates and lengths of time as Dataview writes and shows them.
+namespace dataview
+
+const DAY: i64 = 86400000
+
+priv fn digits(s: str, from: u64, n: u64) -> Option<i64> {
+    if from + n > s.len() { return .None }
+    let out: i64 = 0
+    for i in from..from + n {
+        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
+        out = out * 10 + (s.byte(i) - '0').to_i64()
+    }
+    .Some(out)
+}
+
+/// A date in ISO 8601: `2026-05`, `2026-05-27`, `2026-05-27T18:00`, and with a zone behind the time, which `zone` turns into
+/// the time in the room. Both are in milliseconds.
+pub fn read_time(text: str, zone: i64) -> Option<base.Value> {
+    let s = text.trim()
+    let n = s.len()
+    if n < 7 || n > 35 || s.byte(4) != '-' { return .None }
+    if n == 7 {
+        let (year, month) = (digits(s, 0, 4) ?? return .None, digits(s, 5, 2) ?? return .None)
+        if month < 1 || month > 12 || year < 1 { return .None }
+        return .Some(.Date { at: base.day_number(year, month, 1) * DAY, timed: false })
+    }
+    if n > 10 && s.byte(10) != 'T' { return .None }
+    let end = n
+    let shift: Option<i64> = .None
+    if n > 16 && s.ends_with("Z") {
+        end = n - 1
+        shift = .Some(0)
+    } else if n > 16 && (s.byte(n - 6) == '+' || s.byte(n - 6) == '-') && s.byte(n - 3) == ':' {
+        let (h, m) = (digits(s, n - 5, 2) ?? return .None, digits(s, n - 2, 2) ?? return .None)
+        shift = .Some((h * 60 + m) * 60000 * (if s.byte(n - 6) == '-' { -1 } else { 1 }))
+        end = n - 6
+    }
+    let (at, timed) = base.read_date(s[0..end].clone()) ?? return .None
+    .Some(.Date { at: if shift is .Some(by) { at - by + zone } else { at }, timed })
+}
+
+/// Reads `1 week`, `1d 12h` or `2 hours, 4 minutes`.
+pub fn read_dur(text: str) -> Option<base.Span> {
+    let s = text.trim()
+    if s.is_empty() || s.len() > 100 || !(std.text.is_ascii_digit(s.byte(0)) || s.byte(0) == '-') { return .None }
+    let out = base.Span {}
+    let i: u64 = 0
+    while i < s.len() {
+        while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == ',') { i += 1 }
+        let from = i
+        if i < s.len() && s.byte(i) == '-' { i += 1 }
+        while i < s.len() && (std.text.is_ascii_digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+        if i == from || i - from > 12 { return .None }
+        let n = try { std.num.parse_f64(s[from..i])? } catch { std.Malformed { .. } => return .None }
+        while i < s.len() && s.byte(i) == ' ' { i += 1 }
+        let start = i
+        while i < s.len() && std.text.is_ascii_alpha(s.byte(i)) { i += 1 }
+        let (months, ms): (f64, f64) = match std.text.ascii_lower_str(s[start..i].clone()) {
+            "y" | "yr" | "yrs" | "year" | "years" => (12.0, 0.0)
+            "mo" | "mos" | "month" | "months" => (1.0, 0.0)
+            "w" | "wk" | "wks" | "week" | "weeks" => (0.0, 604800000.0)
+            "d" | "day" | "days" => (0.0, 86400000.0)
+            "h" | "hr" | "hrs" | "hour" | "hours" => (0.0, 3600000.0)
+            "m" | "min" | "mins" | "minute" | "minutes" => (0.0, 60000.0)
+            "s" | "sec" | "secs" | "second" | "seconds" => (0.0, 1000.0)
+            _ => return .None
+        }
+        if std.f64.abs(n) > 1.0e7 { return .None }
+        out.months += std.f64.round(n * months).to_i64()
+        out.ms += std.f64.round(n * ms).to_i64()
+        if std.i64.abs(out.months) > 1000000 || std.i64.abs(out.ms) > 1000000000000000 { return .None }
+    }
+    .Some(out)
+}
+
+fn said(n: i64, what: str) -> str { if n == 1 { "$n $what" } else { "$n ${what}s" } }
+
+/// `1 year, 6 months, 3 days`. Days are not turned into months, because it is not known which months they were.
+pub fn dur_shown(s: base.Span) -> str {
+    let (months, ms) = (s.months, s.ms)
+    let minus = months < 0 || (months == 0 && ms < 0)
+    if minus { months = -months; ms = -ms }
+    let out: Vec<str> = []
+    if months / 12 != 0 { out.push(said(months / 12, "year")) }
+    if months % 12 != 0 { out.push(said(months % 12, "month")) }
+    let days = ms / DAY
+    if days != 0 { if days % 7 == 0 { out.push(said(days / 7, "week")) } else { out.push(said(days, "day")) } }
+    if ms / 3600000 % 24 != 0 { out.push(said(ms / 3600000 % 24, "hour")) }
+    if ms / 60000 % 60 != 0 { out.push(said(ms / 60000 % 60, "minute")) }
+    if ms / 1000 % 60 != 0 { out.push(said(ms / 1000 % 60, "second")) }
+    if out.is_empty() { return "0 seconds" }
+    "${if minus { "-" } else { "" }}${std.text.join(out, ", ")}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 && n >= 0 { "0$n" } else { "$n" } }
+
+fn wide(n: i64, places: u64) -> str {
+    let s = "$n"
+    while s.len() < places { s = "0$s" }
+    s
+}
+
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+/// The first of January 1970 was a Thursday.
+const WEEKDAYS: [str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+
+fn weekday_name(day: i64) -> str { WEEKDAYS[((day % 7 + 7) % 7).to_u64()].clone() }
+
+/// Monday is 1.
+fn weekday(day: i64) -> i64 { ((day + 3) % 7 + 7) % 7 + 1 }
+
+fn month_name(m: i64) -> str { MONTHS[(m - 1).to_u64()].clone() }
+
+/// The ISO year and week of a day.
+fn week_of(day: i64) -> (i64, i64) {
+    let thursday = day + 4 - weekday(day)
+    let (y, _, _) = note.day_parts(thursday)
+    (y, (thursday - base.day_number(y, 1, 1)) / 7 + 1)
+}
+
+/// `May 16, 2026`, or `3:15 PM - May 16, 2026`.
+pub fn time_shown(at: i64, timed: bool) -> str {
+    let (y, m, d) = note.day_parts(base.days_in(at))
+    let day = "${month_name(m)} ${two(d)}, $y"
+    if !timed { return day }
+    match time_as(at, "h:mm a", 0) { .Ok(clock) => "$clock - $day", .Err(_) => day }
+}
+
+
+/// A date written as `format` says, or the sign in it that is not known here.
+pub fn time_as(at: i64, format: str, zone: i64) -> Result<str, str> {
+    let day = base.days_in(at)
+    let (y, m, d) = note.day_parts(day)
+    let ms = at - day * DAY
+    let (hour, minute, second) = (ms / 3600000, ms / 60000 % 60, ms / 1000 % 60)
+    let half = if hour % 12 == 0 { 12i64 } else { hour % 12 }
+    let out: str = ""
+    let i: u64 = 0
+    while i < format.len() {
+        let c = format.byte(i)
+        if c == '\'' {
+            // Words between quotes stay as they are.
+            let end = format.find_byte_from(i + 1, |b: u8| b == '\'') ?? format.len()
+            out.push(format[i + 1..end])
+            i = std.num.min(end + 1, format.len())
+            continue
+        }
+        if !std.text.is_ascii_alpha(c) {
+            let next = i + 1
+            while !format.is_char_boundary(next) { next += 1 }
+            out.push(format[i..next])
+            i = next
+            continue
+        }
+        let end = i
+        while end < format.len() && format.byte(end) == c { end += 1 }
+        let sign = format[i..end].clone()
+        i = end
+        out.push(match sign {
+            "yyyy" => wide(y, 4)
+            "yy" => two(y % 100)
+            "y" => "$y"
+            "MMMM" | "LLLL" => month_name(m)
+            "MMM" | "LLL" => month_name(m)[0..3].clone()
+            "MM" | "LL" => two(m)
+            "M" | "L" => "$m"
+            "dd" => two(d)
+            "d" => "$d"
+            "EEEE" | "cccc" => weekday_name(day)
+            "EEE" | "ccc" => weekday_name(day)[0..3].clone()
+            "E" | "c" => "${weekday(day)}"
+            "kkkk" => "${week_of(day).0}"
+            "kk" => two(week_of(day).0 % 100)
+            "WW" => two(week_of(day).1)
+            "W" => "${week_of(day).1}"
+            "ooo" => wide(day - base.day_number(y, 1, 1) + 1, 3)
+            "o" => "${day - base.day_number(y, 1, 1) + 1}"
+            "q" => "${(m + 2) / 3}"
+            "HH" => two(hour)
+            "H" => "$hour"
+            "hh" => two(half)
+            "h" => "$half"
+            "mm" => two(minute)
+            "m" => "$minute"
+            "ss" => two(second)
+            "s" => "$second"
+            "SSS" => wide(ms % 1000, 3)
+            "S" => "${ms % 1000}"
+            "a" => if hour < 12 { "AM" } else { "PM" }
+            "X" => "${(at - zone) / 1000}"
+            "x" => "${at - zone}"
+            _ => return .Err(sign)
+        })
+    }
+    .Ok(out)
+}
+
+/// Reads a date that is written as `format` says. Nothing when it is not; the sign when one is not known here.
+pub fn time_from(text: str, format: str, zone: i64) -> Result<Option<base.Value>, str> {
+    let (y, m, d): (i64, i64, i64) = (0, 1, 1)
+    let (hour, minute, second, milli): (i64, i64, i64, i64) = (0, 0, 0, 0)
+    let late: Option<bool> = .None
+    let timed = false
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < format.len() {
+        let c = format.byte(i)
+        if c == '\'' || !std.text.is_ascii_alpha(c) {
+            let end = i + 1
+            let words: str = ""
+            if c == '\'' {
+                end = format.find_byte_from(i + 1, |b: u8| b == '\'') ?? format.len()
+                words = format[i + 1..end].clone()
+                end = std.num.min(end + 1, format.len())
+            } else {
+                while !format.is_char_boundary(end) { end += 1 }
+                words = format[i..end].clone()
+            }
+            if !text[k..].starts_with(words) { return .Ok(.None) }
+            k += words.len()
+            i = end
+            continue
+        }
+        let end = i
+        while end < format.len() && format.byte(end) == c { end += 1 }
+        let sign = format[i..end].clone()
+        i = end
+        if sign == "MMMM" || sign == "MMM" || sign == "LLLL" || sign == "LLL" {
+            let found = false
+            for n in 1i64..=12 {
+                let name = if sign.len() == 4 { month_name(n) } else { month_name(n)[0..3].clone() }
+                if k + name.len() <= text.len() && text.is_char_boundary(k + name.len()) && std.text.ascii_lower_str(text[k..k + name.len()].clone()) == std.text.ascii_lower_str(name) {
+                    m = n
+                    k += name.len()
+                    found = true
+                    break
+                }
+            }
+            if !found { return .Ok(.None) }
+            continue
+        }
+        if sign == "a" {
+            if k + 2 > text.len() || !text.is_char_boundary(k + 2) { return .Ok(.None) }
+            match std.text.ascii_lower_str(text[k..k + 2].clone()) { "am" => { late = .Some(false) }, "pm" => { late = .Some(true) }, _ => return .Ok(.None) }
+            k += 2
+            continue
+        }
+        let (least, most): (u64, u64) = match sign {
+            "yyyy" => (4, 4)
+            "yy" | "MM" | "LL" | "dd" | "HH" | "hh" | "mm" | "ss" => (2, 2)
+            "M" | "L" | "d" | "H" | "h" | "m" | "s" => (1, 2)
+            "SSS" => (3, 3)
+            "x" | "X" => (1, 15)
+            _ => return .Err(sign)
+        }
+        let n: i64 = 0
+        let from = k
+        while k < text.len() && k - from < most && std.text.is_ascii_digit(text.byte(k)) {
+            n = n * 10 + (text.byte(k) - '0').to_i64()
+            k += 1
+        }
+        if k - from < least { return .Ok(.None) }
+        match sign {
+            "yyyy" => { y = n }
+            // As Luxon does it, 60 and less is in this century.
+            "yy" => { y = if n > 60 { 1900 + n } else { 2000 + n } }
+            "MM" | "M" | "LL" | "L" => { m = n }
+            "dd" | "d" => { d = n }
+            "HH" | "H" | "hh" | "h" => { hour = n; timed = true }
+            "mm" | "m" => { minute = n; timed = true }
+            "ss" | "s" => { second = n; timed = true }
+            "SSS" => { milli = n; timed = true }
+            _ => {
+                let at = if sign == "X" { n * 1000 } else { n }
+                if k < text.len() || i < format.len() || !base.may_show(at) { return .Ok(.None) }
+                return .Ok(.Some(.Date { at: at + zone, timed: true }))
+            }
+        }
+    }
+    if k < text.len() { return .Ok(.None) }
+    if late is .Some(pm) {
+        if hour < 1 || hour > 12 { return .Ok(.None) }
+        hour = hour % 12 + if pm { 12 } else { 0 }
+    }
+    if y < 1 || m < 1 || m > 12 || d < 1 || d > base.month_days(y, m) || hour > 23 || minute > 59 || second > 59 { return .Ok(.None) }
+    .Ok(.Some(.Date { at: base.day_number(y, m, d) * DAY + hour * 3600000 + minute * 60000 + second * 1000 + milli, timed }))
+}
+
+/// A length of time as `format` says. Only the units that are named share it out.
+pub fn dur_as(s: base.Span, format: str) -> str {
+    let units: [(u8, i64); 6] = [('w', 604800000), ('d', DAY), ('h', 3600000), ('m', 60000), ('s', 1000), ('S', 1)]
+    let names = without_quotes(format)
+    let (months, ms) = (s.months, s.ms)
+    let left: Vec<(u8, i64)> = []
+    if names.contains("y") {
+        left.push(('y', months / 12))
+        months %= 12
+        // Without months between them, whole years of days count as years.
+        if !names.contains("M") {
+            left[0].1 += ms / (365 * DAY)
+            ms %= 365 * DAY
+        }
+    }
+    if names.contains("M") { left.push(('M', months)) } else { ms += months * 30 * DAY }
+    for (sign, size) in units {
+        if !names.contains(std.text.from_scalar(sign.to_u32())) { continue }
+        left.push((sign, ms / size))
+        ms %= size
+    }
+    let out: str = ""
+    let i: u64 = 0
+    while i < format.len() {
+        let c = format.byte(i)
+        if c == '\'' {
+            let end = format.find_byte_from(i + 1, |b: u8| b == '\'') ?? format.len()
+            out.push(format[i + 1..end])
+            i = std.num.min(end + 1, format.len())
+            continue
+        }
+        let end = i
+        while end < format.len() && format.byte(end) == c { end += 1 }
+        let found = false
+        for (sign, n) in left { if sign == c { out.push(wide(n, end - i)); found = true } }
+        if found { i = end; continue }
+        let next = i + 1
+        while !format.is_char_boundary(next) { next += 1 }
+        out.push(format[i..next])
+        i = next
+    }
+    out
+}
+
+priv fn without_quotes(format: str) -> str {
+    let parts = format.split("'")
+    std.text.join([parts[i].clone() for i in 0..parts.len() if i % 2 == 0], " ")
+}

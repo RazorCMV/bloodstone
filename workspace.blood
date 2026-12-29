@@ -6,6 +6,7 @@ Workspace {
         "lib/bridge",
         "lib/canvas",
         "lib/coderef",
+        "lib/dataview",
         "lib/diff_note",
         "lib/draw",
         "lib/graphify",

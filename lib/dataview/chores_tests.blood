@@ -1,0 +1,89 @@
+namespace dataview
+
+priv const TODAY: i64 = 20803
+
+priv fn world_of(all: Vec<(str, str)>) -> (Known, base.World) {
+    let k = Known { notes: all.len() }
+    let w = base.World {}
+    let paths: Vec<str> = [p.clone() for (p, _) in all]
+    w.index = index.Index.new(paths)
+    for i in 0..all.len() {
+        w.files.push(base.read_note(all[i].0, all[i].1, i))
+        k.leaves.push(read_leaf(all[i].1, i, 0))
+        k.place.push(i)
+    }
+    (k, w)
+}
+
+priv fn found(q: str) -> str { found_with(q, Habits {}) }
+
+priv fn found_with(q: str, habits: Habits) -> str {
+    let (k, w) = world_of([
+            ("Home/Roof.md", "# Roof\n- [ ] Call the roofer 📅 2026-12-15 ⏫ #call\n- [x] Buy nails ✅ 2026-12-01\n- [ ] Paint 🛫 2027-01-01\n    - [ ] Choose a colour\n")
+            ("Work.md", "- [ ] Report 📅 2026-12-18 🔁 every week #work\n- [-] Old plan ❌ 2026-11-01\n- [/] Slides ⏳ 2026-12-16 [due:: 2026-12-30]\n- plain\n")
+    ])
+    let c = try { read_chores(q, "Home/Query.md", TODAY, habits)? } catch { Unclear { why } => return "cannot: $why" }
+    let r = ChoreRun { chores: c.clone(), today: TODAY }
+    while k.chore_work(w, mut r, 1) {}
+    match r.done {
+        .Some(.Ok(done)) => std.text.join([(if b.marker is .Task { .. } { b.text.plain[0..b.text.plain.floor_char_boundary(std.num.min(6, b.text.plain.len()))].trim() } else if b.kind is .Heading { .. } { "# ${b.text.plain}" } else { b.text.plain.clone() }) for b in k.show_chores(w, c, done, 0).blocks], "; ")
+        .Some(.Err(why)) => "stops: $why"
+        .None => "never ends"
+    }
+}
+
+test "today is the 16th of December" { assert note.day_text(TODAY) == "2026-12-16" }
+
+test "filters of the Tasks plugin" {
+    assert found("not done\nshort") == "Slides; Call t; Report; Choose; Paint; 5 tasks"
+    assert found("done") == "Buy na; Old pl; 2 tasks"
+    assert found("due before today") == "Call t; 1 task"
+    assert found("due before 2026-12-18") == "Call t; 1 task" && found("due on or before 2026-12-18") == "Call t; Report; 2 tasks"
+    assert found("due this week\nsort by due") == "Call t; Report; 2 tasks"
+    assert found("due in two weeks") == "Slides; 1 task" && found("due 2026-W51") == "Call t; Report; 2 tasks"
+    assert found("due after 2026-12") == "0 tasks" && found("due on 2026-12-15 2026-12-18") == "Call t; Report; 2 tasks"
+    assert found("no due date\nnot done") == "Choose; Paint; 2 tasks"
+    assert found("starts before tomorrow\nnot done") == "Slides; Call t; Report; Choose; 4 tasks"
+    assert found("done after 2026-11-30") == "Buy na; 1 task" && found("has cancelled date") == "Old pl; 1 task"
+    assert found("path includes home\nis not recurring\nexclude sub-items\nnot done") == "Call t; Paint; 2 tasks"
+    assert found("path includes {{query.file.folder}}\ndone") == "Buy na; 1 task"
+    assert found("tags include work") == "Report; 1 task" && found("tag includes #cal") == "Call t; 1 task" && found("no tags\ndone") == "Buy na; Old pl; 2 tasks"
+    assert found("heading includes roof\ndone") == "Buy na; 1 task" && found("description regex matches /^paint/i") == "Paint; 1 task"
+    assert found("priority is high") == "Call t; 1 task" && found("priority is above none") == "Call t; 1 task"
+}
+
+test "filters joined by words in capitals" {
+    assert found("(due today) OR (is recurring) OR (path includes work) AND (done)") == "Report; Old pl; 2 tasks"
+    assert found("NOT (done) AND NOT (has due date)") == "Choose; Paint; 2 tasks"
+    assert found("[done] XOR [path includes Home]\nsort by description") == "Call t; Choose; Old pl; Paint; 4 tasks"
+    assert found("((done) AND (path includes Home)) OR (priority is high)") == "Call t; Buy na; 2 tasks"
+    assert found("(done) and (due today)").starts_with("cannot: “and (due today)” is not understood")
+}
+
+test "order, groups and limits" {
+    assert found("not done\nsort by due reverse\nsort by description\nlimit 3") == "Choose; Paint; Slides; 3 of 5 tasks"
+    assert found("not done\ngroup by filename") == "# Roof; Call t; Choose; Paint; # Work; Slides; Report; 5 tasks"
+    assert found("not done\ngroup by due reverse\nlimit groups to 1 tasks") == "# No due date; Choose; # 2026-12-30 Wednesday; Slides; # 2026-12-18 Friday; Report; # 2026-12-15 Tuesday; Call t; 4 of 5 tasks"
+    assert found("has tags\ngroup by status\ngroup by tags") == "# Todo; # #call; Call t; # #work; Report; 2 tasks"
+    assert found("done\nhide task count") == "Buy na; Old pl"
+}
+
+test "settings of the plugin count too" {
+    assert found_with("not done", Habits { filter: "#work" }) == "Report; 1 task"
+    assert found_with("done", Habits { query: "path includes Work" }) == "Old pl; 1 task"
+    assert found_with("ignore global query\ndone", Habits { query: "path includes Work" }) == "Buy na; Old pl; 2 tasks"
+}
+
+test "what a line asks for and is not done here is named" {
+    assert found("filter by function task.done") == "cannot: “filter by function” is a script, and scripts in notes are never run"
+    assert found("due before next monday") == "cannot: the date in “due before next monday” is not understood here"
+    assert found("explain") == "cannot: “explain” is not supported here"
+    assert found("sort by random") == "cannot: “sort by random” is not supported here"
+    assert found("path includes {{x}}").starts_with("cannot: a place such as {{x}}")
+    for q in ["(", "()", "((((", "NOT", "NOT (", "(done) AND", "limit", "limit x", "due", "due before", "path includes", "path regex matches x", "path regex matches /(/", "é", "\"", "[done", "hide", "hide é", "priority is é", "due 20é6", "due é", "sort by", "\\", "2026-W", "due 2026-W", "due 2026-Q9", "due 2026-13"] { assert !found(q).is_empty() }
+}
+
+test "signs that are hidden are not shown" {
+    let q = read_chores("hide due date\nhide tags\nhide recurrence rule", "a.md", TODAY, Habits {})?
+    assert q.trim("Pay 📅 2026-12-15 #home 🔁 every week now") == "Pay  now" || q.trim("Pay 📅 2026-12-15 #home now") == "Pay now"
+}

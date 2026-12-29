@@ -1,0 +1,354 @@
+/// Turns what a query found into blocks, as if they were written in the note. So they are drawn, wrapped and clicked like it.
+namespace dataview
+
+/// A task among the blocks, and where it is written.
+@derive(Eq, Show)
+pub struct Tick { block: u64, path: str, start: u64, raw: str }
+
+@derive(Eq, Show)
+pub struct Answer { blocks: Vec<note.Block> = [], ticks: Vec<Tick> = [] }
+
+/// A line in quiet letters.
+pub fn say(why: str) -> note.Block { note.Block { kind: .Embed, start: 0, end: 0, text: note.Text { plain: why.clone() } } }
+
+/// Why a query is not answered, with the block as it is written.
+pub fn refused(why: str, code: note.Block) -> Answer {
+    let b = code.clone()
+    b.group = .None
+    b.depth = 0
+    b.quote = 0
+    b.marker = .None
+    Answer { blocks: [say(why), b] }
+}
+
+priv fn para(t: note.Text) -> note.Block { note.Block { kind: .Para, start: 0, end: 0, text: t.clone() } }
+
+priv fn bullet(t: note.Text, depth: u64, marker: note.Marker) -> note.Block { note.Block { kind: .Para, start: 0, end: 0, text: t.clone(), depth, marker, tight: true } }
+
+priv fn heading(t: note.Text, level: u64) -> note.Block { note.Block { kind: .Heading { level: std.num.min(level, 6) }, start: 0, end: 0, text: t.clone() } }
+
+/// Two texts behind each other.
+fn both(a: note.Text, b: note.Text) -> note.Text {
+    let out = a.clone()
+    let by = out.plain.len()
+    out.plain.push(b.plain)
+    for m in b.marks { out.marks.push(note.Inline { start: m.start + by, end: m.end + by, ..m.clone() }) }
+    out
+}
+
+fn plain(text: str) -> note.Text { note.Text { plain: text.clone() } }
+
+fn link_text(w: base.World, to: str, shown: str, home: u64) -> note.Text {
+    let (path, part, _) = aim(w, to, home)
+    let label = link_label(to, shown)
+    if label.is_empty() { label = link_label(path, "") }
+    if label.is_empty() { return plain("-") }
+    note.Text { plain: label.clone(), marks: [note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path } else { "$path#$part" } } }] }
+}
+
+/// Words that may hold Markdown. Links in them count from the file `home`.
+fn rich_text(w: base.World, text: str, home: u64) -> note.Text {
+    let marked = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 48 && c != ' ' && c != ',' && c != '.' && c != '-' && c != '\'' && c != '/' && c != '"' || c == '[' || c == '_' || c == '`' || c == '~' || c == '=' || c == '\\' || c == '<' || c == ':' { marked = true; break }
+    }
+    if !marked { return plain(text) }
+    let n = note.read(text)
+    // Words that would start a list or a heading stay as they are written.
+    if n.blocks.len() != 1 || !(n.blocks[0].kind is .Para) || !(n.blocks[0].marker is .None) || n.blocks[0].quote > 0 { return plain(text) }
+    let out = n.blocks[0].text.clone()
+    for m in mut out.marks {
+        if m.link is .Note { target } {
+            let (path, part, _) = aim(w, target, home)
+            m.link = .Note { target: if part.is_empty() { path } else { "$path#$part" } }
+        }
+    }
+    out
+}
+
+/// A value in a cell or behind a point. Several lines are kept apart by line ends.
+pub fn Known.value_text(k: Known, w: base.World, v: base.Value, home: u64, deep: u64 = 0) -> note.Text {
+    match v {
+        .Nothing => plain("-")
+        .Link { to, shown, home: own } => link_text(w, to, shown, own)
+        .Text { text } => rich_text(w, text, home)
+        .File { at } => if at < w.files.len() { link_text(w, w.files[at].path, "", at) } else { plain("-") }
+        .List { all } => {
+            if all.len() == 1 { return k.value_text(w, all[0], home, deep) }
+            let out = plain("")
+            for i in 0..all.len() {
+                if i == 100 { return both(out, plain("\n… and ${all.len() - 100} more")) }
+                out = both(out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${std.text.join(["  " for _ in 0..deep], "")}• "))
+                out = both(out, if deep > 6 { plain("…") } else { k.value_text(w, all[i], home, deep + 1) })
+            }
+            out
+        }
+        .Object { keys, all } => {
+            if item_of(v) is .Some((at, n)) { return if k.item(at, n) is .Some(t) { rich_text(w, tidy(t.text), at) } else { plain("") } }
+            if !keys.is_empty() && keys[0].is_empty() { return k.value_text(w, all[0], home, deep) }
+            if !keys.is_empty() && keys[0] == FILE_KEY { return k.value_text(w, all[0], home, deep) }
+            let out = plain("")
+            for i in 0..std.num.min(keys.len(), 100) {
+                out = both(out, plain("${if i > 0 || deep > 0 { "\n" } else { "" }}${std.text.join(["  " for _ in 0..deep], "")}${keys[i]}: "))
+                out = both(out, if deep > 6 { plain("…") } else { k.value_text(w, all[i], home, deep + 1) })
+            }
+            out
+        }
+        _ => plain(k.text(w, v))
+    }
+}
+
+/// The words of a list item as they are read: `[due:: Friday]` is `due: Friday`, and `(due:: Friday)` only what it says.
+pub fn tidy(text: str) -> str {
+    let s = text.clone()
+    if last_id(s) is .Some(cut) { s = s[0..cut].clone() }
+    let out: str = ""
+    let at: u64 = 0
+    for f in fields_at(s) {
+        out.push(s[at..f.from])
+        out.push(if f.round { f.words } else { "${f.name}: ${f.words}" })
+        at = f.to
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+/// The blocks of an answer. `this` is the file with the query.
+pub fn Known.show(k: Known, w: base.World, f: Found, this: u64) -> Answer {
+    let out = Answer {}
+    if f.total == 0 { out.blocks.push(say("This query found nothing.")) }
+    match f.shape {
+        .Table => if !f.cells.is_empty() && !f.heads.is_empty() {
+            let cols = f.heads.len()
+            let cells: Vec<note.Text> = []
+            for i in 0..cols { cells.push(plain(if i == 0 && (f.heads[0] == "File" || f.heads[0] == "Group") && f.cells[0].len() == cols { "${f.heads[0]} (${f.total})" } else { f.heads[i] })) }
+            for row in f.cells { for v in row { cells.push(k.value_text(w, v, this)) } }
+            out.blocks.push(note.Block { kind: .Table { cols }, start: 0, end: 0, cells, aligns: [note.Align.Left for _ in 0..cols] })
+        }
+        .List => {
+            for row in f.cells {
+                let name = k.value_text(w, row[0], this)
+                if row.len() == 1 { out.blocks.push(bullet(name, 1, .Bullet)); continue }
+                if row[1] is .List { all } {
+                    out.blocks.push(bullet(both(name, plain(":")), 1, .Bullet))
+                    for i in 0..std.num.min(all.len(), 200) { out.blocks.push(bullet(k.value_text(w, all[i], this), 2, .Bullet)) }
+                    if all.len() > 200 { out.blocks.push(bullet(plain("… and ${all.len() - 200} more"), 2, .None)) }
+                } else { out.blocks.push(bullet(both(both(name, plain(": ")), k.value_text(w, row[1], this)), 1, .Bullet)) }
+                if out.blocks.len() > 5000 { break }
+            }
+        }
+        .Task => {
+            let left = SHOWN_MOST
+            k.put_tasks(w, f.rows, this, 4, false, mut left, mut out)
+            if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks are shown.")) }
+        }
+        .Calendar => k.put_months(w, f, mut out)
+    }
+    if (f.shape is .Table | .List) && f.total > f.cells.len() { out.blocks.push(say("Only the first ${f.cells.len()} of ${f.total} are shown.")) }
+    if f.left_out > 0 { out.blocks.push(say("${said(f.left_out.to_i64(), "row")} could not be worked out and ${if f.left_out == 1 { "is" } else { "are" }} left out: ${f.why}.")) }
+    out
+}
+
+/// Whether an item above this one is on show already, so that this one stands under it.
+priv fn Known.has_above(k: Known, seen: std.Set<(u64, u64)>, at: u64, n: u64) -> bool {
+    let up = if k.item(at, n) is .Some(t) { t.parent } else { Option<u64>.None }
+    while up is .Some(p) {
+        if seen.contains((at, p)) { return true }
+        up = if k.item(at, p) is .Some(t) { t.parent } else { Option<u64>.None }
+    }
+    false
+}
+
+/// Tasks, or groups of them with a heading each. `named` when the heading names the note already.
+priv fn Known.put_tasks(k: Known, w: base.World, rows: Vec<base.Value>, this: u64, level: u64, named: bool, mut left: u64, mut out: Answer) {
+    let seen: std.Set<(u64, u64)> = std.Set.new()
+    for r in rows { if item_of(r) is .Some(t) { let _ = seen.insert(t) } }
+    for r in rows {
+        if left == 0 { return }
+        if item_of(r) is .Some((at, n)) {
+            if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, named || at == this, mut left, mut out) }
+            continue
+        }
+        if r is .Object { keys, all } && keys.len() >= 2 && keys[0] == "key" && all[all.len() - 1] is .List { all: some } {
+            let name = k.value_text(w, all[0], this)
+            // A list as a name would take several lines.
+            if all[0] is .List { all: names } { name = plain(std.text.join([k.shown(w, one) for one in names], ", ")) }
+            out.blocks.push(heading(both(name, plain(" (${some.len()})")), level))
+            k.put_tasks(w, some, this, level + 1, named || is_note(w, all[0]), mut left, mut out)
+        }
+    }
+}
+
+priv fn is_note(w: base.World, v: base.Value) -> bool { v is .Link { to, home, .. } && w.find(to, home) is .Some(_) }
+
+/// An item with everything under it.
+priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, depth: u64, named: bool, mut left: u64, mut out: Answer) {
+    let t = k.item(at, n) ?? return
+    if left == 0 { return }
+    left -= 1
+    let words = rich_text(w, tidy(t.text), at)
+    if !named { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
+    k.put_box(w, at, t, words, depth, mut out)
+    if depth < 12 { for c in t.kids { k.put_item(w, at, c, depth + 1, true, mut left, mut out) } }
+}
+
+priv fn Known.put_box(k: Known, w: base.World, at: u64, t: Item, text: note.Text, depth: u64, mut out: Answer) {
+    let marker: note.Marker = if t.status is .Some(c) { .Task { done: c == "x" || c == "X" || c == "-" } } else { .Bullet }
+    if t.status is .Some(_) && !t.text.is_empty() { out.ticks.push(Tick { block: out.blocks.len(), path: w.files[at].path.clone(), start: t.start, raw: t.raw.clone() }) }
+    out.blocks.push(bullet(text, depth, marker))
+}
+
+/// A link to where a task is written.
+priv fn Known.way_back(k: Known, w: base.World, at: u64, part: str) -> note.Text {
+    let path = w.files[at].path.clone()
+    let label = "(${base.bare_name(path)})"
+    note.Text { plain: label.clone(), marks: [note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path } else { "$path#$part" } } }] }
+}
+
+/// A month for each one with a note in it, as a table. No more than this many.
+const MONTHS_MOST: u64 = 12
+
+priv fn Known.put_months(k: Known, w: base.World, f: Found, mut out: Answer) {
+    let days: Vec<(i64, base.Value)> = []
+    for row in f.cells {
+        match row[row.len() - 1] {
+            .Date { at, .. } => days.push((base.days_in(at), row[0].clone()))
+            .Nothing => {}
+            _ => {
+                out.blocks = [say("This calendar cannot be shown: ${k.text(w, row[row.len() - 1])} is not a date.")]
+                return
+            }
+        }
+    }
+    if days.is_empty() { if f.total > 0 { out.blocks.push(say("No note that this query found has a date.")) }; return }
+    // The newest month stands first.
+    days.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let end = days.len()
+    let months: u64 = 0
+    while end > 0 {
+        if months == MONTHS_MOST { return out.blocks.push(say("Only the last $MONTHS_MOST months with a note are shown.")) }
+        months += 1
+        let (y, m, _) = note.day_parts(days[end - 1].0)
+        let first = base.day_number(y, m, 1)
+        let from = end
+        while from > 0 && days[from - 1].0 >= first { from -= 1 }
+        out.blocks.push(heading(plain("${month_name(m)} $y"), 4))
+        let cells = [plain(name) for name in (if k.sunday { ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] } else { ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] })]
+        for _ in 0..(if k.sunday { weekday(first) % 7 } else { weekday(first) - 1 }) { cells.push(plain("")) }
+        let i = from
+        for d in 0..base.month_days(y, m) {
+            let cell = plain("${d + 1}")
+            let n: u64 = 0
+            while i < end && days[i].0 == first + d {
+                // A dot is a link to its note.
+                if n < 12 && days[i].1 is .Link { to, home, .. } {
+                    let (path, _, _) = aim(w, to, home)
+                    cell = both(both(cell, plain(if n % 4 == 0 { "\n" } else { " " })), note.Text { plain: "●", marks: [note.Inline { start: 0, end: 3, link: .Note { target: path } }] })
+                }
+                if n == 12 { cell = both(cell, plain("…")) }
+                n += 1
+                i += 1
+            }
+            cells.push(cell)
+        }
+        while cells.len() % 7 != 0 { cells.push(plain("")) }
+        out.blocks.push(note.Block { kind: .Table { cols: 7 }, start: 0, end: 0, cells, aligns: [note.Align.Left for _ in 0..7] })
+        end = from
+    }
+}
+
+/// The blocks of a `tasks` query.
+pub fn Known.show_chores(k: Known, w: base.World, q: Chores, c: Chored, this: u64) -> Answer {
+    let out = Answer {}
+    let was: Vec<str> = []
+    let left = SHOWN_MOST
+    for h in c.heaps {
+        let same = true
+        for i in 0..h.names.len() {
+            if same && i < was.len() && was[i] == h.names[i] { continue }
+            same = false
+            out.blocks.push(heading(rich_text(w, h.names[i], this), 4 + i))
+        }
+        was = h.names.clone()
+        let seen: std.Set<(u64, u64)> = std.Set.new()
+        if q.tree { for t in h.all { let _ = seen.insert(t) } }
+        for (at, n) in h.all {
+            if left == 0 { break }
+            let t = k.item(at, n) ?? continue
+            if q.tree {
+                if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks"), mut left, mut out) }
+                continue
+            }
+            left -= 1
+            let line = t.text.lines().get_cloned(0) ?? ""
+            let words = rich_text(w, tidy(q.trim(line)), at)
+            if !(q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks")) { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
+            k.put_box(w, at, t, words, 1, mut out)
+        }
+    }
+    if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks are shown.")) }
+    if !q.hidden.contains("task count") || c.total == 0 { out.blocks.push(say(if c.shown < c.total { "${c.shown} of ${said(c.total.to_i64(), "task")}" } else { said(c.total.to_i64(), "task") })) }
+    out
+}
+
+/// Whether the words behind `=` in a piece of code ask for something, or are only code.
+pub fn asks_inline(src: str) -> bool {
+    if src.len() > 2000 { return false }
+    let e = try { read_expr(src)? } catch { Unclear { .. } => return src.contains("this.") || src.contains("[[") }
+    e.asks()
+}
+
+/// The answer to a query between words, as one block. A quiet one says why there is none.
+pub fn Known.show_inline(k: Known, w: base.World, src: str, this: u64) -> Answer {
+    let e = try { read_expr(src)? } catch { Unclear { why } => return Answer { blocks: [say(why)] } }
+    match k.answer(w, e, this) {
+        .Ok(v) => {
+            // A list stands in one line here.
+            let t = if v is .List { all } {
+                let line = plain("")
+                for i in 0..std.num.min(all.len(), 100) { line = both(both(line, plain(if i > 0 { ", " } else { "" })), k.value_text(w, all[i], this)) }
+                line
+            } else { k.value_text(w, v, this) }
+            Answer { blocks: [para(t)] }
+        }
+        .Err(why) => Answer { blocks: [say(why)] }
+    }
+}
+
+/// The first part of a `query` block that the search of this app does not know. It knows words, "exact words", `path:` and `tag:`.
+pub fn strange_search(src: str) -> Option<str> {
+    let quoted = false
+    let word: str = ""
+    for i in 0..=src.len() {
+        let c: u8 = if i < src.len() { src.byte(i) } else { ' ' }
+        if quoted {
+            if c == '"' && i < src.len() { quoted = false }
+            continue
+        }
+        if c > 32 {
+            if c == '(' || c == ')' || c == '[' || c == ']' { return .Some("“${src[i..i + 1]}”") }
+            if c == '"' {
+                quoted = true
+                // Quotes count behind a sign such as `path:` as well.
+                if word.is_empty() || word == "path:" || word == "tag:" { word = "" }
+            } else if i < src.len() { word = "$word${src[src.floor_char_boundary(i)..next_letter(src, i)].clone()}" }
+            continue
+        }
+        if word == "OR" || word == "AND" { return .Some("“$word”") }
+        if word.starts_with("-") && word.len() > 1 { return .Some("“$word”, which leaves notes out,") }
+        if word.starts_with("/") && word.len() > 2 && word.ends_with("/") { return .Some("the pattern “$word”") }
+        for sign in ["file:", "content:", "match-case:", "ignore-case:", "line:", "block:", "section:", "task:", "task-todo:", "task-done:"] { if word.starts_with(sign) { return .Some("“$sign”") } }
+        word = ""
+    }
+    if quoted { return .Some("a “\"” without its end") }
+    .None
+}
+
+/// The end of the letter at `i`, or `i` in the middle of one.
+priv fn next_letter(s: str, i: u64) -> u64 {
+    if !s.is_char_boundary(i) { return s.floor_char_boundary(i) }
+    let end = i + 1
+    while !s.is_char_boundary(end) { end += 1 }
+    end
+}
