@@ -436,7 +436,7 @@ priv fn draw_between(d: DiffPanel, m: motion_steps.Moment, from: f32, at: ui.Rec
 
 /// Draws one line of the box at `y`. `old` is the same line in the step before, whose colours it is leaving.
 /// False when it and all that follows lie below the visible part.
-priv fn draw_item(d: DiffPanel, it: DiffItem, old: Option<DiffItem>, share: f32, y: f32, at: ui.Rect, s: State, view: (f32, f32), mut v: ui.View<Msg>) -> bool {
+fn draw_item(d: DiffPanel, it: DiffItem, old: Option<DiffItem>, share: f32, y: f32, at: ui.Rect, s: State, view: (f32, f32), mut v: ui.View<Msg>) -> bool {
     if y + it.h < view.0 { return true }
     if y > view.1 { return false }
     let look = s.look

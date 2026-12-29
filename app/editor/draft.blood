@@ -55,6 +55,9 @@ const PAUSE_NS: u64 = 800_000_000
 /// A failed save is tried again after this long.
 const RETRY_NS: u64 = 5_000_000_000
 
+/// So many bytes less are much shorter.
+const SHORTER: u64 = 200
+
 /// A long session gets a dated backup this often.
 const KEEP_NS: u64 = 300_000_000_000
 
@@ -621,8 +624,9 @@ pub fn Draft.take_save(mut d: Draft, now: u64, at_once: bool) -> Option<SaveJob>
     d.due_ns = 0
     d.since_ns = 0
     if !d.is_dirty() { return .None }
-    let keep = d.keep || now >= d.kept_ns + KEEP_NS
     let text = d.doc.to_str()
+    // A note that became much shorter is kept as it was at once.
+    let keep = d.keep || now >= d.kept_ns + KEEP_NS || d.disk.len() > text.len() + SHORTER
     d.sending = .Some(text.clone())
     .Some(SaveJob { path: d.path.clone(), base: d.disk.clone(), text, keep })
 }

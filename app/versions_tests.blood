@@ -1,0 +1,336 @@
+/// The versions of notes: seeing them, bringing them back, and never losing what another program replaces.
+namespace bloodsidian
+
+priv fn past(move act: PastAct) -> Msg { .More { act: .Past { act: move act } } }
+
+/// Answers every question of the panel, and lays out what came.
+priv fn hear(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, vault.Files, Ruler } {
+    s.do_all_past()
+    let _ = s.lay_past()
+    s.do_all_past()
+    let _ = s.lay_past()
+}
+
+priv fn kept(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } { [match save.version_text("/b", path, v.name) { .Ok(t) => t.clone(), .Err(why) => why.clone() } for v in save.versions("/b", path)] }
+
+/// A note with two older versions.
+priv fn with_past(text: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    put("/b/n.md/20260101-080000-0.md", "One two three\n\nLost words\n")
+    put("/b/n.md/20260102-090000-0.md", "One two three\n")
+    let s = desk(text)
+    s.more.past.place = "/b"
+    turn(mut s)
+    s
+}
+
+test "words are counted as added and removed, not as moved" {
+    assert changed_count("one two two", "two one three") == (1, 1)
+    assert changed_count("", "a b") == (2, 0) && changed_count("a b", "") == (0, 2) && changed_count("", "") == (0, 0)
+    assert changed_count("ä-ö 日本", "日本 ä ö") == (0, 0)
+    assert lost_bytes("abcdef", "abef") == 2 && lost_bytes("aa", "aaaa") == 0 && lost_bytes("", "x") == 0 && lost_bytes("xyz", "") == 3
+}
+
+test "times are said as people say them" {
+    let today: i64 = 20819
+    let at = today * 86400 + 14 * 3600 + 120
+    assert past_time(at, today) == "Today 14:02" && past_time(at - 86400, today) == "Yesterday 14:02"
+    assert past_time(at - 300 * 86400, today).ends_with(", 14:02") && past_time(0, today) == "1 Jan 1970, 00:00" && past_time(-5, 0) == "Today 00:00"
+}
+
+test "the versions are listed with their words, and one is brought back and undone" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("One two three four")
+            tell(mut s, past(.Open))
+            assert s.has_panel() && s.more.past.listing
+            hear(mut s)
+            let p = s.more.past.rows
+            assert p.len() == 2 && p[0].words == .Some((0, 2)) && p[1].oldest && p[1].words is .None
+            assert s.more.past.ready() && (s.more.past.got.added, s.more.past.got.removed) == (1, 0)
+            assert s.more.past.panel is .Some(d) && d.pages[0].items.len() >= 2
+            tell(mut s, past(.Step { down: true }))
+            // Enter does nothing until the chosen version is there.
+            assert !s.more.past.ready()
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == "One two three four" && s.more.past.on
+            hear(mut s)
+            tell(mut s, past(.Copy))
+            assert s.errands.clip == .Some("One two three\n\nLost words\n")
+            tell(mut s, past(.Step { down: true }))
+            assert s.more.past.chosen == 1
+            tell(mut s, past(.Enter))
+            assert !s.has_panel() && draft_text(s) == "One two three\n\nLost words\n" && s.notice.contains("1 Jan") && s.pane.reader.page.note.blocks.len() == 2
+            // What it said before is a version now, and one undo brings it back.
+            assert kept("n.md").contains("One two three four")
+            tell(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == "One two three four"
+            s.save_soon()
+            tell(mut s, .Noted)
+            assert on_disk("/e/n.md") == .Some("One two three four")
+        }
+    } }
+}
+
+test "Ctrl+Z after bringing back does not take back an earlier renaming" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("Now")
+            tell(mut s, .Ask { question: .Rename { path: "n.md" } })
+            tell(mut s, .AskType { text: "m" })
+            tell(mut s, .AskEnter)
+            assert s.path() == "m.md" && s.renamed is .Some(_)
+            tell(mut s, past(.Open))
+            hear(mut s)
+            // The versions came along with the new name, and the old one does not count as deleted.
+            assert s.more.past.rows.len() == 2
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert save.gone("/e", "/b").is_empty()
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == "One two three\n" && s.renamed is .None
+            tell(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == "Now" && s.path() == "m.md"
+        }
+    } }
+}
+
+test "text that was only typed is kept before a version replaces it" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("---\ntags: [a]\n---\nText\n")
+            tell(mut s, .Begin)
+            s.drafts[0].type_text("Not saved. ")
+            tell(mut s, past(.Open))
+            hear(mut s)
+            let _ = update(mut s, past(.Enter), ui.Cmds.new<Msg>())
+            let _ = s.run_jobs()
+            assert draft_text(s) == "One two three\n" && kept("n.md").any({ t => t.contains("Not saved. Text") })
+            assert s.drafts[0].note.front == 0 && s.drafts[0].note == note.read("One two three\n")
+            s.drafts[0].undo()
+            assert s.drafts[0].text() == "---\ntags: [a]\n---\nNot saved. Text\n" && s.drafts[0].note == note.read(s.drafts[0].doc.to_str())
+        }
+    } }
+}
+
+test "a text is put back whole, whatever lies between" {
+    for (a, b) in [("", "x"), ("x", ""), ("äöü", "äßü"), ("🌱a", "🌲a"), ("aaaa", "aa"), ("---\na: 1\n---\nx", "x"), ("x", "---\na: 1\n---\nx"), ("same", "same"), ("\u{feff}a", "b")] {
+        let d = Draft.new("n.md", a)
+        d.go(a.len(), false)
+        d.return_to(b)
+        assert d.text() == b && d.note == note.read(b) && d.sel.caret <= b.len() && b.is_char_boundary(d.sel.caret)
+        d.undo()
+        assert d.text() == a
+    }
+}
+
+test "a file with Windows line endings keeps them" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("a\r\nb\r\n")
+            tell(mut s, past(.Open))
+            hear(mut s)
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == "One two three\r\n"
+        }
+    } }
+}
+
+test "nothing changes when the present text cannot be kept, or in a vault for reading" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = with_past("Now")
+        tell_read_only(mut s, past(.Open))
+        hear(mut s)
+        tell_read_only(mut s, past(.Enter))
+        assert draft_text(s) == "Now" && s.more.past.on && s.more.past.said.contains("could not be kept")
+        s.may_edit = false
+        s.more.past.said = ""
+        tell_read_only(mut s, past(.Enter))
+        assert s.more.past.said.contains("reading only") && on_disk("/e/n.md") == .Some("Now")
+    } }
+}
+
+priv fn tell_read_only(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, std.sys.Clock } { provide { save.Notes.ReadOnly } { tell(mut s, move msg) } }
+
+test "a deleted note comes back, and never over a file" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("Last words")
+            put("/b/far/away/Map.canvas/20260101-080000-0.canvas", "{\"nodes\":[]}")
+            tell(mut s, .Ask { question: .Delete { path: "n.md" } })
+            tell(mut s, .AskEnter)
+            assert on_disk("/e/n.md") is .None
+            tell(mut s, past(.Deleted))
+            hear(mut s)
+            assert [g.path.clone() for g in s.more.past.lost] == ["n.md", "far/away/Map.canvas"] || [g.path.clone() for g in s.more.past.lost] == ["far/away/Map.canvas", "n.md"]
+            let at = s.more.past.lost.find_index() { g => g.path == "n.md" } ?? 9
+            tell(mut s, past(.Pick { row: at }))
+            hear(mut s)
+            // The clock of this test stands at 1970, so what was kept last is the oldest.
+            let last = s.more.past.rows.find_index() { r => r.oldest } ?? 9
+            tell(mut s, past(.Pick { row: last }))
+            hear(mut s)
+            assert s.more.past.gone && s.more.past.got.text == .Some("Last words")
+            // Another program was faster.
+            put("/e/n.md", "Someone else")
+            tell(mut s, past(.Enter))
+            assert s.more.past.on && s.more.past.said.contains("again") && on_disk("/e/n.md") == .Some("Someone else")
+            std.sys.Fs.remove("/e/n.md")?
+            tell(mut s, past(.Enter))
+            assert !s.has_panel() && s.path() == "n.md" && on_disk("/e/n.md") == .Some("Last words")
+            // The folder is made again as well.
+            tell(mut s, past(.Deleted))
+            hear(mut s)
+            assert s.more.past.lost.len() == 1
+            tell(mut s, past(.Enter))
+            hear(mut s)
+            tell(mut s, past(.Enter))
+            assert on_disk("/e/far/away/Map.canvas") == .Some("{\"nodes\":[]}")
+        }
+    } }
+}
+
+test "what another program replaces or deletes is kept" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let long = "A long day in the garden, with everything that was sown, watered and eaten."
+            let s = desk(long)
+            s.more.past.place = "/b"
+            turn(mut s)
+            // A sync program cuts the note down, and then takes it away.
+            put("/e/n.md", "A long day")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert draft_text(s) == "A long day" && kept("n.md") == [long.clone()]
+            // More words within five minutes are not worth a version. Lost ones are.
+            put("/e/n.md", "$long And more.")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert kept("n.md").len() == 1
+            put("/e/n.md", "")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert kept("n.md").contains("$long And more.")
+            put("/e/n.md", "Written anew")
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            std.sys.Fs.remove("/e/n.md")?
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            assert kept("n.md").contains("Written anew")
+            assert save.gone("/e", "/b").len() == 1
+        }
+    } }
+}
+
+test "a note that became much shorter is kept at once" {
+    let long = "Many words. "
+    for _ in 0..6 { long = "$long$long" }
+    let d = Draft.new("n.md", long)
+    d.keep = false
+    d.kept_ns = 1000
+    d.type_text("x")
+    assert d.take_save(2000, true) is .Some(j) && !j.keep
+    d.sending = .None
+    d.sel = ui.doc.Selection { anchor: 0, caret: 600 }
+    d.cut()
+    assert d.take_save(3000, true) is .Some(j) && j.keep && j.base == long
+}
+
+test "late answers, huge texts and odd ones do no harm" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("Now")
+            let big = "line of words\n"
+            for _ in 0..17 { big = "$big$big" }
+            put("/b/n.md/20260103-090000-0.md", big)
+            std.sys.Fs.write("/b/n.md/20260104-090000-0.md", [0xffu8, 0x41])?
+            tell(mut s, past(.Open))
+            let old: Vec<PastJob> = []
+            std.mem.swap(mut old, mut s.more.past.jobs)
+            tell(mut s, past(.Close))
+            for job in old { s.hear_past(do_past(job)) }
+            assert !s.more.past.on && s.more.past.rows.is_empty()
+            tell(mut s, past(.Open))
+            hear(mut s)
+            assert s.more.past.rows.len() == 4 && s.more.past.got.trouble.contains("not valid text")
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == "Now"
+            tell(mut s, past(.Step { down: true }))
+            hear(mut s)
+            assert s.more.past.ready() && s.more.past.got.change is .None && s.more.past.got.text is .Some(_)
+            // Every act on every row, also those that are not there.
+            for row in 0..6 {
+                for a in [PastAct.Pick { row }, .Wheel { down: true }, .Scroll { dy: 9999.0 }, .Scroll { dy: -5.0 }, .Sides, .Unfold { at: row }, .Step { down: false }, .Show { part: .Gone }, .Enter, .Copy, .Show { part: .One }] {
+                    tell(mut s, past(a.clone()))
+                    hear(mut s)
+                }
+            }
+            assert draft_text(s) == "Now"
+        }
+    } }
+}
+
+test "many changed lines are cut, and unchanged ones are folded" {
+    let (a, b) = ("", "")
+    for i in 0..5000 { a.push("old $i\n"); b.push("new $i\n") }
+    let c = compared("n.md", a, b, false)
+    assert c.cut && c.change is .Some(d) && d.steps[0].lines.len() <= MOST_LINES + 1
+    assert compared("n.md", a, a, false).same
+    assert compared("n.md", "a\r\nb\r\n", "a\nb\n", false).change is .Some(d) && d.steps[0].count(.Added) == 0
+    assert compared("n.md", a, "", true).cut
+}
+
+test "a canvas has versions as well, compared in words" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let old = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"Beans\",\"x\":0,\"y\":0,\"width\":200,\"height\":100}],\"edges\":[]}"
+            put("/e/Map.canvas", old.replace("Beans", "Peas"))
+            put("/b/Map.canvas/20260101-080000-0.canvas", old)
+            let s = desk("One")
+            s.more.past.place = "/b"
+            turn(mut s)
+            s.open("Map.canvas", "", false)
+            turn(mut s)
+            tell(mut s, past(.Open))
+            hear(mut s)
+            assert s.more.past.got.change is .Some(c) && c.steps[0].lines.any({ l => l.sort is .Removed && l.text.contains("Beans") })
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == old && s.pane.canvas.board.nodes[0].what is .Text { text } && text == "Beans"
+            tell(mut s, .Edit { op: .Undo })
+            assert draft_text(s).contains("Peas") && s.pane.canvas.board.nodes[0].what is .Text { text } && text == "Peas"
+        }
+    } }
+}
+
+test "the panel takes the keys, and Escape goes back one step" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = with_past("Now")
+            put("/b/lost.md/20260101-080000-0.md", "Lost")
+            let shell = ui.FakeShell {}
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let mods = ui.Mods { cmd: true, shift: true }
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .Char { ch: 'y' }, mods }, draw, update)
+            assert s.more.past.on
+            hear(mut s)
+            for key in [ui.KeyIn.Down, .Down, .Up, .Down] {
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                w.input_with(mut s, .Key { key }, draw, update)
+                hear(mut s)
+            }
+            assert s.more.past.chosen == 1 && s.more.past.ready()
+            tell(mut s, past(.Show { part: .Gone }))
+            hear(mut s)
+            for (key, gone) in [(ui.KeyIn.Enter, true), (.Escape, true), (.Escape, false)] {
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                w.input_with(mut s, .Key { key }, draw, update)
+                hear(mut s)
+                assert s.more.past.on == gone
+            }
+        }
+    } }
+}

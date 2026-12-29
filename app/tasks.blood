@@ -162,6 +162,7 @@ fn State.fresh_draft(mut s: State, path: str) -> Option<u64> needs { vault.Files
     match s.draft_at(path) {
         .Some(i) => {
             if s.drafts[i].hear(.Some(src.clone())) is .Newer {
+                s.keep_outgoing(i, .Some(src.clone()))
                 s.drafts[i].replace_all(src)
                 s.show_everywhere(path)
             }

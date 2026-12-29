@@ -1,0 +1,572 @@
+/// The versions of the open note, and of notes that are gone: listing, comparing and bringing back. The disk and git are read
+/// on a thread of their own. Bringing back is a change of the note's draft, or a new file where none is.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum PastPart { One, Gone }
+
+/// One version: a file called `name` in the backup folder, or what `file` said in a commit of git. `at` is in seconds on the
+/// clock in the room. `words` is how many were added and removed since the version before.
+@derive(Eq, Show)
+pub struct PastRow { at: i64, name: str = "", id: str = "", file: str = "", title: str = "", words: Option<(u64, u64)> = .None, oldest: bool = false }
+
+/// `turn` counts what was asked, so that a late answer to an old question is not heard. `now` is what the note says, or nothing
+/// when the file has to be read for it.
+pub enum PastJob {
+    List { backup: str, root: str, path: str, turn: u64 }
+    Git { root: str, path: str, turn: u64 }
+    Read { backup: str, root: str, path: str, row: PastRow, now: Option<str>, gone: bool, turn: u64 }
+    Gone { backup: str, root: str, turn: u64 }
+}
+
+pub enum PastSaid {
+    List { rows: Vec<PastRow>, turn: u64 }
+    Git { rows: Vec<PastRow>, trouble: str, turn: u64 }
+    Read { row: PastRow, said: Compared, turn: u64 }
+    Gone { list: Vec<save.Gone>, turn: u64 }
+}
+
+/// What a version says, and what was changed since. Without `change` it is too long to be compared.
+pub struct Compared { text: Option<str> = .None, trouble: str = "", change: Option<diff_note.Change> = .None, added: u64 = 0, removed: u64 = 0, same: bool = false, cut: bool = false }
+
+/// A version to bring back before the next frame.
+@derive(Eq, Show)
+pub struct Return { path: str, text: str, label: str, gone: bool }
+
+pub struct Past {
+    on: bool = false
+    part: PastPart = .One
+    /// The folder with the versions. Without one there is no history.
+    place: str = ""
+    path: str = ""
+    /// The note at `path` has no file any more.
+    gone: bool = false
+    rows: Vec<PastRow> = []
+    lost: Vec<save.Gone> = []
+    chosen: u64 = 0
+    first: u64 = 0
+    turn: u64 = 0
+    /// The list is being looked for, or the chosen version is being read.
+    listing: bool = false
+    reading: bool = false
+    git: bool = false
+    trouble: str = ""
+    said: str = ""
+    /// The chosen version, once it was read, and what the note said then.
+    shown: Option<PastRow> = .None
+    got: Compared = Compared {}
+    now: str = ""
+    panel: Option<DiffPanel> = .None
+    wide: f32 = 0.0
+    sides: bool = false
+    open: Vec<u64> = []
+    top: f32 = 0.0
+    jobs: Vec<PastJob> = []
+    wish: Option<Return> = .None
+    /// Texts that another program replaced or took away, on their way to the backup folder.
+    keeps: Vec<(str, str)> = []
+    heard: std.Map<str, u64> = std.Map.new()
+}
+
+@derive(Eq, Show)
+pub enum PastAct { Open, Deleted, Close, Show { part: PastPart }, Step { down: bool }, Pick { row: u64 }, Enter, Copy, Sides, Unfold { at: u64 }, Wheel { down: bool }, Scroll { dy: f32 } }
+
+// On the other thread.
+
+/// All versions of a note that are read to count their words may be this long together.
+const COUNT_BYTES: u64 = 48 * 1024 * 1024
+
+/// Longer texts are not compared line by line, and no more changed lines than this are shown.
+const COMPARE_BYTES: u64 = 1024 * 1024
+const MOST_LINES: u64 = 1500
+
+const MOST_COMMITS: u64 = 200
+
+pub fn serve_past(jobs: std.sync.Channel<PastJob>, said: std.sync.Channel<PastSaid>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, vault.Files } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        if said.send(do_past(job)) is .Err(_) { return }
+    }
+}
+
+fn do_past(job: PastJob) -> PastSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock, vault.Files } {
+    match job {
+        .List { backup, path, turn, .. } => .List { rows: list_past(backup, path), turn }
+        .Git { root, path, turn } => {
+            // Without a repository git is not even started.
+            if !has_repo(root) { return .Git { rows: [], trouble: "", turn } }
+            match repo.past(root, path, MOST_COMMITS) {
+                .Ok(all) => .Git { rows: [PastRow { at: save.local(std.time.Timestamp { ns: std.num.clamp(p.seconds, 0, 9_000_000_000) * 1_000_000_000 }), id: p.id.clone(), file: p.file.clone(), title: p.title.clone() } for p in all], trouble: "", turn }
+                .Err(why) => .Git { rows: [], trouble: why, turn }
+            }
+        }
+        .Read { backup, root, path, row, now, gone, turn } => {
+            let text = if row.id.is_empty() { save.version_text(backup, path, row.name) } else { repo.text_at(root, row.id, row.file) }
+            let is_now = if gone { "" } else { match now { .Some(t) => t.clone(), .None => match vault.read_note(root, path) { .Ok(t) => t, .Err(_) => "" } } }
+            .Read { row: row.clone(), said: match text { .Ok(t) => compared(path, t, is_now, gone), .Err(why) => Compared { trouble: why } }, turn }
+        }
+        .Gone { backup, root, turn } => .Gone { list: save.gone(root, backup), turn }
+    }
+}
+
+/// Whether `root` lies in a git repository.
+fn has_repo(root: str) -> bool needs { std.sys.Fs } {
+    let at = root.clone()
+    for _ in 0..100 {
+        if try { std.sys.Fs.exists("$at/.git")? } catch { std.sys.IoError { .. } => false } { return true }
+        at = std.path.parent(at) ?? return false
+        if at.is_empty() || at == "/" { return false }
+    }
+    false
+}
+
+/// The versions in the backup folder, the newest first. One that says the same as the one before it is left out.
+fn list_past(backup: str, path: str) -> Vec<PastRow> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<PastRow> = []
+    let room = COUNT_BYTES
+    // The text of the last row in `out`, whose words are counted once the version before it is known.
+    let later: Option<str> = .None
+    for v in save.versions(backup, path) {
+        let text: Option<str> = .None
+        if v.bytes <= room {
+            room -= v.bytes
+            if save.version_text(backup, path, v.name) is .Ok(t) { text = .Some(t) }
+        }
+        if later is .Some(b) && text is .Some(a) {
+            if a == b { continue }
+            out[out.len() - 1].words = .Some(changed_count(a, b))
+        }
+        out.push(PastRow { at: v.seconds, name: v.name.clone() })
+        later = move text
+    }
+    if !out.is_empty() { out[out.len() - 1].oldest = true }
+    out
+}
+
+/// How many words `b` has that `a` has not, and the other way round. Words that only moved do not count.
+fn changed_count(a: str, b: str) -> (u64, u64) {
+    let bag: std.Map<str, i64> = std.Map.new()
+    for w in all_words(a) { bag.insert(w.clone(), (bag.get_cloned(w) ?? 0) + 1) }
+    let added: u64 = 0
+    for w in all_words(b) {
+        let n = bag.get_cloned(w) ?? 0
+        if n > 0 { bag.insert(w.clone(), n - 1) } else { added += 1 }
+    }
+    let removed: i64 = 0
+    for w in bag.keys() { removed += bag.get_cloned(w) ?? 0 }
+    (added, removed.to_u64())
+}
+
+/// The words of a text. Scripts without spaces count each sign.
+fn all_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        let sign = c >= 0x3040 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff
+        let letter = !sign && (c < 128 && std.text.is_ascii_alnum(c.to_u8()) || c >= 0xaa && !(c >= 0x2000 && c <= 0x2bff) && !(c >= 0x3000 && c <= 0x303f))
+        if letter { word.push_char(c); continue }
+        if !word.is_empty() { out.push(std.mem.replace(mut word, "")) }
+        if sign { word.push_char(c); out.push(std.mem.replace(mut word, "")) }
+    }
+    if !word.is_empty() { out.push(word) }
+    out
+}
+
+/// What a version says beside `now`. Of a note that is gone, the version alone is shown.
+fn compared(path: str, text: str, now: str, gone: bool) -> Compared {
+    let out = Compared { text: .Some(text.clone()), same: !gone && text == now }
+    if text.len() > COMPARE_BYTES || now.len() > COMPARE_BYTES { return out }
+    if !gone {
+        let (more, less) = changed_count(text, now)
+        out.added = more
+        out.removed = less
+    }
+    let (a, b) = if sheet_of(path) is .Canvas { (canvas_in_words(text), canvas_in_words(now)) } else { (text.clone(), now.clone()) }
+    // Line endings are no words, and would mark every line.
+    a = a.replace("\r\n", "\n")
+    b = if gone { a.clone() } else { b.replace("\r\n", "\n") }
+    let c = diff_note.compare(a, b, 1)
+    if c.steps.is_empty() { return out }
+    let changed: u64 = 0
+    for i in 0..c.steps[0].lines.len() {
+        if gone || !(c.steps[0].lines[i].sort is .Same) { changed += 1 }
+        if changed > MOST_LINES {
+            c.steps[0].lines.truncate(i)
+            out.cut = true
+            break
+        }
+    }
+    out.change = .Some(c)
+    out
+}
+
+// What the user does.
+
+/// How high a row of the list is.
+const PAST_ROW: f32 = 46.0
+
+fn State.has_past(s: State) -> bool { !s.in_page && !s.more.past.place.is_empty() }
+
+fn State.act_on_past(mut s: State, act: PastAct) {
+    match act {
+        .Open => {
+            let path = s.path()
+            if !s.has_past() {
+                s.notice = "There is no place for versions here."
+                return
+            }
+            if sheet_of(path) is .Base {
+                s.notice = "Versions are kept of notes and canvases only."
+                return
+            }
+            s.close_panels()
+            // What is typed belongs to the note as it is now.
+            s.save_soon()
+            s.more.past.on = true
+            if path.is_empty() { s.show_gone() } else { s.show_past_of(path, false) }
+        }
+        .Deleted => {
+            s.close_panels()
+            s.more.past.on = true
+            s.show_gone()
+        }
+        .Close => { s.more.past.shut() }
+        .Show { part } => {
+            // The versions of a deleted note are on show in the same place.
+            if part is .One && s.more.past.part is .One { return }
+            if part is .Gone { s.show_gone() } else if !s.path().is_empty() && !(sheet_of(s.path()) is .Base) { s.show_past_of(s.path(), false) }
+        }
+        .Step { down } => {
+            let n = s.more.past.count()
+            if n == 0 { return }
+            let to = if down { std.num.min(s.more.past.chosen + 1, n - 1) } else if s.more.past.chosen > 0 { s.more.past.chosen - 1 } else { 0 }
+            s.choose_past(to)
+        }
+        .Pick { row } => {
+            // A click opens a deleted note's versions, as Enter does.
+            s.choose_past(row)
+            if s.more.past.part is .Gone { s.act_on_past(.Enter) }
+        }
+        .Enter => {
+            if s.more.past.part is .Gone {
+                if s.more.past.lost.get_cloned(s.more.past.chosen) is .Some(g) { s.show_past_of(g.path, true) }
+                return
+            }
+            s.want_return()
+        }
+        .Copy => {
+            if s.more.past.part is .One && s.more.past.ready() && s.more.past.got.text is .Some(t) {
+                s.errands.clip = .Some(t.clone())
+                s.more.past.said = "Copied."
+            }
+        }
+        .Sides => {
+            s.more.past.sides = !s.more.past.sides
+            s.more.past.panel = .None
+        }
+        .Unfold { at } => {
+            s.more.past.open.push(at)
+            s.more.past.panel = .None
+        }
+        .Wheel { down } => {
+            let (n, room) = (s.more.past.count(), s.past_rows())
+            if down { if s.more.past.first + room < n { s.more.past.first += 1 } } else if s.more.past.first > 0 { s.more.past.first -= 1 }
+        }
+        .Scroll { dy } => {
+            let most = match s.more.past.panel { .Some(p) => std.num.max(p.h - s.past_view(), 0.0), .None => 0.0 }
+            s.more.past.top = std.num.clamp(s.more.past.top + dy, 0.0, most)
+        }
+    }
+}
+
+priv fn Past.count(p: Past) -> u64 { if p.part is .One { p.rows.len() } else { p.lost.len() } }
+
+/// Whether the version on show is the chosen one.
+fn Past.ready(p: Past) -> bool { p.shown is .Some(r) && p.rows.get_cloned(p.chosen) is .Some(c) && is_row(r, c) }
+
+priv fn is_row(a: PastRow, b: PastRow) -> bool { a.name == b.name && a.id == b.id }
+
+/// Closes the panel, and lets go of the texts it held.
+priv fn Past.shut(mut p: Past) {
+    p.on = false
+    p.clear()
+}
+
+priv fn Past.clear(mut p: Past) {
+    p.turn += 1
+    p.rows = []
+    p.lost = []
+    p.chosen = 0
+    p.first = 0
+    p.listing = false
+    p.reading = false
+    p.git = false
+    p.trouble = ""
+    p.forget_shown()
+}
+
+priv fn Past.forget_shown(mut p: Past) {
+    p.said = ""
+    p.shown = .None
+    p.got = Compared {}
+    p.now = ""
+    p.panel = .None
+    p.open = []
+    p.top = 0.0
+}
+
+priv fn State.show_gone(mut s: State) {
+    s.more.past.clear()
+    s.more.past.part = .Gone
+    s.more.past.listing = true
+    s.more.past.jobs.push(.Gone { backup: s.more.past.place.clone(), root: s.lib.root.clone(), turn: s.more.past.turn })
+}
+
+priv fn State.show_past_of(mut s: State, path: str, gone: bool) {
+    s.more.past.clear()
+    s.more.past.part = .One
+    s.more.past.path = path.clone()
+    s.more.past.gone = gone
+    s.more.past.listing = true
+    let (root, turn) = (s.lib.root.clone(), s.more.past.turn)
+    s.more.past.jobs.push(.List { backup: s.more.past.place.clone(), root: root.clone(), path: path.clone(), turn })
+    s.more.past.git = true
+    s.more.past.jobs.push(.Git { root, path: path.clone(), turn })
+}
+
+/// How many rows of the list are on show.
+fn State.past_rows(s: State) -> u64 { std.num.max((s.past_list_high() / PAST_ROW).to_u64(), 1) }
+
+priv fn State.choose_past(mut s: State, to: u64) {
+    if to >= s.more.past.count() { return }
+    let room = s.past_rows()
+    s.more.past.chosen = to
+    if to < s.more.past.first { s.more.past.first = to }
+    if to >= s.more.past.first + room { s.more.past.first = to + 1 - room }
+    s.read_past()
+}
+
+/// What the note at `path` says now, as far as the app holds it.
+priv fn State.says_now(s: State, path: str) -> Option<str> { match s.draft_at(path) { .Some(i) => .Some(s.drafts[i].doc.to_str()), .None => .None } }
+
+/// Asks for the chosen version, unless it is there or another one is still on its way.
+priv fn State.read_past(mut s: State) {
+    if !(s.more.past.part is .One) || s.more.past.reading || s.more.past.ready() { return }
+    let row = s.more.past.rows.get_cloned(s.more.past.chosen) ?? return
+    s.more.past.reading = true
+    let now = s.says_now(s.more.past.path)
+    s.more.past.jobs.push(.Read { backup: s.more.past.place.clone(), root: s.lib.root.clone(), path: s.more.past.path.clone(), row, now, gone: s.more.past.gone, turn: s.more.past.turn })
+}
+
+/// Takes in what the thread found.
+pub fn State.hear_past(mut s: State, move said: PastSaid) {
+    match move said {
+        .List { rows, turn } => {
+            if turn != s.more.past.turn { return }
+            s.more.past.listing = false
+            s.more.past.merge(move rows)
+            s.read_past()
+        }
+        .Git { rows, trouble, turn } => {
+            if turn != s.more.past.turn { return }
+            s.more.past.git = false
+            if !trouble.is_empty() { s.more.past.trouble = "The commits are missing: $trouble." }
+            s.more.past.merge(move rows)
+            s.keep_chosen()
+            s.read_past()
+        }
+        .Read { row, said: got, turn } => {
+            if turn != s.more.past.turn { return }
+            s.more.past.reading = false
+            // The arrow keys were faster: the version that is chosen now comes next.
+            if !(s.more.past.rows.get_cloned(s.more.past.chosen) is .Some(c) && is_row(c, row)) { return s.read_past() }
+            s.more.past.forget_shown()
+            s.more.past.now = s.says_now(s.more.past.path) ?? ""
+            s.more.past.shown = .Some(row)
+            // A note that is gone is shown whole.
+            if s.more.past.gone { s.more.past.open = [0, 1] }
+            s.more.past.got = move got
+        }
+        .Gone { list, turn } => {
+            if turn != s.more.past.turn { return }
+            s.more.past.listing = false
+            s.more.past.lost = move list
+        }
+    }
+}
+
+/// Adds rows in the order of their times. Until something was chosen, the newest one is.
+priv fn Past.merge(mut p: Past, move rows: Vec<PastRow>) {
+    let was: Option<PastRow> = if p.chosen > 0 { p.rows.get_cloned(p.chosen) } else { .None }
+    for r in move rows { p.rows.push(move r) }
+    p.rows.sort_by { a, b => std.Ord.cmp(b.at, a.at) }
+    p.chosen = match was { .Some(w) => p.rows.find_index() { r => is_row(r, w) } ?? 0, .None => 0 }
+}
+
+/// Keeps the chosen row on show after the list grew.
+priv fn State.keep_chosen(mut s: State) {
+    let room = s.past_rows()
+    if s.more.past.chosen >= s.more.past.first + room { s.more.past.first = s.more.past.chosen + 1 - room }
+}
+
+/// Lays out the comparison before a frame. True when something is new.
+fn State.lay_past(mut s: State) -> bool needs { Ruler } {
+    if !s.more.past.on || !(s.more.past.part is .One) { return false }
+    // An agent, or another program, changed the note behind the panel.
+    if !s.more.past.gone && s.more.past.shown is .Some(_) && !s.more.past.reading && s.says_now(s.more.past.path) is .Some(now) && now != s.more.past.now {
+        s.more.past.forget_shown()
+        s.read_past()
+        return true
+    }
+    let wide = s.past_diff_wide()
+    if s.more.past.panel is .Some(_) && s.more.past.wide == wide { return false }
+    let .Some(c) = s.more.past.got.change.clone() else { return false }
+    let view: diff_note.View = if s.more.past.gone { .One } else if s.more.past.sides && wide >= 480.0 { .Sides } else { .Column }
+    let p = lay_change(c, Glance { path: "", nth: 0, view: .Some(view), open: s.more.past.open.clone() }, wide, s.kind, s.look)
+    // The head is drawn by the panel itself.
+    p.h -= s.look.space.diff_head
+    s.more.past.top = std.num.clamp(s.more.past.top, 0.0, std.num.max(p.h - s.past_view(), 0.0))
+    s.more.past.panel = .Some(move p)
+    s.more.past.wide = wide
+    true
+}
+
+/// Asks to bring the chosen version back. It happens before the next frame.
+priv fn State.want_return(mut s: State) {
+    if !s.more.past.ready() { return }
+    let row = s.more.past.rows.get_cloned(s.more.past.chosen) ?? return
+    if !s.may_edit { s.more.past.said = "Bloodstone was opened for reading only."; return }
+    let .Some(text) = s.more.past.got.text.clone() else { return }
+    if s.more.past.got.same { s.more.past.said = "The note says this already."; return }
+    s.more.past.wish = .Some(Return { path: s.more.past.path.clone(), text, label: past_time(row.at, s.days.today), gone: s.more.past.gone })
+}
+
+/// Another program replaced, or took away, what this draft says. The text is kept when some of it is lost, or now and then.
+fn State.keep_outgoing(mut s: State, i: u64, theirs: Option<str>) {
+    if s.in_page || !s.may_edit || s.drafts[i].card is .Some(_) { return }
+    let path = s.drafts[i].path.clone()
+    let text = s.drafts[i].doc.to_str()
+    if text.trim_view().is_empty() { return }
+    if theirs is .Some(t) {
+        let last = s.more.past.heard.get_cloned(path)
+        if last is .Some(at) && s.now < at + KEEP_NS && lost_bytes(text, t) < LOST { return }
+        s.more.past.heard.insert(path.clone(), s.now)
+    }
+    s.more.past.keeps.push((path, text))
+}
+
+/// Losing this many bytes is worth a version at once.
+const LOST: u64 = 40
+
+/// How much of `a` lies between where it begins and where it ends like `b`.
+fn lost_bytes(a: str, b: str) -> u64 {
+    let least = std.num.min(a.len(), b.len())
+    let (head, tail) = (0u64, 0u64)
+    while head < least && a.byte(head) == b.byte(head) { head += 1 }
+    while tail < least - head && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    a.len() - head - tail
+}
+
+/// Keeps what the app still holds of notes whose files are gone.
+fn State.keep_lost(mut s: State) {
+    for i in 0..s.drafts.len() { if s.tree.find(s.drafts[i].path) is .None { s.keep_outgoing(i, .None) } }
+}
+
+/// Writes versions, and brings one back. True when the vault's files changed.
+fn State.run_past(mut s: State) -> bool needs { save.Notes, vault.Files } {
+    for (path, text) in std.mem.take(mut s.more.past.keeps) {
+        if save.Notes.keep(path, text) is .Failed { why } { s.notice = "The version of ${file_title(path)} from before could not be kept: $why." }
+    }
+    let taken: Option<Return> = .None
+    std.mem.swap(mut taken, mut s.more.past.wish)
+    let .Some(r) = move taken else { return false }
+    if r.gone { return s.bring_back(r) }
+    // The words in an open card or field come first.
+    if s.leaves_card(r.path) || s.leaves_field(r.path) {
+        s.more.past.wish = .Some(move r)
+        return false
+    }
+    let i = match s.draft_at(r.path) {
+        .Some(i) => i
+        .None => {
+            s.more.past.said = "The note is not open any more, so nothing was changed."
+            return false
+        }
+    }
+    if s.drafts[i].clash is .Some(_) {
+        s.more.past.shut()
+        s.notice = "Choose between the two versions of this note first."
+        return false
+    }
+    let was = s.drafts[i].doc.to_str()
+    let text = if was.contains("\r\n") && !r.text.contains("\r\n") { r.text.replace("\n", "\r\n") } else { r.text.clone() }
+    if save.Notes.keep(r.path, was) is .Failed { why } {
+        s.more.past.said = "The present text could not be kept, so nothing was changed: $why."
+        return false
+    }
+    s.drafts[i].return_to(text)
+    s.changed_draft(i)
+    s.more.past.shut()
+    s.notice = keys("Restored the version of ${in_a_line(r.label)}. Ctrl+Z takes it back.")
+    false
+}
+
+/// Puts a whole text in place of this one, as one step for undo. Only what differs is replaced, so that the cursor stays.
+fn Draft.return_to(mut d: Draft, text: str) {
+    let was = d.doc.to_str()
+    let least = std.num.min(was.len(), text.len())
+    let (head, tail) = (0u64, 0u64)
+    while head < least && was.byte(head) == text.byte(head) { head += 1 }
+    while !was.is_char_boundary(head) || !text.is_char_boundary(head) { head -= 1 }
+    while tail < least - head && was.byte(was.len() - 1 - tail) == text.byte(text.len() - 1 - tail) { tail += 1 }
+    while !was.is_char_boundary(was.len() - tail) || !text.is_char_boundary(text.len() - tail) { tail -= 1 }
+    if head + tail == was.len() && was.len() == text.len() { return }
+    d.swap(head, was.len() - tail, text[head..text.len() - tail].clone())
+    // The cursor never stands in the properties.
+    if d.sel.caret < d.note.front || d.sel.anchor < d.note.front { d.go(d.sel.caret, false) }
+}
+
+/// Makes the file of a note again that is gone. One that is there is never replaced.
+priv fn State.bring_back(mut s: State, r: Return) -> bool needs { save.Notes, vault.Files } {
+    let outcome = save.Notes.folder(std.path.parent(r.path) ?? "")
+    if outcome is .Done { outcome = save.Notes.create(r.path, r.text) }
+    match outcome {
+        .Done => {
+            s.more.past.shut()
+            s.refresh(vault.list_all(s.lib.root))
+            s.open(r.path, "", false)
+            s.notice = "${file_title(r.path)} is back, as it was ${in_a_line(r.label)}."
+            true
+        }
+        .Failed { why } => {
+            s.more.past.said = if why.contains("exists") { "There is a file with this name again, so nothing was changed." } else { "It cannot be brought back: $why." }
+            false
+        }
+        .Changed { .. } => false
+    }
+}
+
+/// A time as the list shows it.
+fn past_time(at: i64, today: i64) -> str {
+    let at = std.num.max(at, 0)
+    let day = at / 86400
+    let time = note.date_text(at, "HH:mm")
+    if day == today { return "Today $time" }
+    if day == today - 1 { return "Yesterday $time" }
+    let same_year = note.date_text(at, "YYYY") == note.date_text(std.num.max(today, 0) * 86400, "YYYY")
+    note.date_text(at, if same_year { "ddd D MMM, HH:mm" } else { "D MMM YYYY, HH:mm" })
+}
+
+/// Shows the versions of the open note for a picture, or the notes that are gone.
+fn State.show_past(mut s: State, name: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, vault.Files } {
+    s.act_on_past(.Open)
+    if name == "deleted" { s.act_on_past(.Show { part: .Gone }) }
+    if name == "versions-beside" { s.act_on_past(.Sides) }
+    s.do_all_past()
+    s.now += 1_000_000_000
+}
+
+/// Does here what the thread does in a window.
+fn State.do_all_past(mut s: State) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, vault.Files } {
+    while !s.more.past.jobs.is_empty() { for job in std.mem.take(mut s.more.past.jobs) { s.hear_past(do_past(job)) } }
+}

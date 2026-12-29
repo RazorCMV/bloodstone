@@ -519,6 +519,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
     s.fit_tree()
     let _ = s.tree.list.scroll_to(top)
+    s.keep_lost()
     s.refresh_side(hint)
     if s.other is .Some(_) {
         s.flip()
@@ -1059,6 +1060,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'z' }, ctrl, .Tasks { act: .Undo })
         return
     }
+    if s.more.past.on { return draw_past_keys(s.more.past, mut v) }
     if s.git.on {
         v.key(.Escape, plain, .Git { act: .Close })
         v.key(.Up, plain, .Git { act: .Step { down: false } })
@@ -1290,6 +1292,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.find.on { draw_find(s, s.find, mut v) }
         if s.tasks.on { draw_tasks(s, s.tasks, mut v) }
         if s.git.on { draw_git(s, s.git, mut v) }
+        if s.more.past.on { draw_past(s, s.more.past, mut v) }
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }
     }

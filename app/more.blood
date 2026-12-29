@@ -21,6 +21,8 @@ pub enum MoreAct {
     OpenAny
     /// Writes the open note as a web page.
     Export
+    /// The versions of the open note, and notes that are gone.
+    Past { act: PastAct }
 }
 
 /// What these helpers remember.
@@ -37,6 +39,7 @@ pub struct More {
     focus: bool = false
     /// The open note is to be exported before the next frame.
     exports: bool = false
+    past: Past = Past {}
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -55,6 +58,12 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .OpenStar { at, tab } => s.open_star(at, tab)
         .OpenAny => s.open_any()
         .Export => { s.more.exports = true }
+        .Past { act } => {
+            let was = s.more.past.on
+            s.act_on_past(act)
+            if s.more.past.on && !was { cmds.focus(ui.Id.none()) }
+            if was && !s.more.past.on && s.pane.editing { cmds.focus(s.note_field()) }
+        }
         .Templates => {
             if s.may_edit && !s.path().is_empty() {
                 s.add_op(.Begin)
@@ -70,6 +79,10 @@ fn draw_more_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl_alt = ui.Mods { cmd: true, opt: true }
     let ctrl_shift = ui.Mods { cmd: true, shift: true }
     v.key(.Enter, ctrl_shift, .More { act: .Focus })
+    if s.has_past() {
+        v.key(.Char { ch: 'y' }, ctrl_shift, .More { act: .Past { act: .Open } })
+        v.key(.Char { ch: 'Y' }, ctrl_shift, .More { act: .Past { act: .Open } })
+    }
     if s.more.focus && !s.pane.editing && !s.here.on { v.key(.Escape, ui.Mods {}, .More { act: .Focus }) }
     if s.path().is_empty() { return }
     v.key(.Char { ch: 's' }, ctrl_shift, .More { act: .Star })
@@ -84,6 +97,10 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command(if s.more.focus { "Show everything again" } else { "Show only the note" }, "Ctrl+Shift+Enter", .More { act: .Focus }))
     out.push(command("Open a random note", "", .More { act: .OpenAny }))
     out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
+    if s.has_past() {
+        if !s.path().is_empty() && !(s.pane.sheet() is .Base) { out.push(command("Versions of this note", "Ctrl+Shift+Y", .More { act: .Past { act: .Open } })) }
+        out.push(command("Bring back a deleted note", "", .More { act: .Past { act: .Deleted } }))
+    }
     if s.path().is_empty() { return }
     out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+S", .More { act: .Star }))
     if !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return }

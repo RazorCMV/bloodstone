@@ -198,6 +198,7 @@ fn State.read_draft(mut s: State, path: str, view: f32) needs { vault.Files } {
         .Ok(src) => {
             if known is .Some(i) {
                 if s.drafts[i].hear(.Some(src.clone())) is .Newer {
+                    s.keep_outgoing(i, .Some(src.clone()))
                     s.drafts[i].replace_all(src)
                     s.other_is_stale(path)
                 }
@@ -238,6 +239,7 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
         .Ok(src) => {
             if s.drafts[i].hear(.Some(src.clone())) is .Newer {
                 let spot = s.pane.reader.spot()
+                s.keep_outgoing(i, .Some(src.clone()))
                 s.drafts[i].replace_all(src)
                 s.show_draft(i, true)
                 s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints))

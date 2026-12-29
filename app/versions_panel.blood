@@ -1,0 +1,194 @@
+/// The panel with a note's versions: the list, and what changed since the chosen one.
+namespace bloodsidian
+
+priv fn State.past_wide(s: State) -> f32 { std.num.min(1080.0, s.width * 0.94) }
+priv fn State.past_inner(s: State) -> f32 { s.past_wide() - 2.0 * s.look.space.quick_pad }
+priv fn State.past_top(s: State) -> f32 { (s.height * 0.06).floor() }
+
+/// Below this width the list stands above the text and not beside it.
+priv fn State.past_is_stacked(s: State) -> bool { s.past_inner() < 620.0 }
+
+const PAST_LIST: f32 = 236.0
+
+/// How high the list and the text are together, between the head and the foot.
+priv fn State.past_high(s: State) -> f32 { std.num.max(s.height - 2.0 * s.past_top() - 2.0 * s.look.space.quick_pad - s.past_head() - s.look.text.hit.line - 2.0, 120.0).floor() }
+priv fn State.past_head(s: State) -> f32 { s.look.text.hit.line }
+
+fn State.past_list_high(s: State) -> f32 { if s.past_is_stacked() && s.more.past.part is .One { std.num.min(PAST_ROW * 4.0, (s.past_high() * 0.4).floor()) } else { s.past_high() } }
+
+/// The line above the text, which says what is compared.
+priv fn State.past_say(s: State) -> f32 { s.look.text.hit.line }
+
+/// The room for the text itself.
+fn State.past_view(s: State) -> f32 { std.num.max(s.past_high() - s.past_say() - (if s.past_is_stacked() { s.past_list_high() } else { 0.0 }), 40.0) }
+fn State.past_diff_wide(s: State) -> f32 { if s.past_is_stacked() { s.past_inner() } else { s.past_inner() - PAST_LIST - 10.0 } }
+
+fn draw_past_keys(p: Past, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, .More { act: .Past { act: if p.part is .One && p.gone { .Show { part: .Gone } } else { .Close } } })
+    v.key(.Up, plain, .More { act: .Past { act: .Step { down: false } } })
+    v.key(.Down, plain, .More { act: .Past { act: .Step { down: true } } })
+    v.key(.Enter, plain, .More { act: .Past { act: .Enter } })
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .More { act: .Past { act: .Copy } })
+    v.key(.PageDown, plain, .More { act: .Past { act: .Scroll { dy: 400.0 } } })
+    v.key(.Space, plain, .More { act: .Past { act: .Scroll { dy: 400.0 } } })
+    v.key(.PageUp, plain, .More { act: .Past { act: .Scroll { dy: -400.0 } } })
+}
+
+priv fn past_words(n: (u64, u64)) -> str {
+    let (added, removed) = n
+    if added == 0 && removed == 0 { return "no word changed" }
+    if removed == 0 { return "${count_of(added, "word")} added" }
+    if added == 0 { return "${count_of(removed, "word")} removed" }
+    "$added added, $removed removed"
+}
+
+/// A time inside a sentence.
+priv fn in_a_line(label: str) -> str { if label.starts_with("Today") || label.starts_with("Yesterday") { "${std.text.lower(label[0..1].clone())}${label[1..]}" } else { label.clone() } }
+
+/// What the foot says.
+priv fn State.past_hint(s: State) -> str {
+    let p = s.more.past
+    if !p.said.is_empty() { return p.said.clone() }
+    if !p.trouble.is_empty() { return p.trouble.clone() }
+    if p.part is .Gone { return if p.lost.is_empty() { "" } else { "Enter shows the versions of a note. Nothing is brought back yet." } }
+    if p.rows.is_empty() { return "" }
+    if s.past_is_stacked() { return "" }
+    if p.gone { "Enter makes the note again." } else { keys("Enter restores this version. Ctrl+Z takes it back.") }
+}
+
+fn draw_past(s: State, p: Past, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let (w, inner) = (s.past_wide(), s.past_inner())
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("past", ui.Box { h: .Fill, pad: ui.Insets { left: ((s.width - w) / 2.0).floor(), top: s.past_top() }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            let line = s.past_head()
+            v.stack("head", ui.Box { h: .Fixed(line) }) { mut v =>
+                let one = p.part is .One
+                let name = if one && p.gone { file_title(p.path) } else { "This note" }
+                let wide = std.num.min(s.kind.kit.width(name, look.text.small.size, .Body) + 24.0, 190.0)
+                if !s.path().is_empty() || p.gone { draw_quiet_on("one", s.kind.kit.cut(name, look.text.small.size, .Body, wide - 12.0), ui.Rect { x: 4.0, y: 4.0, w: wide, h: line - 8.0 }, one, look, mut v, .More { act: .Past { act: .Show { part: .One } } }) }
+                let x = if s.path().is_empty() && !p.gone { 4.0 } else { wide + 8.0 }
+                draw_quiet_on("gone", "Deleted notes", ui.Rect { x, y: 4.0, w: 112.0, h: line - 8.0 }, !one, look, mut v, .More { act: .Past { act: .Show { part: .Gone } } })
+                if one && !p.gone && s.past_diff_wide() >= 480.0 { draw_quiet_on("sides", "Side by side", ui.Rect { x: inner - 104.0, y: 4.0, w: 100.0, h: line - 8.0 }, p.sides, look, mut v, .More { act: .Past { act: .Sides } }) }
+            }
+            if p.part is .Gone { draw_past_list(s, p, inner, mut v) } else if s.past_is_stacked() {
+                draw_past_list(s, p, inner, mut v)
+                draw_past_text(s, p, mut v)
+            } else {
+                v.row("both", ui.Box { h: .Fixed(s.past_high()), gap: 10.0 }) { mut v =>
+                    draw_past_list(s, p, PAST_LIST, mut v)
+                    v.col("side", ui.Box { w: .Fixed(s.past_diff_wide()), h: .Fill }) { mut v => draw_past_text(s, p, mut v) }
+                }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(look.text.hit.line) }) { mut v =>
+                let h = look.text.hit.line - 8.0
+                let acts = p.part is .One && p.ready() && p.got.text is .Some(_)
+                let room = inner - 24.0 - if acts { 190.0 } else { 0.0 }
+                let bad = p.said.is_empty() && !p.trouble.is_empty()
+                let _ = v.paint_text(s.kind.kit.cut(s.past_hint(), look.text.small.size, .Body, room), mark_at(12.0, room + 8.0, theme.TextSize { size: look.text.small.size, line: look.text.hit.line }, rgb(if bad { c.removed } else { c.muted }), .Body))
+                if acts {
+                    draw_quiet_on("copy", "Copy", ui.Rect { x: inner - 184.0, y: 4.0, w: 60.0, h }, false, look, mut v, .More { act: .Past { act: .Copy } })
+                    draw_quiet_on("restore", if p.gone { "Bring back" } else { "Restore" }, ui.Rect { x: inner - 118.0, y: 4.0, w: 114.0, h }, true, look, mut v, .More { act: .Past { act: .Enter } })
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.More { act: .Past { act: .Close } }), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+priv fn draw_past_list(s: State, p: Past, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(s.past_list_high()), style: clip }) { mut v =>
+        let n = if p.part is .One { p.rows.len() } else { p.lost.len() }
+        if n == 0 {
+            let said = if p.listing || p.git { "Looking for versions…" } else if p.part is .Gone { "No deleted note has a version here." } else { "No versions yet." }
+            v.stack("none", ui.Box { h: .Fixed(PAST_ROW) }) { mut v => let _ = v.paint_text(said, mark_at(12.0, w - 16.0, theme.TextSize { size: look.text.found.size, line: PAST_ROW }, rgb(c.muted), .Body)) }
+        }
+        for i in p.first..std.num.min(p.first + s.past_rows(), n) {
+            let style = v.style(ui.Style { radius: look.space.row_corner, bg: if i == p.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)), transition: .Curve(gentle(look)), animate: true })
+            v.stack("r$i", ui.Box { h: .Fixed(PAST_ROW), style }) { mut v =>
+                v.on_click(.More { act: .Past { act: .Pick { row: i } } })
+                let (title, more, ink) = match p.part {
+                    .One => {
+                        let r = p.rows[i]
+                        let more = if !r.id.is_empty() { "git: ${r.title}" } else if r.words is .Some(n) { past_words(n) } else if r.oldest { "the oldest one kept" } else { "" }
+                        (past_time(r.at, s.days.today), more, if r.id.is_empty() { c.muted } else { c.link })
+                    }
+                    .Gone => {
+                        let g = p.lost[i]
+                        let folder = std.path.parent(g.path) ?? ""
+                        (file_title(g.path), "${past_time(g.seconds, s.days.today)}  ·  ${count_of(g.count, "version")}${if folder.is_empty() { "" } else { "  ·  $folder" }}", c.muted)
+                    }
+                }
+                let size = look.text.found.size
+                let _ = v.paint_text(s.kind.kit.cut(title, size, .Body, w - 24.0), ui.PaintText { at: ui.Rect { x: 12.0, y: 4.0, w: w - 16.0, h: size * 1.5 }, color: rgb(c.text), font: font(.Body, size) })
+                let low = look.text.small.size
+                let _ = v.paint_text(s.kind.kit.cut(more, low, .Body, w - 24.0), ui.PaintText { at: ui.Rect { x: 12.0, y: 24.0, w: w - 16.0, h: low * 1.5 }, color: rgb(ink), font: font(.Body, low) })
+            }
+        }
+    }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.More { act: .Past { act: .Wheel { down: dy > 0.0 } } }), _ => .Pass } }
+}
+
+/// What stands where the text would be, when there is none to show.
+priv fn State.past_empty(s: State, p: Past) -> str {
+    if p.rows.is_empty() { return if p.listing || p.git { "" } else { "Bloodstone keeps the text of a note before it changes it, and every five minutes while you write." } }
+    if !p.ready() { return "Reading…" }
+    if !p.got.trouble.is_empty() { return "Cannot show it: ${p.got.trouble}." }
+    if p.got.change is .None { return "This version is too long to be compared here. It can still be restored or copied." }
+    if p.got.same { return "The note says exactly this now." }
+    ""
+}
+
+priv fn draw_past_text(s: State, p: Past, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let (w, h) = (s.past_diff_wide(), s.past_view())
+    v.stack("say", ui.Box { w: .Fixed(w), h: .Fixed(s.past_say()) }) { mut v =>
+        if p.ready() && p.shown is .Some(r) && p.got.change is .Some(_) {
+            let label = past_time(r.at, s.days.today)
+            let said = if p.gone { "The note as it was: $label" } else if p.got.same { label } else { "Since ${in_a_line(label)}: ${past_words((p.got.added, p.got.removed))}" }
+            if p.got.cut { said = "$said. Only the first part is shown." }
+            let _ = v.paint_text(s.kind.kit.cut(said, look.text.small.size, .Bold, w - 24.0), mark_at(12.0, w - 16.0, theme.TextSize { size: look.text.small.size, line: s.past_say() }, rgb(c.text), .Bold))
+        }
+    }
+    let ground = v.style(ui.Style { bg: .Some(rgb(c.code_ground)), radius: look.space.corner, clip_children: true })
+    v.stack("text", ui.Box { w: .Fixed(w), h: .Fixed(h), style: ground }) { mut v =>
+        let empty = s.past_empty(p)
+        if !empty.is_empty() {
+            let _ = v.paint_text(empty, ui.PaintText { at: ui.Rect { x: 14.0, y: 12.0, w: w - 28.0, h: 80.0 }, color: rgb(c.muted), font: font(.Body, look.text.found.size) })
+            return
+        }
+        let .Some(d) = p.panel else { return }
+        let page = d.pages.get_view(0) ?? return
+        let at = ui.Rect { x: 0.0, y: 0.0, w, h }
+        for it in page.items { if !draw_item(d, it, .None, 1.0, it.y - p.top, at, s, (0.0, h), mut v) { break } }
+        for i in 0..page.items.len() {
+            let it = page.items.get_view(i) ?? break
+            let y = it.y - p.top
+            if it.fold is .Some(n) && y + it.h > 0.0 && y < h {
+                // A node cannot begin above the box it is in.
+                let low = std.num.max(y, 0.0)
+                let spot = ui.Rect { x: 0.0, y: low, w, h: y + it.h - low }
+                v.stack("f$n", around(spot)) { mut v => v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.More { act: .Past { act: .Unfold { at: n } } }) } }
+            }
+        }
+        if d.h > h {
+            let long = std.num.max(h * h / d.h, 24.0)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 5.0, y: (h - long) * p.top / (d.h - h), w: 3.0, h: long }, fill: rgb(c.strong_rule), radius: 1.5 })
+        }
+    }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.More { act: .Past { act: .Scroll { dy } } }), _ => .Pass } }
+}
