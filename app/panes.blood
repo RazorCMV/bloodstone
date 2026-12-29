@@ -89,12 +89,14 @@ pub fn State.keep_step(mut s: State) needs { vault.Files } {
 /// The pictures on both sides.
 pub fn State.pictures(s: State) -> Vec<str> {
     let out = s.pane.reader.pictures()
+    if s.peek.on { for p in s.peek.pane.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     if s.other is .Some(o) { for p in o.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     out
 }
 
 pub fn State.picture_changed(mut s: State, path: str) {
     s.pane.reader.picture_changed(path)
+    if s.peek.on { s.peek.pane.reader.picture_changed(path) }
     if s.other is .None { return }
     s.flip()
     s.pane.reader.picture_changed(path)
@@ -114,7 +116,7 @@ fn State.divide(mut s: State, x: f32) {
 /// A message that came from one side. Scrolling with the wheel works without moving the keyboard there.
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.other is .None || s.right == right { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Peek { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()
@@ -142,7 +144,7 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
                     if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else { draw_reader(s, p, mut v) }
                 }
                 v.on_input() { move e => note_input(s, p, e, gap) }
-                if s.shows_sections() { draw_sections(s, mut v) }
+                if s.shows_sections() { draw_around(s, s.look.space.sections, mut v) }
             }
         }
     }

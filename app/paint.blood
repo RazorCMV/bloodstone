@@ -180,7 +180,7 @@ priv fn put_links(p: rich.Placed, text: note.Text, at: Pen, row: u64, cell: u64,
         let r = p.runs[i]
         let .Some(m) = r.mark else { continue }
         let mark = text.marks.get_view(m.to_u64()) ?? continue
-        if mark.link is .None || mark.link is .Missing { continue }
+        if mark.link is .None { continue }
         let box = ui.Rect { x: at.x + r.x, y: at.y + r.line.to_f32() * p.line, w: r.w, h: p.line }
         let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(ui.Color.from_rgb(look.color.link, 0.12)), transition: .Curve(gentle(look)), animate: true })
         v.stack("l$cell-$i", around(box)) { mut v =>
@@ -192,8 +192,8 @@ priv fn put_links(p: rich.Placed, text: note.Text, at: Pen, row: u64, cell: u64,
                     .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) {
                         .Send(.Follow { row, cell, mark: m.to_u64(), tab: e.mods.cmd })
                     } else { .Take }
-                    .Move => if over { .Pass } else { .Send(.Over { on: true }) }
-                    .Leave => .Send(.Over { on: false })
+                    .Move => if over { .Pass } else { .Send(.Peek { act: .Rest { row, cell, mark: m.to_u64(), at: Spot { x: e.rect.x, y: e.rect.y, w: e.rect.w, h: e.rect.h }, held: e.mods.cmd } }) }
+                    .Leave => .Send(.Peek { act: .Off })
                     .Wheel { dy, .. } => .Send(.ScrollNote { dy })
                     _ => .Pass
                 }

@@ -148,7 +148,7 @@ fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
                 "v" => .Some(.Paste)
                 "z" => .Some(if m.shift { .Redo } else { .Undo })
                 "y" => .Some(.Redo)
-                "b" => .Some(.Wrap { sign: "**" })
+                "b" => if m.shift { .None } else { .Some(.Wrap { sign: "**" }) }
                 "i" => .Some(.Wrap { sign: "*" })
                 "s" => .Some(.Save)
                 "e" => if m.shift { .None } else { .Some(.Leave) }

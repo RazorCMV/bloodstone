@@ -45,6 +45,8 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
+        if s.run_around() { loaded = true }
+        if s.run_peek() { loaded = true }
         loaded
     }
 }
@@ -98,6 +100,16 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
             return
         }
         "drawer" => { s.drawer = true }
+        "links" | "tags" => {
+            s.sections = false
+            let _ = s.act_around(.Show { tab: if name == "tags" { .Tags } else { .Links } })
+            s.now += 1_000_000_000
+            return
+        }
+        "peek" => {
+            s.peek_for_picture()
+            return
+        }
         "graph" | "near" => {
             s.act_on_graph(.Open)
             if name == "near" { s.act_on_graph(.Near) }
@@ -248,7 +260,10 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         break
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
-    let _ = ready(mut s, sh)
+    for _ in 0..3 {
+        while ready(mut s, sh) {}
+        load_pictures_now(mut s, mut sh)
+    }
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)
     sh.screenshot(args.shot)

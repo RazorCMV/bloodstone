@@ -1,0 +1,100 @@
+/// A link to a note that does not exist yet makes that note, as in Obsidian.
+namespace bloodsidian
+
+/// Where a link stands: its block's first byte and text, the cell of a table or 0, and the mark in it.
+@derive(Eq, Show)
+pub struct LinkSpot { start: u64, plain: str, cell: u64, mark: u64 }
+
+/// The link at a mark of the open note, and the note it was written in.
+fn State.link_at(s: State, row: u64, cell: u64, mark: u64) -> Option<(note.Link, str)> {
+    if row >= s.pane.reader.rows.len() { return .None }
+    let block = s.pane.reader.rows[row].block
+    let b = s.pane.reader.page.note.blocks.get_view(block) ?? return .None
+    let text = if cell == 0 { b.text.clone() } else { b.cells.get_cloned(cell - 1) ?? return .None }
+    let m = text.marks.get_cloned(mark) ?? return .None
+    .Some((m.link, s.pane.reader.page.path_of(block)))
+}
+
+/// A link that leads nowhere was clicked. What it says is read again on the way to the disk.
+fn State.want_missing(mut s: State, row: u64, cell: u64, mark: u64) {
+    if row >= s.pane.reader.rows.len() { return }
+    let block = s.pane.reader.rows[row].block
+    let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
+    let plain = if cell == 0 { b.text.plain.clone() } else { b.cells[cell - 1].plain.clone() }
+    let spot = LinkSpot { start: b.start, plain, cell, mark }
+    s.jobs.push(.Grow { from: s.pane.reader.page.path_of(block), name: "", spot: .Some(spot) })
+}
+
+/// The name in a link that the page only knows as missing.
+priv fn State.name_at(s: State, from: str, at: LinkSpot) -> Option<str> needs { vault.Files } {
+    let src = if s.draft_at(from) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, from) { .Ok(t) => t, .Err(_) => return .None } }
+    for b in note.read(src).blocks {
+        if b.start != at.start { continue }
+        let text = if at.cell == 0 { b.text.clone() } else { b.cells.get_cloned(at.cell - 1) ?? continue }
+        if text.plain != at.plain { continue }
+        let m = text.marks.get_cloned(at.mark) ?? continue
+        match m.link {
+            .Note { target } => return .Some(index.split_target(target).name)
+            .Web { url } => return if index.aim_of(url) is .File { target } { .Some(target.name) } else { .None }
+            _ => return .None
+        }
+    }
+    .None
+}
+
+/// Where a new note called `name` goes, for a link in `from`. A name with folders starts at the vault.
+fn State.place_for(s: State, name: str, from: str) -> str {
+    if name.contains("/") { return name.clone() }
+    let folder = s.vault.note_folder(from)
+    if folder.is_empty() { name.clone() } else { "$folder/$name" }
+}
+
+/// Makes the note that a link asks for, and opens it. True when it was made.
+fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> bool needs { save.Notes, vault.Files } {
+    let want = name.clone()
+    if spot is .Some(at) {
+        let .Some(n) = s.name_at(from, at) else {
+            s.notice = "This address is not opened from a note."
+            return false
+        }
+        want = n
+    }
+    // It may have come in the meantime.
+    if s.lib.path_for(want, from) is .Some(p) {
+        if !vault.is_picture(p) { s.open(p, "", false) }
+        return false
+    }
+    let low = std.text.lower(want)
+    for end in [".pdf", ".canvas", ".base", ".mp3", ".mp4", ".mov", ".m4a", ".wav", ".webm", ".csv", ".txt", ".html", ".zip"] {
+        if low.ends_with(end) {
+            s.notice = "There is no file called $want in this vault."
+            return false
+        }
+    }
+    if vault.is_picture(want) {
+        s.notice = "There is no picture called $want in this vault."
+        return false
+    }
+    if !s.may_edit {
+        s.notice = "There is no note called $want, and this vault is open for reading only."
+        return false
+    }
+    let path = match path_from(s.place_for(want, from)) {
+        .Ok(p) => p
+        .Err(why) => {
+            s.notice = "Cannot make a note called $want: $why"
+            return false
+        }
+    }
+    let _ = save.Notes.folder(std.path.parent(path) ?? "")
+    let outcome = save.Notes.create(path, "")
+    let there = outcome is .Failed { why } && why.contains("exists")
+    if !(outcome is .Done) && !there {
+        s.say_failed("Cannot make this note", outcome)
+        return false
+    }
+    s.refresh(vault.list_all(s.lib.root))
+    s.open(path, "", false)
+    s.add_op(.Begin)
+    true
+}
