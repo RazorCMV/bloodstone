@@ -70,6 +70,11 @@ On one Apple silicon laptop, with the 26 demo notes:
   block quotes; code blocks with syntax highlighting.
 - Frontmatter properties at the top of notes. Click a property to edit it — only its value changes, so comments, order
   and quoting stay. "Add a property" adds a row.
+- **Tasks** (`Cmd+Shift+X`): every `- [ ]` of the vault, as overdue, today, next and without a date. It reads the signs of the
+  Tasks plugin (📅 ⏳ 🛫 ✅ 🔁 ⏫) and `[due:: 2026-12-31]`. Ticking changes one line, and `Cmd+Z` takes it back.
+- **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
+- **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them;
+  the rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
 - Daily and weekly notes (`Cmd+D`, `Cmd+Shift+D`), templates, and the vault's `.obsidian` settings for folders and
   note names. Settings are only read, never written.
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
@@ -179,6 +184,8 @@ text("In", years, "years")
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes |
+| `Cmd+Shift+X` | Tasks of all notes; there `Cmd+Enter` or `Cmd+L` ticks one, and `Cmd+Z` takes it back |
+| `Cmd+Shift+K` | Switch between board and Markdown |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |

@@ -79,6 +79,9 @@
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
+- **Tasks, month, boards:** `lib/note/tasks.blood` and `lib/note/board.blood` read them and return the smallest `Patch`es; `app/tasks.blood`,
+  `app/calendar.blood` and `app/board.blood` show them and change notes only through a `Draft`. `State.run_days` does their work before a
+  frame, and `State.days.today` is the day. `--show tasks|tasksdone|calendar|dragging|card|addcard`; a board needs only `--note "Summer board.md"`.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.
