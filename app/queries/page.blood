@@ -104,9 +104,15 @@ fn Page.tick_at(p: Page, block: u64) -> Option<dataview.Tick> {
     .None
 }
 
+/// What a click on a box in an answer does.
+fn tick_act(t: dataview.Tick) -> TasksAct { if t.why.is_empty() { .TurnAt { path: t.path.clone(), raw: t.raw.clone(), start: t.start } } else { .Say { why: t.why.clone() } } }
+
+/// How far a box reaches into the words when it is shown as it is written, such as `[✓]`.
+fn written_box(b: note.Block, look: theme.Theme) -> f32 { if b.marker is .Bullet { look.text.body.size * 1.6 } else { 0.0 } }
+
 /// Makes the box of a task in an answer clickable. It changes the note where the task is written.
 fn draw_found_tick(t: dataview.Tick, at: ui.Rect, mut v: ui.View<Msg>) {
-    let act: TasksAct = .TurnAt { path: t.path.clone(), raw: t.raw.clone(), start: t.start }
+    let act = tick_act(t)
     v.stack("found", around(at)) { mut v =>
         v.stack("on", within(at, ui.StyleId.none())) { mut v => v.on_click(.Tasks { act }) }
     }

@@ -92,13 +92,20 @@ test "an answer between words says what it leaves out" {
     assert k.show_inline(w, "this.file.name", 1).blocks[0].text.plain == "Many"
 }
 
-test "only boxes that a click can change are offered" {
+test "a box that no click can change is shown as it is written, and says why" {
     let (k, w) = small()
     let r = Run.new(read_query("TASK FROM \"Odd\"")?, 1)
     while k.work(w, mut r, 1000) {}
     let .Some(.Ok(f)) = r.done else { assert false; return }
     let a = k.show(w, f, 1)
-    assert a.ticks.len() == 1 && a.ticks[0].raw == "- [x] Read" && a.blocks.len() == 4
+    assert a.ticks.len() == 3
+    let (odd, read, bare) = (a.ticks[0].clone(), a.ticks[1].clone(), a.ticks[2].clone())
+    assert odd.why.contains("its letter [✓] is not a plain one") && a.blocks[odd.block].marker is .Bullet && a.blocks[odd.block].text.plain.starts_with("[✓] Reviewed")
+    assert read.raw == "- [x] Read" && read.why.is_empty() && a.blocks[read.block].marker is .Task { .. }
+    assert bare.why.contains("has no words")
+    // Dataview takes this letter for open, and the Tasks plugin was told that it is done.
+    k.states = [State { sign: "x", name: "Not yet", kind: .Todo }]
+    assert k.show(w, f, 1).ticks[1].why.contains("one thing for Dataview and another")
 }
 
 test "what is left when dividing" {

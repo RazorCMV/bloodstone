@@ -1,9 +1,9 @@
 /// Turns what a query found into blocks, as if they were written in the note. So they are drawn, wrapped and clicked like it.
 namespace dataview
 
-/// A task among the blocks, and where it is written.
+/// A task among the blocks, and where it is written. With `why` a click changes nothing, and only says that.
 @derive(Eq, Show)
-pub struct Tick { block: u64, path: str, start: u64, raw: str }
+pub struct Tick { block: u64, path: str, start: u64, raw: str, why: str = "" }
 
 @derive(Eq, Show)
 pub struct Answer { blocks: Vec<note.Block> = [], ticks: Vec<Tick> = [] }
@@ -221,7 +221,7 @@ priv fn Known.put_tasks(k: Known, w: base.World, mut p: Paper, rows: Vec<base.Va
     for r in rows {
         if left == 0 { return }
         if item_of(r) is .Some((at, n)) {
-            if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, named || at == this, mut p, mut left, mut out) }
+            if !k.has_above(seen, at, n) { k.put_item(w, at, n, false, 1, named || at == this, mut p, mut left, mut out) }
             continue
         }
         let r = under_fields(r)
@@ -243,8 +243,8 @@ priv fn is_note(w: base.World, v: base.Value) -> bool { v is .Link { to, home, .
 /// What is deeper than this is only said to be there.
 const DEEPEST_ITEM: u64 = 12
 
-/// An item with everything under it.
-priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, depth: u64, named: bool, mut p: Paper, mut left: u64, mut out: Answer) {
+/// An item with everything under it. With `chores` the settings of the Tasks plugin say what is done, and not Dataview.
+priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, chores: bool, depth: u64, named: bool, mut p: Paper, mut left: u64, mut out: Answer) {
     let t = k.item(at, n) ?? return
     if left == 0 || p.cut { return }
     left -= 1
@@ -252,16 +252,24 @@ priv fn Known.put_item(k: Known, w: base.World, at: u64, n: u64, depth: u64, nam
     if !named { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
     let line = plain("")
     p.put(mut line, words)
-    k.put_box(w, at, t, line, depth, t.is_done() || t.status == .Some("-"), mut out)
-    if depth < DEEPEST_ITEM { for c in t.kids { k.put_item(w, at, c, depth + 1, true, mut p, mut left, mut out) } } else if !t.kids.is_empty() { out.blocks.push(bullet(plain("… and what is under it"), depth + 1, .None)) }
+    k.put_box(w, at, t, line, depth, if chores { means_done(k.states, sign_of(t)) } else { t.is_done() || t.status == .Some("-") }, mut out)
+    if depth < DEEPEST_ITEM { for c in t.kids { k.put_item(w, at, c, chores, depth + 1, true, mut p, mut left, mut out) } } else if !t.kids.is_empty() { out.blocks.push(bullet(plain("… and what is under it"), depth + 1, .None)) }
 }
 
 priv fn Known.put_box(k: Known, w: base.World, at: u64, t: Item, text: note.Text, depth: u64, done: bool, mut out: Answer) {
-    let marker: note.Marker = if t.status is .Some(_) { .Task { done } } else { .Bullet }
-    // Only a box that a click can change is offered: the letter in some takes more than one byte.
-    if t.status is .Some(_) && note.task_at(t.raw, 0) is .Some(own) && !own.signs.text.is_empty() { out.ticks.push(Tick { block: out.blocks.len(), path: w.files[at].path.clone(), start: t.start, raw: t.raw.clone() }) }
-    out.blocks.push(bullet(text, depth, marker))
+    if t.status is .None { return out.blocks.push(bullet(text, depth, .Bullet)) }
+    let sign = sign_of(t)
+    let own = note.task_at(t.raw, 0)
+    let why = if own is .None { "This box is not changed here, because its letter [$sign] is not a plain one. Change it in the note." }
+    else if own is .Some(some) && some.signs.text.is_empty() { "This box is not changed here, because its task has no words. Change it in the note." }
+    else if means_done(k.states, sign) != done { "This task was left alone: the box [$sign] means one thing for Dataview and another in the settings of the Tasks plugin." }
+    else { "" }
+    out.ticks.push(Tick { block: out.blocks.len(), path: w.files[at].path.clone(), start: t.start, raw: t.raw.clone(), why })
+    // A box that no click can change is shown as it is written.
+    out.blocks.push(if own is .None { bullet(both(plain("[$sign] "), text), depth, .Bullet) } else { bullet(text, depth, .Task { done }) })
 }
+
+priv fn sign_of(t: Item) -> str { if t.status is .Some(c) { c.clone() } else { " " } }
 
 /// A link to where a task is written.
 priv fn Known.way_back(k: Known, w: base.World, at: u64, part: str) -> note.Text {
@@ -344,7 +352,7 @@ pub fn Known.show_chores(k: Known, w: base.World, q: Chores, c: Chored, this: u6
             if left == 0 || p.cut { break }
             let t = k.item(at, n) ?? continue
             if q.tree {
-                if !k.has_above(seen, at, n) { k.put_item(w, at, n, 1, q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks"), mut p, mut left, mut out) }
+                if !k.has_above(seen, at, n) { k.put_item(w, at, n, true, 1, q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks"), mut p, mut left, mut out) }
                 continue
             }
             left -= 1
@@ -353,9 +361,7 @@ pub fn Known.show_chores(k: Known, w: base.World, q: Chores, c: Chored, this: u6
             if !(q.short || q.hidden.contains("backlink") || q.hidden.contains("backlinks")) { words = both(both(words, plain("  ")), k.way_back(w, at, t.section)) }
             let shown = plain("")
             p.put(mut shown, words)
-            let sign: str = if t.status is .Some(c) { c.clone() } else { " " }
-            let state = k.state_of(sign)
-            k.put_box(w, at, t, shown, 1, state.kind is .Done | .Dropped, mut out)
+            k.put_box(w, at, t, shown, 1, means_done(k.states, sign_of(t)), mut out)
         }
     }
     if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks and groups are shown.")) }

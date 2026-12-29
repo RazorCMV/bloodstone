@@ -96,9 +96,30 @@ pub fn read_states(json: str) -> Result<Vec<State>, str> {
 }
 
 /// What the letter in a box stands for.
-fn Known.state_of(k: Known, sign: str) -> State {
-    for one in k.states { if one.sign == sign { return one.clone() } }
+fn Known.state_of(k: Known, sign: str) -> State { state_in(k.states, sign) }
+
+priv fn state_in(all: Vec<State>, sign: str) -> State {
+    for one in all { if one.sign == sign { return one.clone() } }
     usual_state(sign)
+}
+
+/// Whether a box with this letter is drawn as done.
+pub fn means_done(all: Vec<State>, sign: str) -> bool { state_in(all, sign).kind is .Done | .Dropped }
+
+/// Whether a task with this letter is done, so that a click opens it again with a space, and otherwise ends it with an `x`.
+/// When one of the two letters has no certain meaning it says why, and nothing may be written.
+pub fn after_click(states: Result<Vec<State>, str>, sign: str) -> Result<bool, str> {
+    let all = match states {
+        .Ok(some) => some.clone()
+        // These mean the same in every app.
+        .Err(why) => return if sign == " " || sign == "x" || sign == "X" { .Ok(sign != " ") } else { .Err(why.clone()) }
+    }
+    if state_in(all, sign).kind is .Plain { return .Err("the settings of the Tasks plugin say that the box [$sign] is no task") }
+    let done = means_done(all, sign)
+    let next: str = if done { " " } else { "x" }
+    let to = state_in(all, next).kind
+    if to is .Plain || (to is .Done) == done { return .Err("the settings of the Tasks plugin give the box [$next] another meaning") }
+    .Ok(done)
 }
 
 /// A date as Dataview was told to write it.

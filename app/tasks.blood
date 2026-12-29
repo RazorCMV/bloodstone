@@ -48,7 +48,7 @@ pub struct Tasks {
 }
 
 @derive(Eq, Show)
-pub enum TasksAct { Open, Close, Type { text: str }, Step { down: bool }, Scroll { dy: f32 }, Enter, Pick { row: u64 }, Turn { row: u64 }, TurnAt { path: str, raw: str, start: u64 }, TurnChosen, Finished, Undo, Edit { act: TaskEdit } }
+pub enum TasksAct { Open, Close, Type { text: str }, Step { down: bool }, Scroll { dy: f32 }, Enter, Pick { row: u64 }, Turn { row: u64 }, TurnAt { path: str, raw: str, start: u64 }, Say { why: str }, TurnChosen, Finished, Undo, Edit { act: TaskEdit } }
 
 const TEN_SECONDS: u64 = 10_000_000_000
 
@@ -158,6 +158,7 @@ fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
         .TurnAt { path, raw, start } => {
             if s.may_edit { s.tasks.jobs.push(Turning { path: path.clone(), raw: raw.clone(), start, nth: 0, when: .Someday, day: .None, found: true }) } else { s.notice = "This vault is open for reading only." }
         }
+        .Say { why } => { s.notice = why.clone() }
         .TurnChosen => {
             let row = s.tasks.chosen
             return s.act_on_tasks(.Turn { row })
@@ -224,11 +225,13 @@ fn State.tell_odd_rule(mut s: State, t: note.Task) {
     if t.has_odd_rule(s.days.today) { s.notice = "Ticked, but the rule “${t.signs.repeats}” or a day of this task was not understood, so no next one was made." }
 }
 
-/// Ticks a task that comes again in the note itself: the next one stands above it. False for every other task.
-fn State.turn_repeating(mut s: State, i: u64, start: u64) -> bool {
+/// Ticks a task that comes again in the note itself: the next one stands above it. False for every other task. One whose letter is
+/// not clear is left alone.
+fn State.turn_repeating(mut s: State, i: u64, start: u64) -> bool needs { vault.Files } {
     let src = s.drafts[i].doc.to_str()
     let t = note.task_at(src, note.line_around(src, start).0) ?? return false
     if t.signs.repeats.is_empty() || s.days.today <= 0 { return false }
+    match s.meant(t) { .Ok(m) => { t = m }, .Err(why) => { s.notice = why; return true } }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.turn(s.days.today, s.drafts[i].line_break())])
     s.tell_odd_rule(t)
     true
@@ -263,6 +266,7 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
             continue
         }
         let turns = t.what is .Turn
+        if turns { match s.meant(now) { .Ok(m) => { now = m }, .Err(why) => { s.notice = why; continue } } }
         // A task with another day goes where that belongs.
         if !turns { s.tasks.stays = [k.clone() for k in s.tasks.stays if !(k.path == t.path && k.nth == t.nth)] }
         let known = !turns || !s.tasks.on || s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
@@ -314,7 +318,8 @@ priv fn sooner(a: Listed, b: Listed) -> std.Ordering {
     std.Ord.cmp(a.nth, b.nth)
 }
 
-priv fn State.collect_tasks(mut s: State) {
+priv fn State.collect_tasks(mut s: State) needs { vault.Files } {
+    let letters = s.meanings()
     let out: Vec<Listed> = []
     let hides = "${s.vault.templates}/"
     for d in s.books.docs {
@@ -323,6 +328,8 @@ priv fn State.collect_tasks(mut s: State) {
         if !s.vault.templates.is_empty() && d.path.starts_with(hides) { continue }
         let nth: u64 = 0
         for t in note.tasks_of(d.text()) {
+            let t = t.clone()
+            if letters is .Ok(all) { t.done = dataview.means_done(all, t.raw[t.mark - t.start..t.mark - t.start + 1].clone()) }
             let (when, day) = t.time(s.days.today)
             for k in s.tasks.stays {
                 if k.path == d.path && k.nth == nth {

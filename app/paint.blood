@@ -329,7 +329,7 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
             v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.on_click(.Tick { start }) }
         }
     }
-    if s.may_edit && b.marker is .Task { .. } && r.page.tick_at(row.block) is .Some(t) { draw_found_tick(t, ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent, h: look.text.body.line }, mut v) }
+    if s.may_edit && !(b.marker is .None) && r.page.tick_at(row.block) is .Some(t) { draw_found_tick(t, ui.Rect { x: x - sp.list_indent, y, w: sp.list_indent + written_box(b, look), h: look.text.body.line }, mut v) }
 }
 
 /// The button in the corner of a code block.
