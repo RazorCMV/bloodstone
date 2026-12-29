@@ -139,3 +139,72 @@ priv fn click_until_asked(mut s: State, n: u64) -> bool {
     }
     false
 }
+
+/// The canvas as it will be saved, also while a card is written.
+priv fn board_text(s: State) -> str { if s.draft_at("b.canvas") is .Some(i) { s.drafts[i].doc.to_str() } else { "" } }
+
+test "a tick stays when its card is written in before the next frame" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let s = desk_with(DESK)
+        assert click_until_asked(mut s, 0)
+        s.write_card(0, false)
+        tell(mut s, .Edit { op: .Type { text: "!" } })
+        let done = DESK.replace("- [ ] water 🔁 every day 📅 2026-12-16\\n", "- [ ] water 🔁 every day 📅 2026-12-17\\n- [x] water 🔁 every day 📅 2026-12-16 ✅ 2026-12-16\\n")
+        assert board_text(s) == done.replace("[[None yet]]", "[[None yet]]!") && s.notice.is_empty()
+        // Undo in the card takes back the letter, and then the tick.
+        tell(mut s, .Edit { op: .Undo })
+        assert board_text(s) == done
+        tell(mut s, .Edit { op: .Undo })
+        assert board_text(s) == DESK
+        // What was typed before a tick in the same card stays too. Undo left the cursor at the first task.
+        tell(mut s, .Edit { op: .Type { text: "?" } })
+        s.shelf.own.push(OwnTick { path: "b.canvas", id: "a", raw: "- [ ] dig", start: note.tasks_of(s.drafts[s.draft_at(card_place("b.canvas", "a")) ?? 0].doc.to_str())[1].start })
+        tell(mut s, .Edit { op: .Type { text: "!" } })
+        assert board_text(s) == DESK.replace("- [ ] dig", "- [x] dig").replace("- [ ] water", "- [ ] ?!water")
+    }
+}
+
+test "a tick in one of two cards with the same id changes neither, and says why" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let twin = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] dig\",\"x\":0,\"y\":0,\"width\":500,\"height\":300},{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] dig\",\"x\":600,\"y\":0,\"width\":400,\"height\":300}],\"edges\":[]}"
+        let s = desk_with(twin)
+        assert click_until_asked(mut s, 1)
+        tell(mut s, .Noted)
+        assert s.notice.contains("same id") && draft_text(s) == twin && (on_disk("/e/b.canvas") ?? "") == twin
+    }
+}
+
+const TABLE: str = "views:\n  - type: table\n    name: T\n    order:\n      - file.name\n      - x\n"
+
+test "ticks, cells and columns go along when their folder or file moves in the same moment" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        for whole in [true, false] {
+            put("/e/Boat/c.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] dig\",\"x\":0,\"y\":0,\"width\":500,\"height\":300}],\"edges\":[]}")
+            for name in ["shown", "found", "cell"] { put("/e/Boat/$name.md", "---\nx: 1\n---\n- [ ] $name\n") }
+            put("/e/Boat/t.base", TABLE)
+            let s = desk("One")
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            s.refresh(vault.list_all("/e"))
+            tell(mut s, .Noted)
+            s.shelf.own.push(OwnTick { path: "Boat/c.canvas", id: "a", raw: "- [ ] dig", start: 0 })
+            s.shelf.ticks.push(CardTick { path: "Boat/shown.md", raw: "- [ ] shown", start: 13 })
+            s.tasks.jobs.push(Turning { path: "Boat/found.md", raw: "- [ ] found", start: 13, nth: 0, when: .Someday, day: .None, found: true })
+            s.bases.edits.push(CellEdit { path: "Boat/cell.md", name: "x", was: .Some("1"), text: "2" })
+            s.bases.wishes.push(ColumnWish { path: "Boat/t.base", src: TABLE, view: 0, order: .Some(["note.x", "file.name"]), sort: .None })
+            // A base has no new name of its own, but it goes with its folder.
+            if whole { s.jobs.push(.Rename { from: "Boat", to: "Ship", undo: [] }) } else {
+                for name in ["c.canvas", "shown.md", "found.md", "cell.md"] { s.jobs.push(.Rename { from: "Boat/$name", to: "Ship/$name", undo: [] }) }
+            }
+            // As in the window: files move before the frame is made ready.
+            let _ = s.run_jobs()
+            for _ in 0..3 { tell(mut s, .Noted) }
+            let _ = s.run_cells()
+            for _ in 0..3 { tell(mut s, .Noted) }
+            assert (on_disk("/e/Ship/c.canvas") ?? "").contains("- [x] dig")
+            assert (on_disk("/e/Ship/shown.md") ?? "").contains("- [x] shown") && (on_disk("/e/Ship/found.md") ?? "").contains("- [x] found")
+            assert (on_disk("/e/Ship/cell.md") ?? "").contains("x: 2") && (!whole || (on_disk("/e/Ship/t.base") ?? TABLE) != TABLE) && on_disk("/e/Boat/c.canvas") is .None
+            for name in ["c.canvas", "shown.md", "found.md", "cell.md"] { let _ = save.Notes.trash("Ship/$name") }
+            let _ = save.Notes.trash("Ship/t.base")
+        }
+    }
+}

@@ -620,3 +620,25 @@ test "a scene takes every key, also when it shows nearly nothing" {
         }
     }
 }
+
+test "a change of a drawing goes along when its folder moves in the same moment" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Boat/z.excalidraw", ART)
+            let s = drawing_desk("d.excalidraw")
+            s.refresh(vault.list_all("/e"))
+            s.open("Boat/z.excalidraw", "", false)
+            load_all(mut s)
+            if !s.pane.easel.edit { tell(mut s, .Sketch { act: .Edit }) }
+            s.wish_sketch(.Move { ids: ["c"], dx: 9.0, dy: 7.0 })
+            s.jobs.push(.Rename { from: "Boat", to: "Ship", undo: [] })
+            // As in the window: files move before the frame is made ready.
+            let _ = s.run_jobs()
+            let _ = s.run_sketches()
+            for _ in 0..3 { tell(mut s, .Noted) }
+            assert on_disk("/e/Boat/z.excalidraw") is .None && s.path() == "Ship/z.excalidraw"
+            let art = read_back("Ship/z.excalidraw")
+            assert art.elements.len() == 3 && art.elements[2].at.x == 609.0 && art.elements[2].at.y == 7.0
+        }
+    }
+}
