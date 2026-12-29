@@ -3,7 +3,7 @@ namespace bloodsidian
 
 /// What an edit was, so that undo takes back whole words and not letters.
 @derive(Copy, Eq)
-priv enum Doing { Nothing, Typing, Erasing }
+pub enum Doing { Nothing, Typing, Erasing, Card }
 
 /// One entry for each entry in the document's own history. Edits with the same `group` are undone together.
 @derive(Copy)
@@ -37,6 +37,8 @@ pub struct Draft {
     trouble: str = ""
     /// What agents wrote, while nobody changed it since.
     marked: Vec<(u64, u64)> = []
+    /// It is the text of a card, which is kept in the canvas and has no file.
+    card: Option<CardOf> = .None
     priv defined: bool
     priv trail: Vec<Trail> = []
     priv undone: Vec<Trail> = []
@@ -57,13 +59,13 @@ const RETRY_NS: u64 = 5_000_000_000
 const KEEP_NS: u64 = 300_000_000_000
 
 pub fn Draft.new(path: str, src: str) -> Draft {
-    let n = note.read(src)
+    let n = if sheet_of(path) is .Note { note.read(src) } else { note.Note {} }
     Draft { path: path.clone(), sel: ui.doc.Selection { anchor: n.front, caret: n.front }, note: move n, defined: src.contains("]:"), disk: src.clone(), doc: ui.doc.Document.new(src.clone(), UNDO) }
 }
 
 pub fn Draft.text(d: Draft) -> view str from { d } { d.doc.text() }
 
-pub fn Draft.is_dirty(d: Draft) -> bool { d.doc.text() != d.disk }
+pub fn Draft.is_dirty(d: Draft) -> bool { d.card is .None && d.doc.text() != d.disk }
 
 /// Whether the tab should say that something is not on disk.
 pub fn Draft.needs_care(d: Draft) -> bool { d.clash is .Some(_) || !d.trouble.is_empty() }
@@ -84,6 +86,7 @@ pub fn Draft.go(mut d: Draft, at: u64, extend: bool) {
 
 /// Takes the note's text again after the document changed.
 priv fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
+    if !(sheet_of(d.path) is .Note) { return }
     let c = note.Change { at: delta.at, deleted: delta.deleted_len, inserted: delta.inserted_len }
     let src = d.doc.to_str()
     d.note.reread(src, c, d.defined)
@@ -504,14 +507,15 @@ pub fn Draft.swap(mut d: Draft, from: u64, to: u64, text: str) {
     d.doing = .Nothing
 }
 
-/// Does several changes, which must be in order, as one step for undo. The cursor stays at its words.
-pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>) {
+/// Does several changes, which must be in order, as one step for undo. The cursor stays at its words. Changes that
+/// follow each other with `.Card` are one step together.
+pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>, doing: Doing = .Nothing) {
     if edits.is_empty() { return }
     let src = d.doc.to_str()
     let (from, to) = (edits[0].from, edits[edits.len() - 1].to)
     if to > src.len() { return }
     let was = d.sel
-    d.begin(.Nothing)
+    d.begin(doing)
     d.put(from, to, index.apply(src[0..to].clone(), edits)[from..].clone())
     if d.trail.is_empty() { return }
     let (a, b) = (was.anchor, was.caret)
@@ -522,10 +526,11 @@ pub fn Draft.change(mut d: Draft, edits: Vec<index.Edit>) {
     }
     d.sel = ui.doc.Selection { anchor: a, caret: b }
     d.trail[d.trail.len() - 1].after = d.sel
-    d.doing = .Nothing
+    d.doing = doing
 }
 
 pub fn Draft.may_undo(d: Draft) -> bool { !d.trail.is_empty() }
+pub fn Draft.may_redo(d: Draft) -> bool { !d.undone.is_empty() }
 
 /// Replaces a part as `swap` does, for an agent. What it wrote is marked.
 pub fn Draft.agent_swap(mut d: Draft, from: u64, to: u64, text: str) {

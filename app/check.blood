@@ -243,6 +243,7 @@ pub fn check_vault(args: Args) -> bool needs { std.sys.Env, std.sys.Clock, ui.Wi
             refused += 1
             say("  ${s.tree.entries[i].path}: ${s.pane.reader.message}")
         }
+        if !s.pane.canvas.why.is_empty() { say("  ${s.tree.entries[i].path}: ${s.pane.canvas.why}") }
         if s.pane.reader.rows.len() > most {
             most = s.pane.reader.rows.len()
             longest = i

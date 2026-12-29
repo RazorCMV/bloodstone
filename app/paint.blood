@@ -76,7 +76,7 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
     }
 }
 
-priv fn rule(x: f32, y: f32, w: f32, color: u32, look: theme.Theme, mut v: ui.View<Msg>) {
+fn rule(x: f32, y: f32, w: f32, color: u32, look: theme.Theme, mut v: ui.View<Msg>) {
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: look.space.rule }, fill: rgb(color) })
 }
 
@@ -85,7 +85,7 @@ priv fn faint_rule(x: f32, y: f32, w: f32, color: u32, look: theme.Theme, mut v:
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: look.space.rule }, fill: ui.Color.from_rgb(color, 0.5) })
 }
 
-priv fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let size = look.text.body
     let w = look.space.list_indent
     let mark = mark_at(right - w, w, size, rgb(look.color.muted), .Body)
@@ -114,7 +114,7 @@ priv fn draw_marker(b: note.Block, right: f32, y: f32, look: theme.Theme, mut v:
 }
 
 /// Draws the part of a quote, callout or embedded note that lies behind row `at`.
-priv fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let s = look.space
     let c = look.color
     let span = r.spans[g]
@@ -153,7 +153,7 @@ priv fn draw_group(r: Reader, g: u64, at: u64, row: Row, height: f32, look: them
 }
 
 /// The grounds of added and removed lines in a diff. They span the block, also where a long line wraps.
-priv fn draw_diff_lines(p: rich.Placed, b: note.Block, x: f32, y: f32, w: f32, top: f32, bottom: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+fn draw_diff_lines(p: rich.Placed, b: note.Block, x: f32, y: f32, w: f32, top: f32, bottom: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let (first, end) = lines_in_view(p, y, top, bottom)
     for line in first..end {
         // The first letter of the source line says what it is.
@@ -202,8 +202,7 @@ priv fn put_links(p: rich.Placed, text: note.Text, at: Pen, row: u64, cell: u64,
     }
 }
 
-priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, mut v: ui.View<Msg>) {
-    let look = s.look
+priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pane, look: theme.Theme, mut v: ui.View<Msg>) {
     let kind = s.kind
     let c = look.color
     let sp = look.space
@@ -389,8 +388,9 @@ fn draw_agent_marks(s: State, p: Pane, gap: f32, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>) {
-    let look = s.look
+/// `worn` is the look of a card, when the text is one.
+pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>, worn: Option<theme.Theme> = .None) {
+    let look = worn ?? s.look
     let r = p.reader
     if !r.message.is_empty() {
         v.stack("message", ui.Box { h: .Fill }) { mut v =>
@@ -406,8 +406,8 @@ pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>) {
             let see = seen_in_steps(p, i, s)
             let style = if see > 0.0 && see < 1.0 { v.style(ui.Style { opacity: see }) } else { ui.StyleId.none() }
             v.stack("b$i", ui.Box { h: .Fixed(ui.engine.points(r.list.rows.height(i))), style }) { mut v =>
-                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, mut v) }
-                if i == 0 { draw_props(s, r, 0.0, mut v) }
+                if see > 0.0 && i < r.rows.len() && r.rows[i].laid { draw_block(r, i, r.rows[i], r.page.note.blocks[r.rows[i].block], s, p, look, mut v) }
+                if i == 0 && r.snug is .None { draw_props(s, r, 0.0, mut v) }
             }
         }
     }

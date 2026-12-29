@@ -5,7 +5,7 @@ namespace bloodsidian
 pub fn gentle(look: theme.Theme) -> ui.motion.Spring { ui.motion.Spring { duration: look.motion.gentle, bounce: 0.0 } }
 
 /// A small text button.
-priv fn draw_tool(key: str, label: str, w: f32, on: bool, look: theme.Theme, mut v: ui.View<Msg>, move msg: Msg) {
+fn draw_tool(key: str, label: str, w: f32, on: bool, look: theme.Theme, mut v: ui.View<Msg>, move msg: Msg) {
     let c = look.color
     let size = look.text.small
     let style = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.panel)), transition: .Curve(gentle(look)), animate: true })
@@ -91,7 +91,7 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
             let label = match p.reveal { .Some(q) => "${q.step + 1} of ${p.reader.steps + 1}", .None => "Step by step" }
             draw_tool("steps", label, STEPS_WIDE, p.reveal is .Some(_), look, mut v, .Reveal { act: .Toggle })
         }
-        if s.may_show_sections() && s.shows("sections") { draw_tool("sections", "Sections", tool, s.sections, look, mut v, .Sections) }
+        if p.sheet() is .Note && s.may_show_sections() && s.shows("sections") { draw_tool("sections", "Sections", tool, s.sections, look, mut v, .Sections) }
     }
 }
 

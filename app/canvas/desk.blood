@@ -1,0 +1,389 @@
+/// A canvas on show: what it holds, which part of it is seen, and what the pointer does to it.
+namespace bloodsidian
+
+/// Which part of a canvas is seen: the point in the middle, and how large everything is.
+@derive(Copy)
+pub struct Camera { x: f32 = 0.0, y: f32 = 0.0, scale: f32 = 1.0 }
+
+/// The card that a text belongs to while it is written. `said` is what the canvas has of it.
+pub struct CardOf { canvas: str, id: str, said: str, fresh: bool = false }
+
+/// What a card shows. `made` and `z` say whether its page and its rows are ready, and for which size.
+pub struct Card {
+    id: str
+    what: canvas.What
+    title: str = ""
+    made: bool = false
+    /// The text it was made from, for cards that show a note.
+    src: str = ""
+    why: str = ""
+    reader: Reader
+    z: f32 = 0.0
+}
+
+/// What the pointer holds.
+@derive(Copy, Eq)
+pub enum Hold {
+    Nothing
+    Ground { x: f32, y: f32 }
+    /// The chosen cards, moved by `dx`, `dy`.
+    Cards { x: f32, y: f32, dx: f32, dy: f32 }
+    /// The corner or side of card `node`: how each side moves with the pointer.
+    Edge { node: u64, left: bool, top: bool, right: bool, bottom: bool, at: canvas.Area }
+    /// A new line from a side of a card. `to` is the card it would reach.
+    Line { from: u64, side: canvas.Side, x: f32, y: f32, to: Option<u64> }
+}
+
+pub struct Desk {
+    board: canvas.Board = canvas.Board {}
+    ready: bool = false
+    /// Why the file cannot be shown.
+    why: str = ""
+    cam: Camera = Camera {}
+    fit: bool = true
+    cards: Vec<Card> = []
+    chosen: Vec<u64> = []
+    line: Option<u64> = .None
+    over: Option<u64> = .None
+    hold: Hold = .Nothing
+    /// Where the pointer went down, and whether it moved since.
+    down: canvas.Spot = canvas.Spot {}
+    moved: bool = false
+    /// The path of the draft that holds the text of the card being written.
+    writing: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub enum CanvasAct {
+    Down { x: f32, y: f32, clicks: u32, more: bool }
+    Move { x: f32, y: f32 }
+    Up
+    Leave
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Grow { by: f32 }
+    Fit
+    Enter
+    LetGo
+    Delete
+    Nudge { x: f32, y: f32 }
+    AddText
+    AddFile
+    AddGroup
+    Paint { color: Option<canvas.Color> }
+}
+
+const FAR: f32 = 0.05
+const CLOSE: f32 = 3.0
+/// Below this size the text of cards cannot be read, so only their titles are shown.
+const READABLE: f32 = 0.42
+/// Cards stand on a grid of this step, as in Obsidian.
+const STEP: f32 = 20.0
+const LEAST_W: f32 = 80.0
+const LEAST_H: f32 = 40.0
+/// How near the pointer must be to a side, a line or a knob.
+const REACH: f32 = 9.0
+
+pub fn Pane.sheet(p: Pane) -> Sheet { sheet_of(p.path()) }
+
+/// The pictures this side shows.
+pub fn Pane.pictures(p: Pane) -> Vec<str> {
+    let out = p.reader.pictures()
+    for f in p.canvas.board.files() { if vault.is_picture(f) && !out.contains(f) { out.push(f.clone()) } }
+    for c in p.canvas.cards { for f in c.reader.pictures() { if !out.contains(f) { out.push(f.clone()) } } }
+    out
+}
+
+fn Pane.picture_changed(mut p: Pane, path: str) {
+    p.reader.picture_changed(path)
+    for c in mut p.canvas.cards { c.reader.picture_changed(path) }
+}
+
+fn step(v: f32) -> f32 { (v / STEP + if v < 0.0 { -0.5 } else { 0.5 }).trunc() * STEP }
+
+priv fn first_words(text: str) -> str {
+    for b in note.read(text).blocks { if !b.text.plain.trim_view().is_empty() { return b.text.plain.lines()[0].trim() } }
+    ""
+}
+
+/// What a card is called when it is seen from afar.
+fn title_of(w: canvas.What) -> str {
+    match w {
+        .Text { text } => first_words(text)
+        .File { path, part } => if part.is_empty() { file_title(path) } else { "${file_title(path)} › ${part.replace("#", "").replace("^", "")}" }
+        .Link { url } => {
+            let rest = url.replace("https://", "").replace("http://", "")
+            rest[0..rest.find("/") ?? rest.len()].clone()
+        }
+        .Group { label, .. } => label.clone()
+        .Other { name } => name.clone()
+    }
+}
+
+/// Shows another version of the file. What was chosen stays chosen, and cards that say the same keep their layout.
+fn Desk.take(mut d: Desk, src: str) {
+    if d.ready && src == d.board.src {
+        // The notes on the cards may say something else now.
+        for c in mut d.cards { if c.what is .File { .. } { c.made = false } }
+        return
+    }
+    let fresh = match canvas.read(src) {
+        .Ok(b) => move b
+        .Err(t) => {
+            d.board = canvas.Board { src: src.clone() }
+            d.cards = []
+            d.chosen = []
+            d.line = .None
+            d.over = .None
+            d.hold = .Nothing
+            d.ready = true
+            d.why = "Cannot show this canvas: line ${t.line} is damaged. ${t.why}"
+            return
+        }
+    }
+    let was: std.Map<str, u64> = std.Map.new()
+    for i in 0..d.cards.len() { was.insert(d.cards[i].id.clone(), i) }
+    let cards: Vec<Card> = []
+    let place: std.Map<str, u64> = std.Map.new()
+    for n in fresh.nodes {
+        place.insert(n.id.clone(), cards.len())
+        let card = Card { id: n.id.clone(), what: n.what.clone(), title: title_of(n.what), reader: Reader.say("") }
+        if was.lookup(n.id) is .Some(i) && d.cards[i].what == n.what { std.mem.swap(mut card, mut d.cards[i]) }
+        cards.push(move card)
+    }
+    let chosen: Vec<u64> = []
+    for i in d.chosen { if i < d.board.nodes.len() && place.lookup(d.board.nodes[i].id) is .Some(j) { chosen.push(j) } }
+    let line: Option<u64> = .None
+    if d.line is .Some(i) && i < d.board.edges.len() {
+        let id = d.board.edges[i].id.clone()
+        line = fresh.edge_called(id)
+    }
+    // What is held would no longer be the same card.
+    if fresh.nodes.len() != d.board.nodes.len() {
+        d.hold = .Nothing
+        d.over = .None
+    }
+    d.board = move fresh
+    d.cards = move cards
+    d.chosen = move chosen
+    d.line = line
+    d.ready = true
+    d.why = ""
+}
+
+/// Where node `n` is now, also while it is moved.
+fn Desk.area(d: Desk, n: u64) -> canvas.Area {
+    let at = d.board.nodes[n].at
+    match d.hold {
+        .Cards { dx, dy, .. } => if d.moved && d.goes_along(n) { canvas.Area { x: at.x + dx, y: at.y + dy, ..at } } else { at }
+        .Edge { node, at: new, .. } => if node == n { new } else { at }
+        _ => at
+    }
+}
+
+/// Whether node `n` moves with the chosen ones.
+priv fn Desk.goes_along(d: Desk, n: u64) -> bool {
+    if d.chosen.contains(n) { return true }
+    for g in d.chosen { if d.board.nodes[g].is_group() && d.board.with_inside(g).contains(n) { return true } }
+    false
+}
+
+/// Everything that moves when the chosen cards do, each once.
+fn Desk.moving(d: Desk) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for g in d.chosen { for n in d.board.with_inside(g) { if !out.contains(n) { out.push(n) } } }
+    out
+}
+
+/// A point of the canvas in the pane, and the other way round. `w` and `h` are the size of the pane.
+fn Camera.shown(c: Camera, p: canvas.Spot, w: f32, h: f32) -> canvas.Spot { canvas.Spot { x: (p.x - c.x) * c.scale + w / 2.0, y: (p.y - c.y) * c.scale + h / 2.0 } }
+fn Camera.under(c: Camera, x: f32, y: f32, w: f32, h: f32) -> canvas.Spot { canvas.Spot { x: (x - w / 2.0) / c.scale + c.x, y: (y - h / 2.0) / c.scale + c.y } }
+fn Camera.rect(c: Camera, a: canvas.Area, w: f32, h: f32) -> ui.Rect {
+    let p = c.shown(canvas.Spot { x: a.x, y: a.y }, w, h)
+    ui.Rect { x: p.x, y: p.y, w: a.w * c.scale, h: a.h * c.scale }
+}
+
+fn meets(r: ui.Rect, w: f32, h: f32) -> bool { r.x < w && r.y < h && r.x + r.w > 0.0 && r.y + r.h > 0.0 }
+
+/// The room of a canvas on one side of the window.
+fn State.canvas_room(s: State, right: bool) -> (f32, f32) { (std.num.max(s.pane_box(right).1, 1.0), std.num.max(s.height - s.look.space.tabs, 1.0)) }
+
+/// How much of the pane the buttons at the bottom take.
+fn State.bar_room(s: State) -> f32 { s.look.text.hit.line + 2.0 * s.look.space.sidebar_pad }
+
+/// Shows all of the canvas, but nothing larger than it is.
+fn State.fit_canvas(mut s: State) {
+    let (w, h) = s.canvas_room(s.right)
+    s.pane.canvas.fit = false
+    let .Some(b) = s.pane.canvas.board.bounds() else {
+        s.pane.canvas.cam = Camera {}
+        return
+    }
+    let (edge, bar) = (if s.is_slim() { 16.0f32 } else { 48.0f32 }, s.bar_room())
+    let scale = std.num.clamp(std.num.min((w - 2.0 * edge) / b.w, (h - 2.0 * edge - bar) / b.h), FAR, 1.0)
+    s.pane.canvas.cam = Camera { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 + bar / 2.0 / scale, scale }
+}
+
+/// Makes everything larger or smaller. What is at the point stays there.
+fn State.zoom_canvas(mut s: State, x: f32, y: f32, by: f32) {
+    let (w, h) = s.canvas_room(s.right)
+    let was = s.pane.canvas.cam
+    let scale = std.num.clamp(was.scale * by, FAR, CLOSE)
+    let p = was.under(x, y, w, h)
+    s.pane.canvas.cam = Camera { x: p.x - (x - w / 2.0) / scale, y: p.y - (y - h / 2.0) / scale, scale }
+}
+
+/// Moves the view just far enough to show an area.
+fn State.reveal_area(mut s: State, a: canvas.Area) {
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.canvas.cam
+    let r = cam.rect(a, w, h)
+    let edge: f32 = 12.0
+    let low = h - s.bar_room()
+    let dx = if r.x < edge || r.w > w - 2.0 * edge { r.x - edge } else if r.x + r.w > w - edge { r.x + r.w - w + edge } else { 0.0 }
+    let dy = if r.y < edge || r.h > low - 2.0 * edge { r.y - edge } else if r.y + r.h > low - edge { r.y + r.h - low + edge } else { 0.0 }
+    s.pane.canvas.cam = Camera { x: cam.x + dx / cam.scale, y: cam.y + dy / cam.scale, scale: cam.scale }
+}
+
+/// Takes in the text of the canvas at `path`.
+fn State.show_board(mut s: State, path: str, src: str) {
+    if s.pane.canvas.writing is .None {
+        s.pane.reader = Reader.say("")
+        s.pane.reader.page.path = path.clone()
+    }
+    if !s.pane.canvas.ready && s.cameras.get_cloned(path) is .Some(cam) {
+        s.pane.canvas.cam = cam
+        s.pane.canvas.fit = false
+    }
+    s.pane.canvas.take(src)
+}
+
+/// Opens a canvas for reading only.
+fn State.read_canvas(mut s: State, path: str) needs { vault.Files } {
+    match vault.read_note(s.lib.root, path) {
+        .Ok(src) => s.show_board(path, src)
+        .Err(why) => { s.pane.reader = Reader.say(cannot_show(why)) }
+    }
+}
+
+/// Reads what the visible cards show. A canvas may hold hundreds of notes, so the others wait.
+fn State.tend_canvas(mut s: State) needs { vault.Files } {
+    if !(s.pane.sheet() is .Canvas) || !s.pane.canvas.ready { return }
+    if s.pane.canvas.fit { s.fit_canvas() }
+    let (w, h) = s.canvas_room(s.right)
+    let home = s.path()
+    for i in 0..s.pane.canvas.cards.len() {
+        if s.pane.canvas.cards[i].what is .File { path, .. } && s.draft_at(path) is .Some(d) && s.drafts[d].doc.text() != s.pane.canvas.cards[i].src { s.pane.canvas.cards[i].made = false }
+        if s.pane.canvas.cards[i].made || !meets(s.pane.canvas.cam.rect(s.pane.canvas.area(i), w, h), w, h) { continue }
+        s.pane.canvas.cards[i].made = true
+        let what = s.pane.canvas.cards[i].what.clone()
+        match what {
+            .Text { text } => s.fill_card(i, make_page(note.read(text), home, s.lib, .None, mut s.inside))
+            .File { path, part } => {
+                if vault.is_picture(path) { continue }
+                if !(sheet_of(path) is .Note) {
+                    s.pane.canvas.cards[i].why = "A canvas. Click its name to open it."
+                    continue
+                }
+                let src = if s.draft_at(path) is .Some(d) { s.drafts[d].doc.to_str() } else {
+                    match vault.read_note(s.lib.root, path) {
+                        .Ok(text) => text
+                        .Err(_) => {
+                            s.pane.canvas.cards[i].why = "This note is not in the vault."
+                            continue
+                        }
+                    }
+                }
+                if src == s.pane.canvas.cards[i].src && !s.pane.canvas.cards[i].reader.rows.is_empty() { continue }
+                s.pane.canvas.cards[i].src = src.clone()
+                s.pane.canvas.cards[i].why = ""
+                let page = make_page(note.read(src), path, s.lib, .None, mut s.inside)
+                let name = if part.starts_with("#") { part[1..].clone() } else { part.clone() }
+                if !name.is_empty() {
+                    match page.note.find_part(name) {
+                        .Some((from, to)) => { page.note.blocks = [page.note.blocks[n].clone() for n in from..to] }
+                        .None => { s.pane.canvas.cards[i].why = "There is no part called ${name.replace("^", "")} in this note." }
+                    }
+                }
+                // The name of the note stands above it already.
+                let twice = page.note.blocks.len() > 1 && page.note.blocks[0].kind is .Heading { level } && level == 1 && page.note.blocks[0].text.plain == file_title(path)
+                if twice { page.note.blocks = [b.clone() for b in page.note.blocks[1..]] }
+                s.fill_card(i, move page)
+            }
+            _ => ()
+        }
+    }
+}
+
+priv fn State.fill_card(mut s: State, i: u64, move page: Page) {
+    s.pane.canvas.cards[i].z = 0.0
+    if page.note.blocks.is_empty() {
+        s.pane.canvas.cards[i].reader = Reader.say("")
+        if s.pane.canvas.cards[i].what is .File { .. } && s.pane.canvas.cards[i].why.is_empty() { s.pane.canvas.cards[i].why = "This note is empty." }
+        return
+    }
+    s.pane.canvas.cards[i].reader = Reader.open(move page, 100.0, s.look)
+}
+
+/// How high the title above a card's text is, at full size.
+fn head_of(w: canvas.What) -> f32 { if w is .File { .. } | .Link { .. } { theme.CARD_HEAD } else { 0.0 } }
+
+/// Where the text of a card is in the card, in points of the screen.
+fn text_box(at: ui.Rect, what: canvas.What, z: f32) -> ui.Rect {
+    let head = head_of(what) * z
+    ui.Rect { x: theme.CARD_PAD * z, y: head, w: std.num.max(at.w - 2.0 * theme.CARD_PAD * z, 1.0), h: std.num.max(at.h - head, 1.0) }
+}
+
+/// The look before that of a card was put on.
+pub struct Worn { look: theme.Theme }
+
+priv fn State.wear_size(mut s: State, z: f32) -> Worn {
+    let bare = Worn { look: s.look.clone() }
+    s.look = bare.look.scaled(z)
+    bare
+}
+
+/// While a card is written, its text is laid out in the size of the card.
+fn State.wear_card(mut s: State) -> Option<Worn> {
+    if s.pane.canvas.writing is .None { return .None }
+    let z = s.pane.canvas.cam.scale
+    .Some(s.wear_size(z))
+}
+
+fn State.take_off(mut s: State, bare: Option<Worn>) {
+    let .Some(w) = bare else { return }
+    s.look = w.look.clone()
+}
+
+/// Another look was put on, so every card is laid out again.
+fn State.redress_cards(mut s: State) {
+    s.leave_card()
+    for c in mut s.pane.canvas.cards { c.z = 0.0 }
+}
+
+/// Lays out the text of the visible cards, in the size they have now.
+fn State.prepare_canvas(mut s: State) needs { Ruler } {
+    if !(s.pane.sheet() is .Canvas) || !s.pane.canvas.ready { return }
+    if s.pane.canvas.fit { s.fit_canvas() }
+    let (w, h) = s.canvas_room(s.right)
+    let z = s.pane.canvas.cam.scale
+    let cards: Vec<Card> = []
+    std.mem.swap(mut cards, mut s.pane.canvas.cards)
+    let bare = s.wear_size(z)
+    for i in 0..cards.len() {
+        let at = s.pane.canvas.cam.rect(s.pane.canvas.area(i), w, h)
+        if !meets(at, w, h) { continue }
+        let picture = match cards[i].what { .File { path, .. } => path.clone(), .Group { picture, .. } => picture.clone(), _ => "" }
+        if vault.is_picture(picture) && s.lib.index.paths.contains(picture) { s.pics.want(picture) }
+        if z < READABLE || cards[i].reader.rows.is_empty() { continue }
+        let box = text_box(at, cards[i].what, z)
+        if cards[i].z != z {
+            cards[i].z = z
+            cards[i].reader.snug = .Some(theme.CARD_PAD * z * if head_of(cards[i].what) > 0.0 { 0.6 } else { 0.8 })
+            cards[i].reader.dress(box.h, s.look)
+        }
+        cards[i].reader.prepare(box.w, box.h, s.pics, s.kind, s.look)
+        cards[i].reader.want_pictures(mut s.pics)
+    }
+    s.take_off(.Some(bare))
+    std.mem.swap(mut cards, mut s.pane.canvas.cards)
+}

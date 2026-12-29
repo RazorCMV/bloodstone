@@ -4,6 +4,9 @@ namespace bloodsidian
 @derive(Eq, Show)
 pub enum Question {
     New
+    NewCanvas
+    /// The words on a line, the name of a group or the address of a link, on the open canvas.
+    Label { path: str, id: str, line: bool }
     Rename { path: str }
     Delete { path: str }
     /// A property that the open note does not have yet.
@@ -58,8 +61,9 @@ fn State.ask(mut s: State, q: Question) {
         kind: kinds.find_index() { k => std.text.lower(file_title(k)) == "note" } ?? 0
         kinds: move kinds
         text: match q {
-            .New => if folder.is_empty() { "" } else { "$folder/" }
-            .Rename { path } => path[0..path.len() - 3].clone()
+            .New | .NewCanvas => if folder.is_empty() { "" } else { "$folder/" }
+            .Label { id, line, .. } => s.label_now(id, line)
+            .Rename { path } => without_ending(path)
             .Delete { .. } | .NewProperty => ""
             .Number { .. } | .Run { .. } => ""
             .Property { at, .. } => match s.pane.reader.props.get_view(at) { .Some(p) => p.value.shown(), .None => "" }
@@ -84,12 +88,12 @@ fn State.step_ask(mut s: State, down: bool) {
 }
 
 /// What was typed as a path in the vault, or why it cannot be one.
-pub fn path_from(text: str) -> Result<str, str> {
+pub fn path_from(text: str, end: str = ".md") -> Result<str, str> {
     let name = text.trim()
     if name.is_empty() || name.ends_with("/") { return .Err("Type a name.") }
     // Letters that links cannot hold, or that other systems refuse in names.
     for c in ["\\", ":", "*", "?", "\"", "<", ">", "|", "#", "^", "[", "]"] { if name.contains(c) { return .Err("A name cannot contain $c") } }
-    let path = if std.text.lower(name).ends_with(".md") { name } else { "$name.md" }
+    let path = if std.text.lower(name).ends_with(end) { name } else { "$name$end" }
     if save.is_plain(path) { .Ok(path) } else { .Err("This name cannot be used.") }
 }
 
@@ -132,14 +136,18 @@ fn State.answer(mut s: State) -> bool {
         s.ask.trouble = "This is not a number."
         return false
     }
-    match path_from(s.ask.text) {
+    if q is .Label { path, id, line } {
+        s.set_label(path, id, line, s.ask.text.clone())
+        return true
+    }
+    match path_from(s.ask.text, match q { .NewCanvas => ".canvas", .Rename { path } => ending_of(path), _ => ".md" }) {
         .Err(why) => {
             s.ask.trouble = why
             false
         }
         .Ok(to) => {
             if s.tree.find(to) is .Some(_) && !(q is .Rename { path } && path == to) {
-                s.ask.trouble = "There is already a note with this name."
+                s.ask.trouble = "There is already a ${if sheet_of(to) is .Canvas { "canvas" } else { "note" }} with this name."
                 return false
             }
             match q {
@@ -232,7 +240,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
     for job in move jobs {
         match job {
             .Create { path, template } => {
-                let outcome = save.Notes.create(path, s.text_from(template, path))
+                let outcome = save.Notes.create(path, if sheet_of(path) is .Canvas { "{}" } else { s.text_from(template, path) })
                 if outcome is .Done {
                     changed = true
                     s.refresh(vault.list_all(s.lib.root))
@@ -284,6 +292,7 @@ fn State.say_failed(mut s: State, what: str, outcome: save.Outcome) {
 
 /// Whether a save of this note is still to come. It is asked for at once.
 fn State.waits_for(mut s: State, path: str) -> bool {
+    if s.leaves_card(path) { return true }
     let i = s.draft_at(path) ?? return false
     if s.drafts[i].sending is .Some(_) { return true }
     if !s.drafts[i].is_dirty() || s.drafts[i].needs_care() { return false }
@@ -302,7 +311,7 @@ priv fn State.take_theirs(mut s: State, path: str, beside: bool) -> bool needs {
     let .Some(c) = s.drafts[i].clash.clone() else { return false }
     let mine = s.drafts[i].doc.to_str()
     if beside {
-        if spare_copy(path, mine) is .Some(copy) { s.notice = "Your version is now the note ${file_title(copy)}." } else {
+        if spare_copy(path, mine) is .Some(copy) { s.notice = "Your version is now called ${file_title(copy)}." } else {
             s.notice = "Cannot make a second note, so nothing was changed."
             return false
         }
@@ -461,6 +470,8 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
     })
     let (title, hint) = match q {
         .New => ("New note", if s.ask.kinds.is_empty() { "Enter makes the note. A folder in front, such as Projects/Name, puts it there." } else { "Enter makes the note. The arrow keys choose a template." })
+        .NewCanvas => ("New canvas", "Enter makes it. A folder in front, such as Projects/Name, puts it there.")
+        .Label { line, id, .. } => s.label_words(id, line)
         .Rename { .. } => ("Rename or move", s.rename_hint())
         .NewProperty => ("Add a property", "A name, a colon and a value, such as status: seed. Enter adds it.")
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")

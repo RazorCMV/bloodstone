@@ -1,0 +1,36 @@
+/// What a tab can show besides notes, told by how a file's name ends. A new kind of file is named here and in `lib/vault`.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum Sheet { Note, Canvas }
+
+pub fn sheet_of(path: str) -> Sheet { if std.text.lower(path).ends_with(".canvas") { .Canvas } else { .Note } }
+
+/// The ending of a file that can be written, or that of a note.
+fn ending_of(path: str) -> str { save.ending(path) ?? ".md" }
+
+/// A path without `.md` or another ending that the app knows.
+fn without_ending(path: str) -> str { path[0..path.len() - (save.ending(path) ?? "").len()].clone() }
+
+/// Everything a tab can show: the notes, and then the others.
+fn State.openable(s: State) -> Vec<str> {
+    let out = s.notes()
+    for p in s.lib.others { out.push(p.clone()) }
+    out
+}
+
+/// What the small sign beside a name says. A note has none.
+fn sheet_sign(path: str) -> str { match sheet_of(path) { .Canvas => "canvas", .Note => "" } }
+
+/// Things that only a note can do. True when the message ends here, because the open tab shows something else.
+fn State.is_for_notes(mut s: State, msg: Msg) -> bool {
+    if s.pane.sheet() is .Note || s.pane.canvas.writing is .Some(_) { return false }
+    let what = match msg {
+        .Here { act: .Open { .. } } => "Finding words"
+        .Reveal { .. } => "Step by step"
+        .Ask { question: .NewProperty } => "Properties"
+        _ => return false
+    }
+    s.notice = "$what works in notes only."
+    true
+}

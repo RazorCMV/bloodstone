@@ -45,9 +45,11 @@ priv fn State.wear(mut s: State, changes: Vec<theme.Change>, text: str) -> Resul
     s.find.stale = true
     let view = s.note_view()
     s.pane.reader.dress(view, s.look)
+    s.redress_cards()
     if s.other is .Some(_) {
         s.flip()
         s.pane.reader.dress(view, s.look)
+        s.redress_cards()
         s.flip()
     }
     s.touched = true

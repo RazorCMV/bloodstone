@@ -62,20 +62,23 @@ pub fn draw_conflict(s: State, p: Pane, c: Clash, mut v: ui.View<Msg>) {
     let look = s.look
     let i = s.draft_at(p.reader.page.path) ?? return
     let gone = c.theirs is .None
-    let (mine, theirs) = compare(s.drafts[i].doc.to_str(), c.theirs ?? "", 3)
-    let w = std.num.max(p.reader.width, 120.0)
+    let on_canvas = sheet_of(s.drafts[i].path) is .Canvas
+    let what = if on_canvas { "canvas" } else { "note" }
+    let (a, b) = (s.drafts[i].doc.to_str(), c.theirs.clone() ?? "")
+    let (mine, theirs) = if on_canvas { compare(canvas_in_words(a), canvas_in_words(b), 3) } else { compare(a, b, 3) }
+    let w = std.num.max(s.note_width(), 120.0)
     let half = (w - look.space.sidebar_pad) / 2.0
     v.col("conflict", ui.Box { h: .Fill, pad: ui.Insets { top: look.space.note_top } }) { mut v =>
         v.stack("title", ui.Box { h: .Fixed(look.text.heading3.line) }) { mut v =>
-            let _ = v.paint_text(if gone { "Another program deleted this note" } else { "Another program changed this note" }, mark_at(0.0, w, look.text.heading3, rgb(look.color.text), .Bold))
+            let _ = v.paint_text("Another program ${if gone { "deleted" } else { "changed" }} this $what", mark_at(0.0, w, look.text.heading3, rgb(look.color.text), .Bold))
         }
         v.stack("why", ui.Box { h: .Fixed(look.text.small.line) }) { mut v =>
-            let _ = v.paint_text("You typed in it at the same time. Nothing is saved until you choose. The other version is kept as a backup.", mark_at(0.0, w, look.text.small, rgb(look.color.muted), .Body))
+            let _ = v.paint_text("You changed it at the same time. Nothing is saved until you choose. The other version is kept as a backup.", mark_at(0.0, w, look.text.small, rgb(look.color.muted), .Body))
         }
         v.row("choices", ui.Box { h: .Fixed(look.text.hit.line + look.space.sidebar_pad), gap: look.space.sidebar_pad }) { mut v =>
             draw_choice("mine", "Keep mine", "1", look, mut v, .Settle { choice: .Mine })
             draw_choice("theirs", if gone { "Let it go" } else { "Use the other" }, "2", look, mut v, .Settle { choice: .Theirs })
-            if !gone { draw_choice("both", "Keep both notes", "3", look, mut v, .Settle { choice: .Both }) }
+            if !gone { draw_choice("both", "Keep both", "3", look, mut v, .Settle { choice: .Both }) }
         }
         v.row("sides", ui.Box { h: .Fill, gap: look.space.sidebar_pad }) { mut v =>
             draw_side("a", "Yours", mine, half, look.color.added, look.color.added_ground, look, mut v)

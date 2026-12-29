@@ -98,6 +98,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
             return
         }
         "drawer" => { s.drawer = true }
+        "canvas" | "card" | "group" | "line" | "write" | "far" | "badcanvas" => return s.show_canvas(name)
         "graph" | "near" => {
             s.act_on_graph(.Open)
             if name == "near" { s.act_on_graph(.Near) }

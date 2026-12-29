@@ -1,15 +1,17 @@
 /// A note ready to be shown: its links are checked, and other notes and pictures are put in their places.
 namespace bloodsidian
 
-/// The vault as links see it. Notes come first in `index`, then pictures.
-pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0 }
+/// The vault as links see it. Notes come first in `index`, then pictures, then `others`: what else a tab can show.
+pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [] }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
     let paths: Vec<str> = []
     for e in all.entries { if e.kind is .Note { paths.push(e.path.clone()) } }
     let notes = paths.len()
     for p in all.pictures { paths.push(p.clone()) }
-    Library { root: root.clone(), index: index.Index.new(paths), notes }
+    let others = [e.path.clone() for e in all.entries if e.kind is .File]
+    for p in others { paths.push(p.clone()) }
+    Library { root: root.clone(), index: index.Index.new(paths), notes, others }
 }
 
 /// The path a link leads to, or nothing.
@@ -66,7 +68,7 @@ priv fn find_embed(target: str, from: str, lib: Library) -> Found {
         .Web { url } => .Nothing { why: "Pictures from the web are not loaded: $url" }
         .Refused { .. } => .Nothing { why: "Cannot show $target here." }
         .File { target: t } => match lib.path_for(t.name, from) {
-            .Some(path) => if vault.is_picture(path) { .Picture { path } } else { .Note { path, part: t.part } }
+            .Some(path) => if vault.is_picture(path) { .Picture { path } } else if sheet_of(path) is .Note { .Note { path, part: t.part } } else { .Nothing { why: "${file_title(path)} is a canvas. A link opens it." } }
             .None => .Nothing { why: "There is no file called ${t.name} in this vault." }
         }
     }
@@ -150,10 +152,10 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
     }
 }
 
-/// A note's name without its folders and `.md`.
+/// A file's name without its folders and ending.
 pub fn file_title(path: str) -> str {
     let name = std.path.file_name(path) ?? path.clone()
-    if std.text.lower(name).ends_with(".md") { name[0..name.len() - 3].clone() } else { name }
+    without_ending(name)
 }
 
 /// The part of the note that is shown as it is written.

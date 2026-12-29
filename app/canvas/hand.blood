@@ -1,0 +1,527 @@
+/// What the pointer, keys and commands do to a canvas.
+namespace bloodsidian
+
+fn State.act_on_canvas(mut s: State, act: CanvasAct) {
+    if !(s.pane.sheet() is .Canvas) || !s.pane.canvas.ready || !s.pane.canvas.why.is_empty() { return }
+    let was = s.pane.canvas.cam
+    let writes = s.may_edit && s.open_or_card_clash() is .None
+    match act {
+        .Down { x, y, clicks, more } => s.canvas_down(x, y, clicks, more, writes)
+        .Move { x, y } => s.canvas_move(x, y)
+        .Up => s.canvas_up()
+        .Leave => { if s.pane.canvas.hold is .Nothing { s.pane.canvas.over = .None } }
+        .Wheel { x, y, dx, dy, zoom } => s.canvas_wheel(x, y, dx, dy, zoom)
+        .Grow { by } => {
+            s.leave_card()
+            let (w, h) = s.canvas_room(s.right)
+            s.zoom_canvas(w / 2.0, h / 2.0, by)
+        }
+        .Fit => {
+            s.leave_card()
+            s.fit_canvas()
+        }
+        .LetGo => {
+            s.leave_card()
+            s.pane.canvas.hold = .Nothing
+            s.pane.canvas.chosen = []
+            s.pane.canvas.line = .None
+        }
+        .Enter => s.enter_card(writes)
+        _ => { if writes { s.change_by(act) } }
+    }
+    let cam = s.pane.canvas.cam
+    if cam.x != was.x || cam.y != was.y || cam.scale != was.scale { s.cameras.insert(s.path(), cam) }
+}
+
+/// The conflict of the canvas in the open tab.
+priv fn State.open_or_card_clash(s: State) -> Option<Clash> {
+    let i = s.draft_at(s.path()) ?? return .None
+    s.drafts[i].clash.clone()
+}
+
+/// The topmost card at a point of the canvas, or else the group.
+priv fn Desk.any_at(d: Desk, p: canvas.Spot) -> Option<u64> { match d.node_at(p, false) { .Some(n) => .Some(n), .None => d.node_at(p, true) } }
+
+/// The card at a point, or one that nearly reaches it, because the knobs stand a little outside.
+priv fn Desk.near_card(d: Desk, p: canvas.Spot) -> Option<u64> {
+    if d.node_at(p, false) is .Some(n) { return .Some(n) }
+    let r = REACH / d.cam.scale
+    d.board.nodes.find_index() { n => !n.is_group() && canvas.Area { x: n.at.x - r, y: n.at.y - r, w: n.at.w + 2.0 * r, h: n.at.h + 2.0 * r }.has(p.x, p.y) }
+}
+
+/// The topmost card or group at a point of the canvas.
+priv fn Desk.node_at(d: Desk, p: canvas.Spot, groups: bool) -> Option<u64> {
+    let n = d.board.nodes.len()
+    for i in 0..n {
+        let at = n - 1 - i
+        if d.board.nodes[at].is_group() == groups && d.board.nodes[at].at.has(p.x, p.y) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn Desk.line_at(d: Desk, p: canvas.Spot) -> Option<u64> {
+    let reach = REACH / d.cam.scale
+    let best: Option<u64> = .None
+    let least = reach
+    for i in 0..d.board.edges.len() {
+        let far = d.board.curve(d.board.edges[i]).far(p.x, p.y)
+        if far <= least {
+            least = far
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+const SIDES: [canvas.Side; 4] = [.Top, .Right, .Bottom, .Left]
+
+/// The knob of a chosen card, or of the one under the pointer, that a new line is pulled from.
+priv fn Desk.knob_at(d: Desk, p: canvas.Spot) -> Option<(u64, canvas.Side)> {
+    let reach = REACH / d.cam.scale
+    for n in d.with_knobs() {
+        for side in SIDES {
+            let k = d.board.nodes[n].at.side(side)
+            if std.f32.abs(k.x - p.x) <= reach && std.f32.abs(k.y - p.y) <= reach { return .Some((n, side)) }
+        }
+    }
+    .None
+}
+
+fn Desk.with_knobs(d: Desk) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if d.chosen.len() == 1 { out.push(d.chosen[0]) }
+    if d.over is .Some(n) && n < d.board.nodes.len() && !d.board.nodes[n].is_group() && !out.contains(n) { out.push(n) }
+    out
+}
+
+/// The sides of the only chosen card that the pointer would pull: left, top, right, bottom.
+priv fn Desk.border_at(d: Desk, p: canvas.Spot) -> Option<Hold> {
+    if d.chosen.len() != 1 { return .None }
+    let a = d.board.nodes[d.chosen[0]].at
+    let r = REACH / d.cam.scale
+    if p.x < a.x - r || p.x > a.right() + r || p.y < a.y - r || p.y > a.bottom() + r { return .None }
+    let (left, top) = (std.f32.abs(p.x - a.x) <= r, std.f32.abs(p.y - a.y) <= r)
+    let (right, bottom) = (!left && std.f32.abs(p.x - a.right()) <= r, !top && std.f32.abs(p.y - a.bottom()) <= r)
+    if left || top || right || bottom { .Some(.Edge { node: d.chosen[0], left, top, right, bottom, at: a }) } else { .None }
+}
+
+priv fn State.canvas_down(mut s: State, x: f32, y: f32, clicks: u32, more: bool, writes: bool) {
+    s.leave_card()
+    let (w, h) = s.canvas_room(s.right)
+    let p = s.pane.canvas.cam.under(x, y, w, h)
+    s.pane.canvas.down = canvas.Spot { x, y }
+    s.pane.canvas.moved = false
+    s.pane.canvas.hold = .Ground { x, y }
+    if writes && clicks == 1 {
+        if s.pane.canvas.knob_at(p) is .Some((from, side)) {
+            s.pane.canvas.hold = .Line { from, side, x: p.x, y: p.y, to: .None }
+            return
+        }
+        if s.pane.canvas.border_at(p) is .Some(hold) {
+            s.pane.canvas.hold = hold
+            return
+        }
+    }
+    let card = s.pane.canvas.node_at(p, false)
+    let line: Option<u64> = if card is .None { s.pane.canvas.line_at(p) } else { .None }
+    if line is .Some(e) {
+        s.pane.canvas.chosen = []
+        s.pane.canvas.line = .Some(e)
+        if clicks == 2 { s.enter_card(writes) }
+        return
+    }
+    let .Some(n) = s.pane.canvas.any_at(p) else {
+        s.pane.canvas.line = .None
+        if clicks == 2 && writes { s.add_text(p) } else if clicks == 1 && !more { s.pane.canvas.chosen = [] }
+        return
+    }
+    s.pane.canvas.line = .None
+    if more {
+        if s.pane.canvas.chosen.contains(n) { s.pane.canvas.chosen.retain() { c => c != n } } else { s.pane.canvas.chosen.push(n) }
+        return
+    }
+    if !s.pane.canvas.chosen.contains(n) { s.pane.canvas.chosen = [n] }
+    if clicks == 2 {
+        s.pane.canvas.hold = .Nothing
+        // Twice on a group is a new card in it, but on its name it is another name.
+        if s.pane.canvas.board.nodes[n].is_group() && writes && p.y > s.pane.canvas.board.nodes[n].at.y + REACH / s.pane.canvas.cam.scale { s.add_text(p) } else { s.enter_card(writes) }
+        return
+    }
+    if writes { s.pane.canvas.hold = .Cards { x: p.x, y: p.y, dx: 0.0, dy: 0.0 } }
+}
+
+priv fn State.canvas_move(mut s: State, x: f32, y: f32) {
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.canvas.cam
+    let p = cam.under(x, y, w, h)
+    if s.pane.canvas.hold is .Nothing {
+        if s.pane.canvas.knob_at(p) is .None { s.pane.canvas.over = s.pane.canvas.near_card(p) }
+        return
+    }
+    let from = s.pane.canvas.down
+    // A hand that shakes a little still clicks.
+    if !s.pane.canvas.moved && std.f32.abs(x - from.x) + std.f32.abs(y - from.y) < 5.0 { return }
+    s.pane.canvas.moved = true
+    match s.pane.canvas.hold {
+        .Ground { x: a, y: b } => {
+            s.pane.canvas.cam = Camera { x: cam.x - (x - a) / cam.scale, y: cam.y - (y - b) / cam.scale, scale: cam.scale }
+            s.pane.canvas.hold = .Ground { x, y }
+        }
+        .Cards { x: a, y: b, .. } => {
+            if s.pane.canvas.chosen.is_empty() { return }
+            // The first card goes to the grid, and the others keep their distance.
+            let at = s.pane.canvas.board.nodes[s.pane.canvas.chosen[0]].at
+            s.pane.canvas.hold = .Cards { x: a, y: b, dx: step(at.x + p.x - a) - at.x, dy: step(at.y + p.y - b) - at.y }
+        }
+        .Edge { node, left, top, right, bottom, .. } => {
+            let a = s.pane.canvas.board.nodes[node].at
+            let (l, t, r, b) = (a.x, a.y, a.right(), a.bottom())
+            if left { l = std.num.min(step(p.x), r - LEAST_W) }
+            if right { r = std.num.max(step(p.x), l + LEAST_W) }
+            if top { t = std.num.min(step(p.y), b - LEAST_H) }
+            if bottom { b = std.num.max(step(p.y), t + LEAST_H) }
+            s.pane.canvas.hold = .Edge { node, left, top, right, bottom, at: canvas.Area { x: l, y: t, w: r - l, h: b - t } }
+        }
+        .Line { from: n, side, .. } => {
+            let to = s.pane.canvas.any_at(p)
+            // A line inside a group does not lead to the group around its own card.
+            let around = to is .Some(t) && (t == n || (s.pane.canvas.board.nodes[t].is_group() && s.pane.canvas.board.nodes[t].at.holds(s.pane.canvas.board.nodes[n].at)))
+            s.pane.canvas.hold = .Line { from: n, side, x: p.x, y: p.y, to: if around { .None } else { to } }
+        }
+        .Nothing => ()
+    }
+}
+
+priv fn State.canvas_up(mut s: State) {
+    let hold = s.pane.canvas.hold
+    let moved = s.pane.canvas.moved
+    let along = s.pane.canvas.moving()
+    s.pane.canvas.hold = .Nothing
+    s.pane.canvas.moved = false
+    match hold {
+        .Cards { dx, dy, .. } => {
+            if !moved {
+                s.click_title()
+                return
+            }
+            let all: Vec<(u64, canvas.Area)> = []
+            for n in along {
+                let at = s.pane.canvas.board.nodes[n].at
+                all.push((n, canvas.Area { x: at.x + dx, y: at.y + dy, ..at }))
+            }
+            s.change_canvas(s.pane.canvas.board.place(all))
+        }
+        .Edge { node, at, .. } => { if moved { s.change_canvas(s.pane.canvas.board.place([(node, at)])) } }
+        .Line { from, side, x, y, to } => {
+            if !moved { return }
+            if to is .Some(t) {
+                let id = s.pane.canvas.board.free_id(s.now)
+                let end = near_side(s.pane.canvas.board.nodes[t].at, x, y)
+                s.change_canvas(s.pane.canvas.board.connect(id, from, side, t, end))
+                s.pane.canvas.chosen = []
+                s.pane.canvas.line = .Some(s.pane.canvas.board.edges.len() - 1)
+                return
+            }
+            // Let go over nothing: a new card stands there, on the line.
+            let a = canvas.Area { w: NEW_W, h: NEW_H }
+            let (px, py) = match side { .Right => (x, y - a.h / 2.0), .Left => (x - a.w, y - a.h / 2.0), .Bottom => (x - a.w / 2.0, y), .Top => (x - a.w / 2.0, y - a.h) }
+            let n = s.add_node(.Text { text: "" }, canvas.Area { x: step(px), y: step(py), ..a }) ?? return
+            s.change_canvas(s.pane.canvas.board.connect(s.pane.canvas.board.free_id(s.now + 1), from, side, n, side.across()), .Card)
+            s.write_card(n, true)
+        }
+        .Ground { .. } => { if !moved { s.click_title() } }
+        .Nothing => ()
+    }
+}
+
+/// The side of a card that is nearest to a point.
+fn near_side(a: canvas.Area, x: f32, y: f32) -> canvas.Side {
+    let best: canvas.Side = .Left
+    let least = std.f32.abs(x - a.x)
+    for (side, far) in [(canvas.Side.Right, std.f32.abs(a.right() - x)), (canvas.Side.Top, std.f32.abs(y - a.y)), (canvas.Side.Bottom, std.f32.abs(a.bottom() - y))] {
+        if far < least {
+            least = far
+            best = side
+        }
+    }
+    best
+}
+
+/// A click on the name of a note opens it, and on an address the browser.
+priv fn State.click_title(mut s: State) {
+    let (w, h) = s.canvas_room(s.right)
+    let (at, z) = (s.pane.canvas.down, s.pane.canvas.cam.scale)
+    let p = s.pane.canvas.cam.under(at.x, at.y, w, h)
+    let n = s.pane.canvas.node_at(p, false) ?? return
+    let area = s.pane.canvas.board.nodes[n].at
+    let head = head_of(s.pane.canvas.board.nodes[n].what)
+    if head == 0.0 || p.y > area.y + head || z < READABLE { return }
+    if s.pane.canvas.board.nodes[n].what is .File { path, .. } && vault.is_picture(path) { return }
+    // Beside the words the title is a place to take hold of the card.
+    if p.x > area.x + theme.CARD_PAD + s.kind.kit.width(s.pane.canvas.cards[n].title, s.look.text.body.size, .Bold) + 8.0 { return }
+    s.open_node(n)
+}
+
+/// Opens what a card leads to.
+priv fn State.open_node(mut s: State, n: u64) {
+    match s.pane.canvas.board.nodes[n].what.clone() {
+        .File { path, part } => {
+            if vault.is_picture(path) { return }
+            if s.tree.find(path) is .None {
+                s.notice = "There is no file $path in this vault."
+                return
+            }
+            s.open(path, if part.starts_with("#") { part[1..].clone() } else { part }, false)
+        }
+        .Link { url } => { if index.aim_of(url) is .Web { url: safe } { s.errands.url = safe.clone() } }
+        _ => ()
+    }
+}
+
+priv fn State.canvas_wheel(mut s: State, x: f32, y: f32, dx: f32, dy: f32, zoom: bool) {
+    if s.pane.canvas.writing is .Some(_) {
+        if s.card_text() is .Some(at) && is_inside(x - at.x, y - at.y, at) { let _ = s.pane.reader.list.scroll_by(dy) }
+        return
+    }
+    if zoom {
+        s.zoom_canvas(x, y, std.f32.exp(-dy * 0.0025))
+        return
+    }
+    // The only chosen card scrolls, when it has more to show in that direction.
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.canvas.cam
+    let p = cam.under(x, y, w, h)
+    if s.pane.canvas.chosen.len() == 1 && cam.scale >= READABLE {
+        let n = s.pane.canvas.chosen[0]
+        if s.pane.canvas.node_at(p, false) == .Some(n) && !s.pane.canvas.cards[n].reader.rows.is_empty() {
+            let old = s.pane.canvas.cards[n].reader.list.offset()
+            let _ = s.pane.canvas.cards[n].reader.list.scroll_by(dy)
+            if s.pane.canvas.cards[n].reader.list.offset() != old { return }
+        }
+    }
+    s.pane.canvas.cam = Camera { x: cam.x + dx / cam.scale, y: cam.y + dy / cam.scale, scale: cam.scale }
+}
+
+/// Changes the open canvas, as one step for undo, and shows it on both sides.
+fn State.change_canvas(mut s: State, edits: Vec<index.Edit>, doing: Doing = .Nothing) {
+    if edits.is_empty() { return }
+    let path = s.path()
+    let i = s.draft_at(path) ?? return
+    s.drafts[i].change(edits, doing)
+    s.canvas_changed(i)
+}
+
+fn State.canvas_changed(mut s: State, i: u64) {
+    s.renamed = .None
+    s.drafts[i].touch(s.now)
+    s.touched = true
+    let (path, src) = (s.drafts[i].path.clone(), s.drafts[i].doc.to_str())
+    if s.pane.canvas.ready && s.path() == path { s.pane.canvas.take(src) }
+    if s.other is .None { return }
+    s.flip()
+    if s.pane.canvas.ready && s.path() == path { s.pane.canvas.take(src) }
+    s.flip()
+}
+
+const NEW_W: f32 = 260.0
+const NEW_H: f32 = 120.0
+
+/// Adds a node and chooses it.
+priv fn State.add_node(mut s: State, what: canvas.What, at: canvas.Area) -> Option<u64> {
+    let count = s.pane.canvas.board.nodes.len()
+    let id = s.pane.canvas.board.free_id(s.now)
+    s.change_canvas(s.pane.canvas.board.add_node(canvas.NewNode { id, what: what.clone(), at }), .Card)
+    if s.pane.canvas.board.nodes.len() != count + 1 { return .None }
+    s.pane.canvas.chosen = [count]
+    s.pane.canvas.line = .None
+    .Some(count)
+}
+
+/// A new text card around a point, ready to be written.
+priv fn State.add_text(mut s: State, p: canvas.Spot) {
+    let n = s.add_node(.Text { text: "" }, canvas.Area { x: step(p.x - NEW_W / 2.0), y: step(p.y - NEW_H / 2.0), w: NEW_W, h: NEW_H }) ?? return
+    s.write_card(n, true)
+}
+
+/// A place in the middle of the view where a new card of this size covers no other.
+priv fn State.free_place(s: State, w: f32, h: f32) -> canvas.Area {
+    let cam = s.pane.canvas.cam
+    let at = canvas.Area { x: step(cam.x - w / 2.0), y: step(cam.y - h / 2.0), w, h }
+    for _ in 0..60 {
+        let taken = s.pane.canvas.board.nodes.find_index() { n => !n.is_group() && n.at.x < at.right() && n.at.right() > at.x && n.at.y < at.bottom() && n.at.bottom() > at.y }
+        let .Some(i) = taken else { break }
+        at.y = step(s.pane.canvas.board.nodes[i].at.bottom() + STEP * 1.5)
+    }
+    at
+}
+
+/// Puts a note or a picture on the canvas.
+fn State.add_file_card(mut s: State, path: str) {
+    if !s.may_edit { return }
+    let (w, h): (f32, f32) = if vault.is_picture(path) { (360.0, 260.0) } else { (400.0, 400.0) }
+    let at = s.free_place(w, h)
+    if s.add_node(.File { path: path.clone(), part: "" }, at) is .Some(_) { s.reveal_area(at) }
+    s.end_step()
+}
+
+/// What is done next is a step of its own for undo.
+priv fn State.end_step(mut s: State) {
+    let i = s.draft_at(s.path()) ?? return
+    let at = s.drafts[i].sel.caret
+    s.drafts[i].go(at, false)
+}
+
+priv fn State.change_by(mut s: State, act: CanvasAct) {
+    let chosen = s.pane.canvas.chosen.clone()
+    match act {
+        .Delete => {
+            s.leave_card()
+            if s.pane.canvas.line is .Some(e) { s.change_canvas(s.pane.canvas.board.remove_edge(e)) } else if !chosen.is_empty() { s.change_canvas(s.pane.canvas.board.remove_nodes(chosen)) } else { return }
+            s.pane.canvas.chosen = []
+            s.pane.canvas.line = .None
+            s.pane.canvas.over = .None
+        }
+        .Nudge { x, y } => {
+            let all: Vec<(u64, canvas.Area)> = []
+            for n in s.pane.canvas.moving() {
+                let at = s.pane.canvas.board.nodes[n].at
+                all.push((n, canvas.Area { x: at.x + x * STEP, y: at.y + y * STEP, ..at }))
+            }
+            s.change_canvas(s.pane.canvas.board.place(all))
+        }
+        .AddText => {
+            s.leave_card()
+            let at = s.free_place(NEW_W, NEW_H)
+            if s.add_node(.Text { text: "" }, at) is .Some(n) { s.write_card(n, true) }
+        }
+        .AddFile => {
+            s.leave_card()
+            s.quick = Quick { card: true }
+            s.search("")
+        }
+        .AddGroup => {
+            s.leave_card()
+            // Around what is chosen, or an empty one.
+            let at = s.free_place(480.0, 320.0)
+            if !chosen.is_empty() {
+                let some = canvas.Board { nodes: [s.pane.canvas.board.nodes[n].clone() for n in chosen] }
+                if some.bounds() is .Some(b) { at = canvas.Area { x: b.x - STEP, y: b.y - STEP, w: b.w + 2.0 * STEP, h: b.h + 2.0 * STEP } }
+            }
+            if s.add_node(.Group { label: "", picture: "" }, at) is .Some(n) {
+                s.reveal_area(at)
+                s.end_step()
+                s.ask(.Label { path: s.path(), id: s.pane.canvas.board.nodes[n].id.clone(), line: false })
+            }
+        }
+        .Paint { color } => {
+            if s.pane.canvas.line is .Some(e) {
+                s.change_canvas(s.pane.canvas.board.paint_edge(e, color))
+                return
+            }
+            // One after another, because each change moves what comes behind it, but as one step.
+            for n in chosen { s.change_canvas(s.pane.canvas.board.paint_node(n, color), .Card) }
+            s.end_step()
+        }
+        _ => ()
+    }
+}
+
+/// Writes in the chosen card, opens it, or asks for the words of a line or a group.
+priv fn State.enter_card(mut s: State, writes: bool) {
+    if s.pane.canvas.line is .Some(e) {
+        if writes && e < s.pane.canvas.board.edges.len() { s.ask(.Label { path: s.path(), id: s.pane.canvas.board.edges[e].id.clone(), line: true }) }
+        return
+    }
+    if s.pane.canvas.chosen.len() != 1 { return }
+    let n = s.pane.canvas.chosen[0]
+    s.pane.canvas.hold = .Nothing
+    match s.pane.canvas.board.nodes[n].what {
+        .Text { .. } => { if writes { s.write_card(n, false) } }
+        .Group { .. } => { if writes { s.ask(.Label { path: s.path(), id: s.pane.canvas.board.nodes[n].id.clone(), line: false }) } }
+        .File { .. } | .Link { .. } => s.open_node(n)
+        .Other { .. } => ()
+    }
+}
+
+/// The words that the box for a name begins with.
+fn State.label_now(s: State, id: str, line: bool) -> str {
+    let b = s.pane.canvas.board
+    if line { return if b.edge_called(id) is .Some(i) { b.edges[i].label.clone() } else { "" } }
+    if b.node_called(id) is .Some(i) && b.nodes[i].what is .Group { label, .. } { label.clone() } else { "" }
+}
+
+fn State.label_words(_s: State, _id: str, line: bool) -> (str, str) {
+    if line { ("Words on this line", "Enter keeps them. Without any, the line stands alone.") } else { ("Name of this group", "Enter keeps it.") }
+}
+
+fn State.set_label(mut s: State, path: str, id: str, line: bool, text: str) {
+    if s.path() != path { return }
+    let words = text.trim()
+    if line {
+        if s.pane.canvas.board.edge_called(id) is .Some(i) { s.change_canvas(s.pane.canvas.board.label(i, words)) }
+    } else if s.pane.canvas.board.node_called(id) is .Some(i) { s.change_canvas(s.pane.canvas.board.say(i, words)) }
+}
+
+fn State.canvas_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = [command("Canvas: show all", "0", .Canvas { act: .Fit })]
+    if !s.may_edit { return out }
+    out.push(command("Canvas: add a card", "", .Canvas { act: .AddText }))
+    out.push(command("Canvas: add a note or picture", "", .Canvas { act: .AddFile }))
+    out.push(command("Canvas: add a group", "", .Canvas { act: .AddGroup }))
+    if s.pane.canvas.line is .None && s.pane.canvas.chosen.is_empty() { return out }
+    out.push(command("Canvas: edit what is chosen", "Enter", .Canvas { act: .Enter }))
+    out.push(command("Canvas: delete what is chosen", "Delete", .Canvas { act: .Delete }))
+    out
+}
+
+fn draw_canvas_keys(s: State, mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    // While a card is written, the keys belong to its text.
+    if s.pane.canvas.writing is .Some(_) { return }
+    v.key(.Char { ch: '0' }, plain, .Canvas { act: .Fit })
+    v.key(.Char { ch: '+' }, plain, .Canvas { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '+' }, ui.Mods { shift: true }, .Canvas { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '=' }, plain, .Canvas { act: .Grow { by: 1.25 } })
+    v.key(.Char { ch: '-' }, plain, .Canvas { act: .Grow { by: 0.8 } })
+    let i = s.open_draft()
+    if i is .Some(d) && s.drafts[d].may_redo() {
+        v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, .Edit { op: .Redo })
+        v.key(.Char { ch: 'Z' }, ui.Mods { cmd: true, shift: true }, .Edit { op: .Redo })
+        v.key(.Char { ch: 'y' }, ui.Mods { cmd: true }, .Edit { op: .Redo })
+    }
+    if s.pane.canvas.chosen.is_empty() && s.pane.canvas.line is .None { return }
+    v.key(.Escape, plain, .Canvas { act: .LetGo })
+    v.key(.Enter, plain, .Canvas { act: .Enter })
+    v.key(.Char { ch: 'e' }, ui.Mods { cmd: true }, .Canvas { act: .Enter })
+    if !s.may_edit { return }
+    v.key(.Delete, plain, .Canvas { act: .Delete })
+    v.key(.Backspace, plain, .Canvas { act: .Delete })
+    if s.pane.canvas.chosen.is_empty() { return }
+    v.key(.Left, plain, .Canvas { act: .Nudge { x: -1.0, y: 0.0 } })
+    v.key(.Right, plain, .Canvas { act: .Nudge { x: 1.0, y: 0.0 } })
+    v.key(.Up, plain, .Canvas { act: .Nudge { x: 0.0, y: -1.0 } })
+    v.key(.Down, plain, .Canvas { act: .Nudge { x: 0.0, y: 1.0 } })
+}
+
+fn canvas_input(s: State, p: Pane, e: ui.InputEvent) -> ui.Reply<Msg> {
+    if s.clash_in(p) is .Some(_) { return .Pass }
+    if p.canvas.writing is .Some(_) && s.card_text_in(p) is .Some(at) {
+        // Inside the box it is like any note. A click beside it ends the writing.
+        let inside = is_inside(e.x - at.x, e.y - at.y, at)
+        match e.kind {
+            .Down { button: .Left, clicks } => { if inside { return .Send(.Edit { op: .Press { x: e.x - at.x, y: e.y - at.y, clicks, extend: e.mods.shift } }) } }
+            .Move => return if p.press.held { .Send(.Edit { op: .Drag { x: e.x - at.x, y: e.y - at.y } }) } else { .Pass }
+            .Up { .. } | .Cancel | .Blur | .Text { .. } | .Key { .. } => return note_input(s, p, e, 0.0)
+            _ => ()
+        }
+    }
+    match e.kind {
+        .Down { button: .Left, clicks } => .Send(.Canvas { act: .Down { x: e.x, y: e.y, clicks: if clicks > 2 { 1 } else { clicks }, more: e.mods.shift } })
+        .Move => .Send(.Canvas { act: .Move { x: e.x, y: e.y } })
+        .Up { .. } | .Cancel => .Send(.Canvas { act: .Up })
+        .Leave => .Send(.Canvas { act: .Leave })
+        .Wheel { dx, dy, .. } => .Send(.Canvas { act: .Wheel { x: e.x, y: e.y, dx, dy, zoom: e.mods.cmd } })
+        .Blur => if s.may_edit { .Send(.Edit { op: .Save }) } else { .Pass }
+        _ => .Pass
+    }
+}

@@ -104,6 +104,7 @@ priv fn State.draft_for_agent(s: State, params: str) -> Result<u64, bridge.Troub
     if !s.may_edit { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Bloodstone was opened for reading only, so notes cannot be changed." }) }
     let i = s.open_draft() ?? return .Err(bridge.Trouble { code: bridge.REFUSED, message: "No note is open." })
     if s.drafts[i].path != s.path() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "Another note is being opened. Ask again." }) }
+    if !(sheet_of(s.drafts[i].path) is .Note) { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "A canvas is open, and only notes can be changed this way." }) }
     if s.drafts[i].needs_care() { return .Err(bridge.Trouble { code: bridge.REFUSED, message: "This note waits for a decision of the user, because it was changed in two places or cannot be saved." }) }
     let text = s.drafts[i].text()
     let version = arg(params, "version") ?? ""

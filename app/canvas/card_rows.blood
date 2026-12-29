@@ -1,0 +1,72 @@
+/// Paints the text of a card that is only read. It looks like the note itself, but nothing in it can be clicked.
+namespace bloodsidian
+
+fn draw_card_rows(s: State, r: Reader, look: theme.Theme, mut v: ui.View<Msg>) {
+    let at = r.list.shown()
+    v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+        for i in at.first..at.end {
+            v.stack("b$i", ui.Box { h: .Fixed(ui.engine.points(r.list.rows.height(i))) }) { mut v =>
+                if i < r.rows.len() && r.rows[i].laid { draw_card_row(s, r, i, look, mut v) }
+            }
+        }
+    }
+}
+
+priv fn draw_card_row(s: State, r: Reader, at: u64, look: theme.Theme, mut v: ui.View<Msg>) {
+    let row = r.rows.get_view(at) ?? return
+    let b = r.page.note.blocks.get_view(row.block) ?? return
+    let (c, sp) = (look.color.clone(), look.space.clone())
+    let height = ui.engine.points(r.list.rows.height(at))
+    let top = ui.engine.points(r.list.offset() - r.list.rows.top(at))
+    let bottom = top + ui.engine.points(r.list.view)
+    let y = row.above + row.pad_top
+    let (x, right) = r.sides(b, look)
+    let w = r.width - x - right
+    let set = setting_of(b, row.line, look)
+    // Outer boxes come first.
+    let chain: Vec<u64> = []
+    let g = b.group
+    while g is .Some(i) {
+        chain.push(i)
+        g = r.page.note.groups[i].parent
+    }
+    let quoted = false
+    for i in 0..chain.len() {
+        let id = chain[chain.len() - 1 - i]
+        draw_group(r, id, at, row, height, look, mut v)
+        quoted = r.page.note.groups[id].kind is .Quote
+    }
+    draw_marker(b, if b.kind is .Title && b.group is .Some(own) { r.spans[own].left } else { x }, y, look, mut v)
+    let here = Pen { x, y, top, bottom, ink: if quoted || is_step_mark(b) || b.kind is .Html { c.muted } else if b.kind is .Heading { .. } { c.heading } else { c.text } }
+    if b.kind is .Rule {
+        rule(x, y, w, c.rule, look, mut v)
+    } else if row.extra.picture is .Some(d) {
+        v.stack("drawing", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v => v.stack("on", ui.Box { w: .Fixed(d.w), h: .Fixed(d.h) }) { mut v => draw_shapes(d, s.kind, mut v) } }
+    } else if row.extra.diff is .Some(_) || row.extra.panel is .Some(_) {
+        // These need the whole width of a note, and hands.
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: row.tall }, fill: rgb(c.code_ground), radius: sp.corner })
+        let _ = v.paint_text("Open the note to see this block.", ui.PaintText { at: ui.Rect { x: x + sp.code_pad, y: y + sp.code_pad, w: std.num.max(w - 2.0 * sp.code_pad, 1.0), h: look.text.small.line }, color: rgb(c.muted), font: font(.Body, look.text.small.size) })
+    } else if b.kind is .Code {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: row.placed[0].height() + 2.0 * sp.code_pad }, fill: rgb(c.code_ground), radius: sp.corner })
+        draw_diff_lines(row.placed[0], b, x, y + sp.code_pad, w, top, bottom, look, mut v)
+        paint_runs(row.placed[0], b.text, Pen { x: x + sp.code_pad, y: y + sp.code_pad, ..here }, set, s.kind, look, mut v)
+    } else if b.kind is .Table { cols } {
+        rule(x, height - row.pad_bottom - sp.rule, row.cols[cols], if row.line == 0 { c.strong_rule } else { c.rule }, look, mut v)
+        for i in 0..row.placed.len() {
+            paint_runs(row.placed[i], b.cells[row.line * cols + i], Pen { x: x + row.cols[i] + sp.cell_x, y: y + sp.cell_y, ink: if row.line == 0 { c.muted } else { here.ink }, ..here }, set, s.kind, look, mut v, row.extra.formulas[i])
+        }
+    } else if b.kind is .Embed && !b.target.is_empty() {
+        if s.pics.items.get_view(b.target) is .Some(.Ready { id, w: pw, h: ph }) {
+            let (dw, dh) = picture_size((pw, ph), b.info, w)
+            v.stack("picture", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v => v.image("i", ui.Size { w: dw, h: dh }, id) }
+        }
+    } else if row.placed.len() > 0 {
+        paint_runs(row.placed[0], b.text, Pen { ink: if b.kind is .Embed { c.muted } else { here.ink }, ..here }, set, s.kind, look, mut v, row.extra.formulas.get_cloned(0) ?? [])
+        if b.kind is .Title && b.group is .Some(own) && r.page.note.groups[own].kind is .Callout { style, .. } {
+            let icon = icon_for(style)
+            v.stack("icon", ui.Box { pad: ui.Insets { left: r.spans[own].left + sp.box_x, top: y + (look.text.body.line - sp.icon) / 2.0 } }) { mut v =>
+                v.canvas_static("i", ui.Size { w: sp.icon, h: sp.icon }) { mut ctx => draw_icon(icon, sp.icon, rgb(c.blue), sp.icon_line, mut ctx) }
+            }
+        }
+    }
+}

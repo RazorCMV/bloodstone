@@ -21,6 +21,8 @@ pub struct Pane {
     sliding: Option<(u64, u64)> = .None
     /// The note is shown step by step.
     reveal: Option<Reveal> = .None
+    /// The canvas, when the tab shows one.
+    canvas: Desk = Desk {}
 }
 
 /// The path of the open note, or nothing.
@@ -88,16 +90,16 @@ pub fn State.keep_step(mut s: State) needs { vault.Files } {
 
 /// The pictures on both sides.
 pub fn State.pictures(s: State) -> Vec<str> {
-    let out = s.pane.reader.pictures()
-    if s.other is .Some(o) { for p in o.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
+    let out = s.pane.pictures()
+    if s.other is .Some(o) { for p in o.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     out
 }
 
 pub fn State.picture_changed(mut s: State, path: str) {
-    s.pane.reader.picture_changed(path)
+    s.pane.picture_changed(path)
     if s.other is .None { return }
     s.flip()
-    s.pane.reader.picture_changed(path)
+    s.pane.picture_changed(path)
     s.flip()
 }
 
@@ -114,7 +116,7 @@ fn State.divide(mut s: State, x: f32) {
 /// A message that came from one side. Scrolling with the wheel works without moving the keyboard there.
 fn State.update_side(mut s: State, right: bool, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if s.other is .None || s.right == right { return update(mut s, move msg, move cmds) }
-    if msg is .ScrollNote { .. } | .Over { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } {
+    if msg is .ScrollNote { .. } | .Over { .. } | .Point { .. } | .Unpoint | .Slide { .. } | .SlideEnd | .Control { .. } | .Diff { .. } | .Play { .. } | .Canvas { act: .Wheel { .. } } | .Canvas { act: .Move { .. } } | .Canvas { act: .Leave } {
         s.flip()
         let out = update(mut s, move msg, move cmds)
         s.flip()
@@ -136,12 +138,14 @@ priv fn draw_pane(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         v.col("pane", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
             draw_tabs(s, p, right, mut v)
             v.row("work", ui.Box { h: .Fill }) { mut v =>
-                let gap = s.note_side(right)
+                let gap = if p.sheet() is .Canvas && s.clash_in(p) is .None { 0.0 } else { s.note_side(right) }
                 v.col("reader", ui.Box { h: .Fill, pad: ui.Insets { left: gap, right: gap } }) { mut v =>
                     draw_agent_marks(s, p, gap, mut v)
-                    if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else { draw_reader(s, p, mut v) }
+                    if s.clash_in(p) is .Some(c) { draw_conflict(s, p, c, mut v) } else {
+                        match p.sheet() { .Canvas => draw_canvas(s, p, right, mut v), .Note => draw_reader(s, p, mut v) }
+                    }
                 }
-                v.on_input() { move e => note_input(s, p, e, gap) }
+                v.on_input() { move e => match p.sheet() { .Canvas => canvas_input(s, p, e), .Note => note_input(s, p, e, gap) } }
                 if s.shows_sections() { draw_sections(s, mut v) }
             }
         }
