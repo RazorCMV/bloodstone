@@ -285,6 +285,7 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
 
 /// Does everything that was asked since the last frame, in order.
 pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
+    s.tick_cards()
     if s.ops.is_empty() { return }
     let all: Vec<Wish> = []
     std.mem.swap(mut all, mut s.ops)

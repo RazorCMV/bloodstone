@@ -140,11 +140,18 @@ test "a tree of tasks goes by what the plugin was told, also below" {
 
 test "a click ends or opens a task only when both letters are clear" {
     let one = State { sign: "d", name: "", kind: .Done }
-    assert after_click(.Ok([one.clone()]), "d") == .Ok(true) && after_click(.Ok([one.clone()]), "/") == .Ok(false) && after_click(.Ok([]), "x") == .Ok(true) && after_click(.Ok([]), " ") == .Ok(false)
+    assert after_click(.Ok([one.clone()]), "d", false) == .Ok(true) && after_click(.Ok([one.clone()]), "/", false) == .Ok(false) && after_click(.Ok([]), "x", false) == .Ok(true) && after_click(.Ok([]), " ", false) == .Ok(false)
     for (letter, kind, sign) in [("n", Kind.Plain, "n"), ("x", .Going, " "), (" ", .Done, "-")] {
         let all: Vec<State> = [State { sign: letter.clone(), name: "", kind: kind.clone() }]
-        assert after_click(.Ok(all.clone()), sign) is .Err(_)
+        assert after_click(.Ok(all.clone()), sign, false) is .Err(_)
     }
     // Settings that cannot be read leave only the letters that are the same everywhere.
-    assert after_click(.Err("no"), "d") is .Err(_) && after_click(.Err("no"), "x") == .Ok(true) && after_click(.Err("no"), " ") == .Ok(false)
+    assert after_click(.Err("no"), "d", false) is .Err(_) && after_click(.Err("no"), "x", false) == .Ok(true) && after_click(.Err("no"), " ", false) == .Ok(false)
+    // A space that is no open task is never written.
+    for kind in [Kind.Done, .Dropped, .Plain] {
+        let all: Vec<State> = [State { sign: " ", name: "", kind: kind.clone() }]
+        assert no_space(.Ok(all.clone())) is .Some(_) && after_click(.Ok(all.clone()), "x", false) is .Err(_)
+        assert after_click(.Ok(all.clone()), "/", false) == .Ok(false) && after_click(.Ok(all.clone()), "/", true) is .Err(_)
+    }
+    assert no_space(.Ok([])) is .None && no_space(.Err("no")) is .None && after_click(.Ok([]), " ", true) == .Ok(false)
 }

@@ -4,8 +4,8 @@ namespace bloodsidian
 /// A task that was ticked in a card that shows a note.
 priv struct CardTick { path: str, raw: str, start: u64 }
 
-/// A task that was ticked in a card with words of its own. `src` is what the card said.
-priv struct OwnTick { path: str, node: u64, src: str, start: u64 }
+/// A task that was ticked in a card with words of its own, in the canvas at `path`.
+priv struct OwnTick { path: str, id: str, raw: str, start: u64 }
 
 /// Canvases as the search sees them. They are kept apart from the notes, because nothing else may take them for notes.
 pub struct Shelf {
@@ -86,7 +86,7 @@ fn State.click_in_card(mut s: State, n: u64) -> bool {
                 s.shelf.ticks.push(CardTick { path: path.clone(), raw: task.raw.clone(), start: task.start })
                 return true
             }
-            s.shelf.own.push(OwnTick { path: s.path(), node: n, src, start: task.start })
+            s.shelf.own.push(OwnTick { path: s.path(), id: s.pane.canvas.board.nodes[n].id.clone(), raw: task.raw.clone(), start: task.start })
         }
     }
     true
@@ -99,25 +99,33 @@ priv fn ticked(t: note.Task, today: i64, eol: str) -> Vec<index.Edit> {
     [index.Edit { from: t.mark, to: t.mark + 1, text: if on { " " } else { "x" } }]
 }
 
-/// Ticks a task in the words of a card, as long as the card still says the same.
-priv fn State.tick_own(mut s: State, t: OwnTick) needs { vault.Files } {
-    if s.path() != t.path || t.node >= s.pane.canvas.board.nodes.len() { return }
-    if !(s.pane.canvas.board.nodes[t.node].what is .Text { text } && text == t.src) { return }
-    let i = s.draft_at(t.path) ?? return
-    if s.drafts[i].needs_care() { return }
-    let task = note.task_at(t.src, t.start) ?? return
-    if !task.signs.repeats.is_empty() {
-        match s.meant(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; return } }
-    }
-    s.change_canvas(s.pane.canvas.board.say(t.node, index.apply(t.src, ticked(task, s.days.today, note.break_of(t.src)))))
+/// Ticks what was clicked in cards with words of their own, before anything else that was asked. It goes to the canvas and the card
+/// that were clicked, also when something else is on show by now.
+fn State.tick_cards(mut s: State) needs { vault.Files } {
+    if s.shelf.own.is_empty() { return }
+    let own: Vec<OwnTick> = []
+    std.mem.swap(mut own, mut s.shelf.own)
+    for t in own { if s.tick_card(t) is .Err(why) { s.notice = why } }
+}
+
+priv fn State.tick_card(mut s: State, t: OwnTick) -> Result<(), str> needs { vault.Files } {
+    let i = s.fresh_draft(t.path) ?? return .Err("${file_title(t.path)} cannot be changed now. Open it to see why.")
+    let gone = "This task changed in the meantime, so it was left alone."
+    let b = match canvas.read(s.drafts[i].doc.to_str()) { .Ok(b) => b, .Err(_) => return .Err(gone) }
+    let n = b.node_called(t.id) ?? return .Err(gone)
+    let src = if b.nodes[n].what is .Text { text } { text.clone() } else { return .Err(gone) }
+    let task = note.task_at(src, std.num.min(t.start, src.len())) ?? return .Err(gone)
+    if task.raw != t.raw { return .Err(gone) }
+    match s.as_clicked(task) { .Ok(m) => { task = m }, .Err(why) => return .Err(why) }
+    s.drafts[i].change(b.say(n, index.apply(src, ticked(task, s.days.today, note.break_of(src)))))
+    s.canvas_changed(i)
     s.tell_odd_rule(task)
+    .Ok(())
 }
 
 /// Ticks in the notes what was ticked in cards, and shows the card that a search led to.
 fn State.tend_shelf(mut s: State) needs { vault.Files } {
-    let own: Vec<OwnTick> = []
-    std.mem.swap(mut own, mut s.shelf.own)
-    for t in own { s.tick_own(t) }
+    s.tick_cards()
     let ticks: Vec<CardTick> = []
     std.mem.swap(mut ticks, mut s.shelf.ticks)
     for t in move ticks {
@@ -130,9 +138,7 @@ fn State.tend_shelf(mut s: State) needs { vault.Files } {
             s.notice = "This task changed in the meantime, so it was left alone."
             continue
         }
-        if !task.signs.repeats.is_empty() {
-            match s.meant(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; continue } }
-        }
+        match s.as_clicked(task) { .Ok(m) => { task = m }, .Err(why) => { s.notice = why; continue } }
         let edits = ticked(task, s.days.today, s.drafts[i].line_break())
         s.drafts[i].change(edits)
         s.changed_draft(i)
