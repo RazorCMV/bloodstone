@@ -164,6 +164,21 @@ test "a tick stays when its card is written in before the next frame" {
     }
 }
 
+test "a card that is open keeps its unfinished letters when it is opened again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let s = desk_with(DESK)
+        s.write_card(0, false)
+        tell(mut s, .Edit { op: .Type { text: "!" } })
+        tell(mut s, .Edit { op: .Compose { text: "かな" } })
+        s.write_card(0, false)
+        turn(mut s)
+        assert s.drafts[s.draft_at(card_place("b.canvas", "a")) ?? 0].composing == "かな"
+        s.leave_card()
+        turn(mut s)
+        assert board_text(s).contains("!かな")
+    }
+}
+
 test "a tick in one of two cards with the same id changes neither, and says why" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
         let twin = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] dig\",\"x\":0,\"y\":0,\"width\":500,\"height\":300},{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] dig\",\"x\":600,\"y\":0,\"width\":400,\"height\":300}],\"edges\":[]}"

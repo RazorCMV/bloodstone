@@ -19,6 +19,8 @@ fn State.write_card(mut s: State, n: u64, fresh: bool) {
         s.notice = "Two cards in this file have the same id, so their text cannot be changed here."
         return
     }
+    // It is open already. Its draft may hold letters that are not finished, so it stays.
+    if s.pane.editing && s.pane.canvas.writing == Option.Some(card_place(path, node.id)) { return }
     // Small text is made large enough to write.
     let cam = s.pane.canvas.cam
     let (w, _) = s.canvas_room(s.right)
