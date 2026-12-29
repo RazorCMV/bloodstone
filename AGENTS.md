@@ -54,10 +54,11 @@
 - **Graph:** `lib/index/links.blood` finds the links, `lib/draw/graph_layout.blood` places the notes on a thread of its own, always
   the same way, and `app/graph.blood` draws them. `--show graph|near` draws it; `just open-all` times it.
 - **Tabs and files:** `app/sheets.blood` says by a file's ending what a tab shows; `lib/vault` lists such files as `EntryKind.File`.
-  Search, links and the graph see notes only. A new kind of file is added in both, and its ending in `save.WRITTEN`.
+  The graph sees notes only; search and the links to a note see canvases too. A new kind of file is added in both, and its ending in `save.WRITTEN`.
 - **Canvas:** `lib/canvas` reads JSON Canvas and gives every change as byte edits, so unknown fields and their order stay. A canvas is a
   `Draft` like a note; `app/canvas/desk.blood` holds what is on show, `hand.blood` what the pointer does, `writing.blood` the text of a
   card. That text is a draft of its own (`Draft.card`), is put into the canvas by `keep_cards` at once, and is never saved itself.
+  `app/canvas/clicks.blood` follows links and ticks tasks in cards, and keeps the text of all canvases (`State.shelf`) for the search and the links to a note.
   `--show canvas|card|group|line|write|far|badcanvas` draws it. Cards are laid out with `Theme.scaled`, so nothing is stretched.
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
@@ -97,7 +98,8 @@
   files that nothing uses. When it is not sure, a file counts as used. `--show unused|throw|capture|merge` draws them.
 - **Bases:** `lib/base` reads `.base` files and works out their tables without a window; what it does not know becomes one message, never a
   wrong table. `app/bases/` holds the rest: `sheet.blood` reads the notes and lays the lines out, `draw.blood` draws, `act.blood` clicks and changes
-  cells through the note's draft. Nothing ever changes a `.base`; `lib/save` can only make one or move it to the trash.
+  cells through the note's draft. Of a `.base` only `order:` and `sort:` of a view ever change: `lib/base/change.blood` rewrites
+  their lines, reads the result again, and refuses when anything else differs. `columns.blood` asks for it, through a `Draft` of the base. `--show columns`.
   `--show cards|list|groups|sorted|cell` with
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
@@ -106,6 +108,8 @@
 - **Tasks, month, boards:** `lib/note/tasks.blood` and `lib/note/board.blood` read them and return the smallest `Patch`es; `app/tasks.blood`,
   `app/calendar.blood` and `app/board.blood` show them and change notes only through a `Draft`. `State.run_days` does their work before a
   frame, and `State.days.today` is the day. `--show tasks|tasksdone|calendar|dragging|card|addcard`; a board needs only `--note "Summer board.md"`.
+  `lib/note/repeat.blood` makes the next one of a repeating task, or nothing when it is not sure; `lib/note/lanes.blood` and `app/lanes.blood` change lanes;
+  `lib/note/task_set.blood` and `app/task_edit.blood` set days and priorities (`--show pickday|newtask`).
 - **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
   and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
