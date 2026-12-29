@@ -204,6 +204,12 @@ These are in the command palette (`Cmd+P`).
   replaced version goes to `~/.local/state/bloodstone/backup/`; a deleted note goes to `.trash/` in the vault.
 - The Mac app opens with writing on. Started from a terminal with a folder, it only reads, unless you add `--edit`. Writing is new, so keep a
   copy of your vault or have it in git.
+- `Cmd+Shift+Y` shows the versions of the open note or canvas, with the words added and removed, beside what it says now. Enter
+  restores one, and one undo takes that back. **Bring back a deleted note** lists notes that have versions but no file. Versions stay
+  on this Mac: one at the start and one for every five minutes of writing, thinned with age (at least the newest 40 stay), and one when another
+  program, such as a sync, takes text away from an open note. In a git repository the commits of the note are listed as well.
+  Bloodstone has no versions of notes it never opened or changed; merges and files in Git LFS are not listed or shown. A note renamed by
+  another program starts anew, and its old name stands under the deleted notes.
 - `Cmd+Shift+G` opens the git panel: tick the files to commit, or put a commit into the open note. It never pushes.
 
 ### Agents in your terminal
@@ -257,6 +263,7 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+Enter` | Only the note, without sidebar and tabs (`Escape` leaves) |
 | `Cmd+Shift+S` | Star the note, or take the star away |
 | `Cmd+N`, `F2`, `Delete` | New note, rename or move, delete (Delete only while not writing) |
+| `Cmd+Shift+Y` | Versions of this note: compare, copy, restore |
 | `Cmd+Shift+G` | Git panel: commit ticked files or insert a commit (never pushes) |
 | `F5` | Show a note step by step; arrow keys go on and back |
 | `Cmd+Shift+M` | Turn all movement off or on |
