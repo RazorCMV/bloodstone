@@ -160,3 +160,20 @@ test "a picture is made once, in a folder of the vault" {
         assert read("/v/n.md") == "x"
     }
 }
+
+test "a base can be made and thrown away, and is never changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        provide { Notes.Disk("/v", "/b") } {
+            std.sys.Fs.make_dir_all("/v/a")?
+            assert Notes.create("a/x.base", "views:\n") is .Done
+            assert Notes.create("a/x.base", "") is .Failed { .. }
+            assert Notes.write("a/x.base", "views:\n", "other", false) is .Failed { .. }
+            assert Notes.rename("a/x.base", "a/y.md") is .Failed { .. }
+            assert read("/v/a/x.base") == "views:\n"
+            assert Notes.create(".x/x.base", "") is .Failed { .. } && Notes.create("../x.base", "") is .Failed { .. }
+            assert Notes.trash("a/x.base") is .Done
+            assert Notes.create("a/x.base", "2") is .Done && Notes.trash("a/x.base") is .Done
+            assert read("/v/.trash/x.base") == "views:\n" && read("/v/.trash/x 2.base") == "2"
+        }
+    }
+}
