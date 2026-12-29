@@ -39,10 +39,46 @@ test "no folder outside the vault, hidden or behind a link is ever touched" {
         for p in ["link", "same", "..", "../out", ".git", "", "/out", "A/../../out", "A/", "A//"] {
             assert Notes.move_folder(p, "B") is .Failed { .. } && Notes.trash_folder(p) is .Failed { .. }
         }
-        for to in ["../B", "link/B", ".B", "", "/B", "B\n", "no/B"] { assert Notes.move_folder("A", to) is .Failed { .. } }
+        for to in ["../B", "link/B", ".B", "", "/B", "B\n", "same/B", "A/in"] { assert Notes.move_folder("A", to) is .Failed { .. } }
         assert says("/out/secret.md") == "s" && says("/v/A/n.md") == "n" && says("/v/.git/config") == "g"
         // A trash that leads out of the vault gets nothing.
         std.sys.Fs.symlink("/out", "/v/.trash")?
         assert Notes.trash_folder("A") is .Failed { .. } && says("/v/A/n.md") == "n"
+    }
+}
+
+test "a link inside the vault leads no folder and no note into the trash" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/A/n.md", "n")?
+        put("/v/Real/x.md", "x")?
+        std.sys.Fs.make_dir_all("/v/.trash")?
+        std.sys.Fs.symlink("/v/.trash", "/v/Alias")?
+        std.sys.Fs.symlink("/v/Real", "/v/Near")?
+        for to in ["Alias/A", "Alias/new/A", "Near/A", "Near/new/A"] { assert Notes.move_folder("A", to) is .Failed { .. } }
+        assert Notes.folder("Alias/new") is .Failed { .. } && Notes.rename("A/n.md", "Alias/n.md") is .Failed { .. } && Notes.create("Alias/m.md", "m") is .Failed { .. }
+        assert Notes.move_folder("Near", "B") is .Failed { .. } && Notes.trash_folder("Near") is .Failed { .. }
+        assert says("/v/A/n.md") == "n" && std.sys.Fs.list("/v/.trash")?.is_empty() && !std.sys.Fs.exists("/v/Real/new")?
+        // Missing folders above it are made.
+        assert Notes.move_folder("A", "x/y/A") is .Done && says("/v/x/y/A/n.md") == "n"
+    }
+}
+
+/// A disk that moves things and cannot confirm it.
+priv layer Shaky: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(dir: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io(.Other { code: 5 }, "disk") }
+    ..
+}
+
+test "what has moved is never called undone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/v/A/n.md", "n")?
+        put("/v/m.md", "m")?
+        put("/v/k.md", "k")?
+        provide { Shaky } { provide { Notes.Disk("/v", "/b") } {
+            assert Notes.move_folder("A", "B") == .Unsure && Notes.trash_folder("B") == .Unsure
+            assert Notes.rename("m.md", "o.md") == .Unsure && Notes.trash("k.md") == .Unsure
+            assert Notes.move_folder("A", "C") is .Failed { .. }
+        } }
+        assert says("/v/.trash/B/n.md") == "n" && says("/v/o.md") == "m" && says("/v/.trash/k.md") == "k" && says("/v/m.md") == "(gone)"
     }
 }

@@ -153,6 +153,7 @@ test "everything comes back after closing, except notes that are gone" {
         send(mut s, .Sections)
         s.open("sub/c.md", "", true)
         send(mut s, .Top)
+        s.tree.set_open(["sub"])
         send(mut s, .NextTab { back: true })
         let there = top_block(s)
         let saved = s.to_save()

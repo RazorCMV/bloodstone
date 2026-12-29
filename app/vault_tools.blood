@@ -171,6 +171,7 @@ priv fn State.make_unique(mut s: State) -> bool needs { save.Notes, vault.Files,
             return false
         }
         s.refresh(vault.list_all(s.lib.root))
+        s.show_in_tree(path)
         s.open(path, "", false)
         s.add_op(.Begin)
         return true
@@ -268,7 +269,7 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
         }
     }
     let outcome = save.Notes.trash(from)
-    let gone = outcome is .Done
+    let gone = outcome.is_done()
     let touched = [f.path.clone() for f in done]
     touched.push(from.clone())
     s.may_go_back(Swept { notes: move done, remake: if gone { .Some((from.clone(), src)) } else { .None } })

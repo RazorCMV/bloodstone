@@ -2,7 +2,10 @@
 namespace bloodsidian
 
 /// The vault as links see it. Notes come first in `index`, then pictures, then `others`: what else a tab can show.
-pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {} }
+pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {}
+    /// Files that neither the tree nor a tab shows, such as PDFs. Links to them must follow when something moves.
+    hidden: Vec<str> = []
+}
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
     let paths: Vec<str> = []
@@ -11,7 +14,14 @@ pub fn Library.new(root: str, all: vault.Listing) -> Library {
     for p in all.pictures { paths.push(p.clone()) }
     let others = [e.path.clone() for e in all.entries if e.kind is .File]
     for p in others { paths.push(p.clone()) }
-    Library { root: root.clone(), index: index.Index.new(paths), notes, others }
+    Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone() }
+}
+
+/// Every file that a link may mean, for a move. One that could be taken for a note, such as `Plan` beside `Plan.md`, is left out.
+fn Library.all_files(lib: Library) -> Vec<str> {
+    let out = lib.index.paths.clone()
+    for p in lib.hidden { if (std.path.file_name(p) ?? "").contains(".") { out.push(p.clone()) } }
+    out
 }
 
 /// The path a link leads to, or nothing.

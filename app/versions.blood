@@ -558,7 +558,7 @@ priv fn State.bring_back(mut s: State, r: Return) -> bool needs { save.Notes, va
     let outcome = save.Notes.folder(std.path.parent(r.path) ?? "")
     if outcome is .Done { outcome = save.Notes.create(r.path, r.text) }
     match outcome {
-        .Done => {
+        .Done | .Unsure => {
             s.refresh(vault.list_all(s.lib.root))
             s.open(r.path, "", false)
             s.notice = "${file_title(r.path)} is back, as it was ${in_a_line(r.label)}."

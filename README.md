@@ -225,6 +225,7 @@ These are in the command palette (`Cmd+P`).
   and `Escape` start and stop keyboard writing. Clicking twice or three times chooses a word or a line, and dragging goes on by words or lines.
 - Folders are made, renamed, moved and thrown away in the file tree: right-click one, use its three dots, or the plus above the tree.
   A note or folder can be dragged onto a folder, and all links follow. A new note with `Logs/2026/` in front of its name gets those folders.
+  What was just made or moved is marked in the tree. Every opened note is, when "Auto-reveal current file" is on in Obsidian.
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion and
   pasted pictures.
 - Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.

@@ -40,3 +40,16 @@ test "the folders and formats of Obsidian are taken over" {
         assert read_settings("/v").note_folder("a/b.md").is_empty()
     }
 }
+
+test "the tree follows the open note only when Obsidian's does" {
+    provide { std.sys.MemFs, Files.Disk } {
+        let window = "{\"main\": {\"type\": \"split\", \"children\": []}, \"left\": {\"type\": \"split\", \"children\": [{\"type\": \"tabs\", \"children\": [{\"type\": \"leaf\", \"state\": {\"type\": \"search\", \"state\": {}}}, {\"type\": \"leaf\", \"state\": {\"type\": \"file-explorer\", \"state\": {\"sortOrder\": \"alphabetical\", \"autoReveal\": true}}}]}]}}"
+        assert !read_settings("/v").reveals
+        set("workspace.json", window)?
+        assert read_settings("/v").reveals
+        set("workspace.json", window.replace("true", "false"))?
+        assert !read_settings("/v").reveals
+        set("workspace.json", "{\"left\": [1, {\"children\": 3}]}")?
+        assert !read_settings("/v").reveals
+    }
+}

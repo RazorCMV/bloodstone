@@ -35,8 +35,9 @@ fn State.extract_name(s: State) -> str {
 }
 
 /// Makes the new note first and changes the open one only when that worked, so that the text is never gone. True when it was made.
-fn State.extract(mut s: State, path: str, to: str, embed: bool) -> bool needs { save.Notes, vault.Files } {
+fn State.extract(mut s: State, path: str, typed: str, embed: bool) -> bool needs { save.Notes, vault.Files } {
     let text = s.chosen_text() ?? return false
+    let to = s.as_on_disk(typed)
     if s.path() != path || s.pane.reader.page.path != path { return false }
     let i = s.open_draft() ?? return false
     let end = s.drafts[i].line_break()
@@ -47,6 +48,7 @@ fn State.extract(mut s: State, path: str, to: str, embed: bool) -> bool needs { 
         return false
     }
     s.refresh(vault.list_all(s.lib.root))
+    s.show_in_tree(to)
     let title = file_title(to)
     let name = if s.lib.path_for(title, path) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
     // Empty lines and spaces around the text stay where they are.

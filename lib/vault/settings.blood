@@ -21,6 +21,8 @@ pub struct Settings {
     /// Notes that are named after the minute they were made in.
     unique: Diary = Diary { format: "YYYYMMDDHHmm" }
     marks: Vec<Bookmark> = []
+    /// Obsidian's "Auto-reveal current file": the tree opens the folders of every note that is opened.
+    reveals: bool = false
 }
 
 /// Notes that belong to a day or a week. `template` is a path, with or without `.md`.
@@ -81,7 +83,28 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.week = diary(w, s.week.format)
     s.unique = diary(words(root, "zk-prefixer.json", "", ["folder", "format", "template"]), s.unique.format)
     s.marks = read_bookmarks(root)
+    s.reveals = tree_reveals(root)
     s
+}
+
+/// The tree's button for it is kept with the panes of Obsidian's window, somewhere in their splits and tabs.
+priv fn tree_reveals(root: str) -> bool needs { Files } {
+    try {
+        let bytes = Files.read_small("$root/.obsidian/workspace.json", SETTINGS_BYTES)?
+        let c = std.json.Cursor.new(bytes.view_of())
+        for side in ["left", "right", "main"] { if c.opt_field(side)? is .Some(pane) && pane_reveals(pane, 0)? { return true } }
+        false
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => false }
+}
+
+priv fn pane_reveals(pane: std.json.Cursor, deep: u64) -> bool fails { std.json.Bad } {
+    if pane.opt_field("state")? is .Some(view) && (view.opt_str("type")? ?? "") == "file-explorer" && view.opt_field("state")? is .Some(own) { return own.opt_bool("autoReveal")? ?? false }
+    if deep >= GROUPS_DEEP { return false }
+    if pane.opt_field("children")? is .Some(kids) {
+        let all = kids
+        while all.next_elem()? is .Some(one) { if pane_reveals(one, deep + 1)? { return true } }
+    }
+    false
 }
 
 /// The folder for a note made by a link in the note at `path`.

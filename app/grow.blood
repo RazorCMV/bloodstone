@@ -98,6 +98,7 @@ fn State.grow(mut s: State, from: str, name: str, spot: Option<LinkSpot>) -> boo
         return false
     }
     s.refresh(vault.list_all(s.lib.root))
+    s.show_in_tree(path)
     s.open(path, "", false)
     s.add_op(.Begin)
     true

@@ -703,7 +703,7 @@ pub fn Draft.take_save(mut d: Draft, now: u64, at_once: bool) -> Option<SaveJob>
 pub fn Draft.saved(mut d: Draft, job: SaveJob, outcome: save.Outcome, now: u64) {
     d.sending = .None
     match outcome {
-        .Done => {
+        .Done | .Unsure => {
             d.disk = job.text.clone()
             d.trouble = ""
             if job.keep {

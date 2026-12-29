@@ -34,7 +34,8 @@ pub fn State.run_ask(mut s: State) -> bool needs { vault.Files } {
     if s.ask.counted == to { return false }
     s.ask.counted = to.clone()
     s.sync_books()
-    let m = if folder { index.Move.folder(s.lib.index.paths, path, to) } else { index.Move.new(s.lib.index.paths, path, to) }
+    let files = s.lib.all_files()
+    let m = if folder { index.Move.folder(files, path, to) } else { index.Move.new(files, path, to) }
     let (links, notes) = (0u64, 0u64)
     for d in s.books.docs {
         let n = m.count(d.links, d.path)
@@ -55,8 +56,9 @@ fn State.rename_hint(s: State, what: str = "note") -> str {
 
 /// Renames a note, or a folder with all that is in it, and changes the links. With `undo`, the notes in it get their old text back if they were not changed since.
 /// True when files changed.
-fn State.rename_note(mut s: State, from: str, to: str, undo: Vec<Followed>) -> bool needs { save.Notes, vault.Files } {
+fn State.rename_note(mut s: State, from: str, typed: str, undo: Vec<Followed>) -> bool needs { save.Notes, vault.Files } {
     let whole = s.is_folder(from)
+    let to = s.as_on_disk(typed)
     let what = if whole { "folder" } else { "note" }
     let open: Vec<str> = if whole { s.open_in(from) } else { [from.clone()] }
     let waits = false
@@ -72,13 +74,14 @@ fn State.rename_note(mut s: State, from: str, to: str, undo: Vec<Followed>) -> b
     s.find.used = s.now
     while s.read_books() {}
     s.sync_books()
-    let m = if whole { index.Move.folder(s.lib.index.paths, from, to) } else { index.Move.new(s.lib.index.paths, from, to) }
+    let files = s.lib.all_files()
+    let m = if whole { index.Move.folder(files, from, to) } else { index.Move.new(files, from, to) }
     let who = [d.path.clone() for d in s.books.docs if m.count(d.links, d.path) > 0]
     for p in s.lib.others { if s.canvas_follows(p, m) { who.push(p.clone()) } }
     for u in undo { if !who.contains(u.path) { who.push(u.path.clone()) } }
-    let into = save.Notes.folder(std.path.parent(to) ?? "")
+    let into = if whole { save.Outcome.Done } else { save.Notes.folder(std.path.parent(to) ?? "") }
     let outcome = if !(into is .Done) { into } else if whole { save.Notes.move_folder(from, to) } else { save.Notes.rename(from, to) }
-    if !(outcome is .Done) {
+    if !outcome.is_done() {
         s.say_failed("Cannot rename this $what", outcome)
         return false
     }
@@ -107,11 +110,13 @@ fn State.rename_note(mut s: State, from: str, to: str, undo: Vec<Followed>) -> b
         s.fit_tree()
         s.tidying.chosen = .Some((to.clone(), s.path()))
     }
+    s.show_in_tree(to)
     // Dragged to another folder, it keeps its name.
     let done_as = if (std.path.file_name(from) ?? "") == (std.path.file_name(to) ?? "") { "Moved to ${std.path.parent(to) ?? s.title}" } else { "Renamed to ${file_title(to)}" }
     let told = if undo.is_empty() {
         if links == 0 { keys("$done_as. Ctrl+Z takes it back.") } else { keys("$done_as, and changed ${count_of(links, "link")} in ${count_of(done.len(), "note")}. Ctrl+Z takes it back.") }
     } else { "The $what is called ${file_title(to)} again, and its links are back." }
+    told.push(unsure(outcome))
     s.notice = if missed.is_empty() { told } else { "$told These notes could not be changed: ${std.text.join(missed, ", ")}." }
     s.renamed = if undo.is_empty() { .Some(Renamed { from: from.clone(), to: to.clone(), notes: move done }) } else { .None }
     true
@@ -142,7 +147,7 @@ priv fn State.follow_move(mut s: State, m: index.Move, old: str, path: str, undo
         if edits.is_empty() { return .Ok(Followed { path: path.clone(), after: "", back: [] }) }
         let after = index.apply(text, edits)
         match save.Notes.write(path, text, after, true) {
-            .Done => return .Ok(Followed { path: path.clone(), after, back: index.back(text, edits) })
+            .Done | .Unsure => return .Ok(Followed { path: path.clone(), after, back: index.back(text, edits) })
             // Another program was faster: its version is read and changed instead.
             .Changed { .. } => ()
             .Failed { why } => return .Err(why)

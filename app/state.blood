@@ -466,6 +466,12 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if !s.pane.reader.message.is_empty() { return true }
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
         if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
+    if s.tree.find(goal.path) is .Some(entry) {
+        if s.vault.reveals { s.show_in_tree(goal.path) } else if s.tree.row_of(entry) is .Some(row) {
+            s.tree.cursor = row
+            s.follow_tree()
+        }
+    }
             s.open_fold(block)
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
         } else { let _ = s.pane.reader.list.scroll_to(0) }
@@ -477,10 +483,6 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     for p in s.recent { if p != goal.path { recent.push(p.clone()) } }
     s.recent = move recent
     if s.recent.len() > 50 { s.recent.truncate(50) }
-    if s.tree.find(goal.path) is .Some(entry) {
-        s.tree.reveal(entry)
-        s.follow_tree()
-    }
     true
 }
 

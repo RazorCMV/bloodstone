@@ -470,7 +470,7 @@ fn State.change_note(mut s: State, path: str, print: (u64, u32), edits: Vec<inde
     if print_all(text) != print { return .Err("it changed") }
     let after = index.apply(text, edits)
     match save.Notes.write(path, text, after, true) {
-        .Done => .Ok(Followed { path: path.clone(), after, back: index.back(text, edits) })
+        .Done | .Unsure => .Ok(Followed { path: path.clone(), after, back: index.back(text, edits) })
         .Changed { .. } => .Err("it changed")
         .Failed { why } => .Err(why)
     }
@@ -496,7 +496,7 @@ priv fn State.unchange(mut s: State, f: Followed) -> Result<(u64, u64), str> nee
         let (edits, lost) = index.carry(f.after, text, f.back)
         if edits.is_empty() { return .Ok((0, lost)) }
         match save.Notes.write(f.path, text, index.apply(text, edits), true) {
-            .Done => return .Ok((edits.len(), lost))
+            .Done | .Unsure => return .Ok((edits.len(), lost))
             .Changed { .. } => ()
             .Failed { why } => return .Err(why)
         }

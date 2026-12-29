@@ -142,3 +142,99 @@ test "the menu and dragging work with the real pointer" {
         }
     }
 }
+
+/// A disk of a Mac, to which capitals make no difference.
+priv layer AnyCase: vault.Files needs { vault.Files } {
+    fn resolve(path: str) -> str fails { std.sys.IoError } { vault.Files.resolve(path.replace("/den", "/Den").replace("/boat", "/Boat"))? }
+    ..
+}
+
+test "a folder keeps the spelling that it has on disk" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { AnyCase, save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, "den/new/Boat")
+            assert s.path() == "Den/new/Boat/Plan.md" && s.is_folder("Den/new/Boat") && on_disk("/e/Den/new/Boat/Plan.md") is .Some(_)
+            tell(mut s, .Edit { op: .Undo })
+            assert s.path() == "Boat/Plan.md" && s.is_folder("Boat") && on_disk("/e/Home.md") is .Some(t) && t.contains("[[Boat/Plan]]")
+            answer_with(mut s, .New, "den/fresh")
+            assert s.path() == "Den/fresh.md"
+            answer_with(mut s, .Folder { ask: .New { at: "" } }, "boat/in")
+            assert s.is_folder("Boat/in")
+        }
+    }
+}
+
+test "links to files that the tree does not show follow a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Boat/manual.pdf", "pdf")
+            put("/e/Boat/Plan", "no ending")
+            put("/e/Den/x.md", "[m](../Boat/manual.pdf) ![[Boat/manual.pdf]] [[Plan]]")
+            let s = boat_shelf()
+            put("/e/Den/x.md", "[m](../Boat/manual.pdf) ![[Boat/manual.pdf]] [[Plan]]")
+            answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, "Yard")
+            assert on_disk("/e/Den/x.md") == .Some("[m](../Yard/manual.pdf) ![[manual.pdf]] [[Plan]]")
+            tell(mut s, .Edit { op: .Undo })
+            assert on_disk("/e/Den/x.md") == .Some("[m](../Boat/manual.pdf) ![[Boat/manual.pdf]] [[Plan]]")
+            answer_with(mut s, .Rename { path: "Den/x.md" }, "x")
+            assert on_disk("/e/x.md") is .Some(t) && t.starts_with("[m](Boat/manual.pdf)")
+        }
+    }
+}
+
+/// Does everything, and is never sure that it lasts.
+priv layer Doubt: save.Notes needs { save.Notes } {
+    fn move_folder(from: str, to: str) -> save.Outcome { if save.Notes.move_folder(from, to) is .Failed { why } { .Failed { why } } else { .Unsure } }
+    fn trash_folder(path: str) -> save.Outcome { if save.Notes.trash_folder(path) is .Failed { why } { .Failed { why } } else { .Unsure } }
+    ..
+}
+
+test "a move that the disk did not confirm is still a move" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } { provide { Doubt } {
+            let s = boat_shelf()
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, "Yard")
+            assert s.path() == "Yard/Plan.md" && s.notice.contains("did not confirm") && on_disk("/e/Home.md") is .Some(t) && !t.contains("Boat")
+            tell(mut s, .Edit { op: .Undo })
+            assert s.path() == "Boat/Plan.md" && s.is_folder("Boat")
+            answer_with(mut s, .Folder { ask: .Delete { path: "Boat" } }, "")
+            assert s.path() != "Boat/Plan.md" && !s.is_folder("Boat") && s.notice.contains("did not confirm")
+        } }
+    }
+}
+
+priv fn marked(s: State) -> str { s.tree.entries[s.tree.rows[s.tree.cursor]].path.clone() }
+
+test "what was just made or moved is marked in the tree, with its folders open" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            answer_with(mut s, .New, "Logs/2026/Day one")
+            assert marked(s) == "Logs/2026/Day one.md" && s.path() == marked(s)
+            answer_with(mut s, .NewCanvas, "Logs/maps/Map")
+            assert marked(s) == "Logs/maps/Map.canvas"
+            answer_with(mut s, .NewDrawing, "Art/one")
+            assert marked(s) == "Art/one.excalidraw.md"
+            answer_with(mut s, .Rename { path: "Home.md" }, "Den/deep/Home")
+            assert marked(s) == "Den/deep/Home.md"
+            // A note that is only opened opens nothing, unless Obsidian does it too.
+            s.tree.set_open([])
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            assert s.tree.open_folders().is_empty()
+            s.open("n.md", "", false)
+            turn(mut s)
+            assert marked(s) == "n.md"
+            put("/e/.obsidian/workspace.json", "{\"left\":{\"children\":[{\"state\":{\"type\":\"file-explorer\",\"state\":{\"autoReveal\":true}}}]}}")
+            s.refresh(vault.list_all("/e"))
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            assert marked(s) == "Boat/Plan.md"
+        }
+    }
+}

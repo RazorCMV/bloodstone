@@ -293,6 +293,7 @@ fn State.make_base(mut s: State, folder: str) -> bool needs { save.Notes, vault.
         let outcome = save.Notes.create(path, new_base(folder))
         if outcome is .Done {
             s.refresh(vault.list_all(s.lib.root))
+            s.show_in_tree(path)
             s.open(path, "", false)
             return true
         }

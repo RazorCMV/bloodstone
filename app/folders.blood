@@ -54,6 +54,29 @@ fn TreeMenu.rows(m: TreeMenu) -> Vec<(str, MenuPick)> {
 
 fn State.is_folder(s: State, path: str) -> bool { s.tree.find(path) is .Some(e) && s.tree.entries[e].kind is .Folder }
 
+/// Opens the folders above a file or folder, and marks it.
+fn State.show_in_tree(mut s: State, path: str) {
+    let e = s.tree.find(path) ?? return
+    s.tree.reveal(e)
+    s.follow_tree()
+}
+
+/// The path with the folders in front as the disk spells them. To most Macs `archive` is the folder `Archive`, and only one of the
+/// two may stand in tabs, links and undo.
+fn State.as_on_disk(s: State, path: str) -> str needs { vault.Files } {
+    let home = vault.real_path(s.lib.root)
+    let front = std.path.parent(path) ?? ""
+    while !front.is_empty() {
+        if s.is_folder(front) { return path.clone() }
+        if try { Option.Some(vault.Files.resolve("${s.lib.root}/$front")?) } catch { std.sys.IoError { .. } => .None } is .Some(real) {
+            let shown = real.strip_prefix("$home/") ?? ""
+            if s.is_folder(shown) { return "$shown${path[front.len()..]}" }
+        }
+        front = std.path.parent(front) ?? ""
+    }
+    path.clone()
+}
+
 /// Whether `path` lies in `folder`, or is it.
 fn lies_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
 
@@ -321,21 +344,24 @@ fn State.answer_folder(mut s: State, a: FolderAsk) -> bool {
     true
 }
 
+/// What to add when the disk did not confirm a move.
+fn unsure(outcome: save.Outcome) -> str { if outcome is .Unsure { " The disk did not confirm it, so look again after a restart." } else { "" } }
+
 /// Up to so many notes of a folder that is thrown away can be brought back one by one. The trash has them all.
 const KEPT_OF_FOLDER: u64 = 200
 
 /// Makes a folder or throws one away. True when files changed.
 fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vault.Files } {
-    if a is .New { at } {
+    if a is .New { at: typed } {
+        let at = s.as_on_disk(typed)
         let outcome = save.Notes.folder(at)
         if !(outcome is .Done) {
             s.say_failed("Cannot make this folder", outcome)
             return false
         }
         s.refresh(vault.list_all(s.lib.root))
-        if s.tree.find(at) is .Some(e) {
-            s.tree.reveal(e)
-            s.follow_tree()
+        if s.is_folder(at) {
+            s.show_in_tree(at)
             s.tidying.chosen = .Some((at.clone(), s.path()))
         }
         s.touched = true
@@ -361,14 +387,14 @@ fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vaul
         if vault.read_note(s.lib.root, p) is .Ok(text) { let _ = save.Notes.keep(p, text) }
     }
     let outcome = save.Notes.trash_folder(path)
-    if !(outcome is .Done) {
+    if !outcome.is_done() {
         s.say_failed("Cannot delete this folder", outcome)
         return false
     }
     for p in open { s.forget(p) }
     s.tidying.chosen = .None
     s.refresh(vault.list_all(s.lib.root))
-    s.notice = "${file_title(path)} is in the folder .trash now."
+    s.notice = "${file_title(path)} is in the folder .trash now.${unsure(outcome)}"
     true
 }
 
