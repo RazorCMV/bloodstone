@@ -421,14 +421,14 @@ priv fn chars_of(text: str) -> Vec<str> {
 }
 
 /// Everything found by a pattern, or only the first.
-priv fn find_all(src: str, flags: str, text: str, every: bool) -> Option<Vec<regex.Captures>> {
+pub fn find_all(src: str, flags: str, text: str, every: bool) -> Option<Vec<regex.Captures>> {
     let m = try { regex.Matcher.compile(pattern_text(src, flags), regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { .. } => return .None }
     if every { return .Some(m.captures_all(text)) }
     match m.captures(text) { .Some(c) => .Some([c]), .None => .Some([]) }
 }
 
 /// `$1` and `$&` in what is put in place of a pattern.
-priv fn fill(with: str, c: regex.Captures, text: str) -> str {
+pub fn fill(with: str, c: regex.Captures, text: str) -> str {
     let out: str = ""
     let i: u64 = 0
     while i < with.len() {
