@@ -6,7 +6,7 @@
 @font-face { font-family: NotesCode; font-style: italic; src: url(fonts/JetBrainsMono-Italic.ttf); }
 @font-face { font-family: NotesMath; src: url(fonts/STIXTwoMath-Regular.otf); }
 
-:root { color-scheme: dark; --stone: #10211b; --edge: #28473b; --ink: #e4ede8; --quiet: #a3bab0; --fleck: #ff8a80; }
+:root { color-scheme: dark; --stone: #1d1115; --edge: #46242c; --ink: #f8eeef; --quiet: #b69aa0; --fleck: #ff8595; }
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; background: var(--stone); color: var(--ink); font: 14px/1.4 Notes, system-ui, sans-serif; overflow: hidden; }
