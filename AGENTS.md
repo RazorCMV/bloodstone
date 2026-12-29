@@ -93,10 +93,11 @@
 - **What is shown at the cursor:** `lib/note/live.blood` gives the block being written as it reads, with only the touched signs open, and a place in the
   file for each letter; `app/editor/live.blood` says which blocks stay raw (`is_special`). `app/editor/live_tests.blood` fails when a click moves a row.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
+  `app/editor/model_tests.blood` writes at random and compares with plain text.
 - **Folders:** `app/folders.blood` (`State.tidying`) has the tree's menu, dragging and questions; `lib/save/save.blood` alone moves folders
   or puts them in the trash, never through a link. `index.Move.folder` keeps the links. `--show newfolder|deletefolder|treemenu` draws them.
-- **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move. `State.as_on_disk` gives folders the disk's spelling.
+- **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
 - **Who may write:** `lib/save/save.blood` alone changes notes. It compares, swaps and checks, and never replaces a
   version it has not seen. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and

@@ -1,0 +1,94 @@
+/// Random writing with keys, compared with what a plain text would do.
+namespace bloodsidian
+
+priv struct Lots { state: u64 }
+
+priv fn Lots.below(mut d: Lots, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state / 8589934592) % n
+}
+
+const PARTS: [str; 18] = ["word **bold** end", "- item", "    - deeper é", "  - two in", "- [ ] ", "- [x] done *it*", "1. first", "   1. under", "> quote [[link]]", "> - in it", "", "", "# Title", "ünï 👩‍🌾 emoji", "```go\ncode()\n\nmore\n```", "`x` ~~y~~", "- ", "| a | b |\n|---|---|\n| c | d |"]
+const TYPED: [str; 9] = ["q", "é", "👩‍🌾", " ", "- ", "*", "`", "[", "w"]
+
+/// The letters alone, without signs, numbers, spaces and `x`, which may be a tick.
+priv fn letters(text: view str) -> str {
+    let out = ""
+    for ch in text.to_owned().chars() {
+        let c = std.text.from_scalar(ch)
+        if c.len() > 1 || c != "x" && std.text.is_ascii_alpha(c.byte(0)) { out.push(c) }
+    }
+    out
+}
+
+priv fn is_whole(text: str, at: u64) -> bool { at <= text.len() && ui.doc.boundary(text, at, .Before) == at }
+
+priv fn name_of(op: Op) -> str {
+    match op { .Type { text } => "typed $text", .Enter => "Enter", .Erase { back, .. } => if back { "Backspace" } else { "Delete" }, .Kill => "Ctrl+K", .Indent { back } => if back { "Shift+Tab" } else { "Tab" }, _ => "moved" }
+}
+
+priv fn write_at_random(mut d: Lots, start: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(start)
+    turn(mut s)
+    act(mut s, .Begin)
+    for _ in 0..25 {
+        let i = s.open_draft() ?? return "no draft"
+        let was = draft_text(s)
+        let (low, high) = (s.drafts[i].low(), s.drafts[i].high())
+        let extend = d.below(4) == 0
+        let op = match d.below(14) {
+            0 | 1 | 2 | 3 => Op.Type { text: TYPED[d.below(9)].clone() }
+            4 | 5 => Op.Enter
+            6 | 7 => Op.Erase { back: true, word: false }
+            8 => Op.Erase { back: false, word: false }
+            9 => Op.Kill
+            10 => Op.Indent { back: d.below(2) == 0 }
+            11 => Op.Go { way: if d.below(2) == 0 { .LineEnd } else { .LineStart }, extend, word: false }
+            12 => Op.Go { way: if d.below(2) == 0 { .Up } else { .Down }, extend, word: false }
+            _ => Op.Go { way: if d.below(2) == 0 { .Left } else { .Right }, extend, word: d.below(3) == 0 }
+        }
+        act(mut s, op)
+        let now = draft_text(s)
+        let sel = s.drafts[i].sel
+        let ends = now.count("\r") == now.count("\r\n") && (!was.contains("\r") || was.count("\n") > was.count("\r\n") || now.count("\n") == now.count("\r\n"))
+        let story = "${name_of(op)}: ${std.text.fmt_quoted(was)} [$low..$high] became ${std.text.fmt_quoted(now)}"
+        if !is_whole(now, sel.caret) || !is_whole(now, sel.anchor) { return "cursor ${sel.anchor}..${sel.caret}, $story" }
+        if !ends { return "breaks, $story" }
+        assert now.count("\r") == now.count("\r\n") && (!was.contains("\r") || was.count("\n") > was.count("\r\n") || now.count("\n") == now.count("\r\n"))
+        let left = "${was[0..low]}${was[high..]}"
+        let fits = match op {
+            .Type { text } => now == "${was[0..low]}$text${was[high..]}"
+            .Go { .. } => now == was
+            .Enter => letters(now) == letters(left)
+            .Indent { .. } => letters(now) == letters(was) || low != high || now.len() > was.len()
+            .Erase { .. } => {
+                // One letter at most, and nothing new.
+                let (a, b) = (letters(was), letters(now))
+                if low != high { now == left } else { now.len() <= was.len() && (a == b || std.text.grapheme_count(a) == std.text.grapheme_count(b) + 1) }
+            }
+            _ => now.len() <= was.len()
+        }
+        if !fits { return story }
+        if op is .Enter && now != was {
+            // One step takes all of it back.
+            act(mut s, .Undo)
+            if draft_text(s) != was { return "one undo, $story" }
+            act(mut s, .Redo)
+            if draft_text(s) != now { return "redo, $story" }
+        }
+    }
+    let i = s.open_draft() ?? return "no draft"
+    while s.drafts[i].may_undo() { act(mut s, .Undo) }
+    if draft_text(s) == start { "" } else { "undo" }
+}
+
+test "random writing does to the text what was typed, and undo gives every byte back" (seed: u64) {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let d = Lots { state: seed + 41 }
+        for round in 0..24 {
+            let text = ""
+            for _ in 0..1 + d.below(7) { text.push("${PARTS[d.below(18)]}\n") }
+            assert "" == write_at_random(mut d, if round % 2 == 0 { text } else { text.replace("\n", "\r\n") })
+        }
+    }
+}
