@@ -1,0 +1,65 @@
+/// Stars, Obsidian's bookmarks, a random note, the count of words, and the view with only the note.
+namespace bloodsidian
+
+test "words are counted in any script" {
+    assert count_words("") == 0 && count_words(" - — · ") == 0
+    assert count_words("Don't stop well-known things, 3 of 4.") == 7
+    assert count_words("Über größe «ça»") == 3 && count_words("Привет мир") == 2 && count_words("私は学生 ok") == 5
+}
+
+test "the count follows the note and the choice" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("# One two\n\n**Three** [four](http://a.org/five) `six`\n\n![[other]]")
+        turn(mut s)
+        s.count_note()
+        assert s.more.count.words == 6 && s.more.count.text() == "6 words · 1 min"
+        s.pane.editing = true
+        s.add_op(.Select { from: 2, to: 5 })
+        turn(mut s)
+        s.count_note()
+        assert s.more.count.text() == "1 word chosen"
+        s.add_op(.Type { text: "Ten of" })
+        turn(mut s)
+        s.count_note()
+        assert s.more.count.words == 7
+        assert Count { words: 12345 }.text() == "12,345 words · 54 min"
+    }
+}
+
+test "a star puts a note above the tree, beside Obsidian's bookmarks" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        put("/v/.obsidian/bookmarks.json", "{\"items\":[{\"type\":\"file\",\"path\":\"Den/d.md\"},{\"type\":\"file\",\"path\":\"gone.md\"},{\"type\":\"file\",\"path\":\"long.md\"}]}")
+        let s = sample()
+        s.vault = vault.read_settings("/v")
+        s.open("long.md", "", false)
+        send(mut s, .Noted)
+        let view = s.tree_view()
+        send(mut s, .More { act: .Star })
+        assert [r.path.clone() for r in s.star_rows()] == ["long.md", "Den/d.md"]
+        assert s.star_rows()[0].ours && !s.star_rows()[1].ours && s.tree_view() == view
+        send(mut s, .More { act: .OpenStar { at: 1, tab: true } })
+        assert s.path() == "Den/d.md"
+        assert s.to_save().stars == ["long.md"]
+        send(mut s, .Tab { at: 0 })
+        send(mut s, .More { act: .Star })
+        assert s.more.stars.is_empty()
+        for i in 0u64..20 {
+            let was = s.path()
+            s.now = i * 1_000_000_007
+            send(mut s, .More { act: .OpenAny })
+            assert s.path() != was
+        }
+    }
+}
+
+test "only the note is on show until a key brings the rest back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = sample()
+        s.open("long.md", "", false)
+        send(mut s, .Sections)
+        send(mut s, .More { act: .Focus })
+        assert s.side_width() == 0.0 && !s.shows_sections() && s.path() == "long.md"
+        send(mut s, .Sidebar)
+        assert s.side_width() > 0.0 && s.shows_sections() && s.sidebar
+    }
+}

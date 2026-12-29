@@ -1,0 +1,93 @@
+/// Notes with a star stand above the tree, together with Obsidian's own bookmarks. And a note picked by chance.
+namespace bloodsidian
+
+/// One row above the tree. Obsidian's own bookmarks are not `ours`, so only Obsidian takes them away.
+pub struct StarRow { title: str, path: str, part: str = "", ours: bool }
+
+/// Up to this share of the sidebar's height belongs to them. The rest is reached by scrolling.
+const STARS_SHARE: f32 = 0.35
+
+/// The space between them and the tree, with a line in it.
+const STARS_GAP: f32 = 13.0
+
+/// What stands above the tree now. Notes that no longer exist are left out.
+fn State.star_rows(s: State) -> Vec<StarRow> {
+    let out: Vec<StarRow> = []
+    for p in s.more.stars { if s.tree.find(p) is .Some(_) { out.push(StarRow { title: file_title(p), path: p.clone(), ours: true }) } }
+    for m in s.vault.marks {
+        if s.tree.find(m.path) is .None || (m.part.is_empty() && s.more.stars.contains(m.path)) { continue }
+        let title = if !m.title.is_empty() { m.title.clone() } else if m.part.is_empty() { file_title(m.path) } else { "${file_title(m.path)} › ${m.part}" }
+        out.push(StarRow { title, path: m.path.clone(), part: m.part.clone(), ours: false })
+    }
+    out
+}
+
+/// How much room they take from the tree.
+fn State.stars_height(s: State) -> f32 {
+    if s.more.stars.is_empty() && s.vault.marks.is_empty() { return 0.0 }
+    let n = s.star_rows().len().to_f32()
+    if n == 0.0 { return 0.0 }
+    let row = s.tree_row()
+    std.num.min(n * row, std.num.max((s.height * STARS_SHARE / row).floor(), 1.0) * row) + STARS_GAP
+}
+
+/// Gives the open note a star, or takes it away.
+fn State.star(mut s: State) {
+    let path = s.path()
+    if path.is_empty() { return }
+    if s.more.stars.contains(path) { s.more.stars.retain() { p => p != path } } else { s.more.stars.push(path) }
+    s.touched = true
+    s.follow_tree()
+}
+
+fn State.open_star(mut s: State, at: u64, tab: bool) {
+    let all = s.star_rows()
+    if at >= all.len() { return }
+    s.stop_writing()
+    s.open(all[at].path, all[at].part, tab)
+    s.drawer = false
+}
+
+/// Opens any note but the open one.
+fn State.open_any(mut s: State) {
+    let here = s.path()
+    let all = [p.clone() for p in s.notes() if p != here]
+    if all.is_empty() { return }
+    // The clock's last digits are chance enough. They are mixed, because it may count in large steps.
+    let n = ((s.now ^ (s.now >> 17)).wrapping_mul(0x9e3779b97f4a7c15) >> 20) % all.len()
+    s.open(all[n], "", false)
+}
+
+fn draw_stars(s: State, width: f32, mut v: ui.View<Msg>) {
+    let h = s.stars_height()
+    if h == 0.0 { return }
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let line = s.tree_row()
+    let size = theme.TextSize { size: look.text.sidebar.size, line }
+    let here = s.path()
+    let all = s.star_rows()
+    v.col("stars", ui.Box { h: .Fixed(h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: sp.row_corner * 2.0, y: h - STARS_GAP / 2.0, w: width - sp.row_corner * 4.0, h: sp.rule }, fill: rgb(c.rule) })
+        v.scroll("list", ui.Box { h: .Fixed(h - STARS_GAP) }) { mut v =>
+            for i in 0..all.len() {
+                let on = all[i].path == here && all[i].part.is_empty()
+                let style = v.style(ui.Style { radius: sp.row_corner, hover_bg: .Some(rgb(c.panel)), transition: .Curve(gentle(look)), animate: true })
+                v.stack("s$i", ui.Box { h: .Fixed(line), style }) { mut v =>
+                    let left = sp.row_corner * 2.0
+                    // An outline tells Obsidian's bookmarks from the stars given here.
+                    let _ = v.paint_text(if all[i].ours { "★" } else { "☆" }, mark_at(left - 2.0, sp.row_indent, theme.TextSize { size: size.size * 0.85, line }, rgb(if on { c.link } else { c.muted }), .Body))
+                    let _ = v.paint_text(all[i].title, mark_at(left + sp.row_indent, std.num.max(width - left - sp.row_indent, 1.0), size, rgb(if on { c.text } else { c.muted }), .Body))
+                }
+                v.on_input() { move e =>
+                    match e.kind {
+                        .Down { button: .Left, .. } => .Take
+                        .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.More { act: .OpenStar { at: i, tab: e.mods.cmd } }) } else { .Take }
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+    }
+}

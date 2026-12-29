@@ -224,7 +224,7 @@ pub fn State.new(root: str, move all: vault.Listing, move kind: Type, width: f32
 pub fn State.path(s: State) -> str { if s.pane.active < s.pane.tabs.len() { s.pane.tabs[s.pane.active].path.clone() } else { "" } }
 
 pub fn State.side_width(s: State) -> f32 {
-    if !s.sidebar || s.is_slim() { return 0.0 }
+    if !s.sidebar || s.is_slim() || s.more.focus { return 0.0 }
     let sp = s.look.space
     s.side ?? (if s.width < sp.narrow { sp.sidebar_narrow } else { sp.sidebar })
 }
@@ -236,14 +236,14 @@ pub fn State.is_slim(s: State) -> bool { s.width < s.look.space.slim }
 pub fn State.shows_sidebar(s: State) -> bool { if s.is_slim() { s.drawer } else { s.sidebar } }
 
 /// How high a row of the tree is.
-priv fn State.tree_row(s: State) -> f32 { if s.is_slim() { s.look.space.slim_row } else { s.look.text.sidebar.line } }
+fn State.tree_row(s: State) -> f32 { if s.is_slim() { s.look.space.slim_row } else { s.look.text.sidebar.line } }
 
 /// Whether a button is shown. Its key works in any case.
 fn State.shows(s: State, button: str) -> bool { !s.look.layout.hidden.contains(button) }
 
 pub fn State.may_show_sections(s: State) -> bool { s.width >= s.look.space.narrow && s.other is .None }
 
-fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.reader.message.is_empty() }
+fn State.shows_sections(s: State) -> bool { s.sections && !s.more.focus && s.may_show_sections() && s.pane.reader.message.is_empty() }
 
 fn State.note_side(s: State, right: bool) -> f32 {
     let sp = s.look.space
@@ -274,14 +274,14 @@ pub fn State.note_view(s: State) -> f32 { std.num.max(s.height - s.look.space.ta
 /// Roughly how wide a tab's title is.
 pub fn State.title_width(s: State, title: str) -> f32 { rich.plain_width(title, .Body, s.kind.kit.adv) * s.look.text.tab.size }
 
-priv fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap, 0.0) }
+fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.stars_height(), 0.0) }
 
 fn State.fit_tree(mut s: State) {
     let view = s.tree_view()
     s.tree.fit(s.tree_row(), view)
 }
 
-priv fn State.follow_tree(mut s: State) {
+fn State.follow_tree(mut s: State) {
     s.fit_tree()
     let view = s.tree_view()
     s.tree.follow(s.tree_row(), view)
@@ -761,6 +761,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
             .Err(why) => { s.notice = why }
         }
+        .Sidebar | .Sections if s.more.focus => s.turn_focus(false, mut cmds)
         .Sidebar => {
             if s.is_slim() {
                 s.drawer = !s.drawer
@@ -1091,6 +1092,7 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
     v.col("side", ui.Box { w: .Fixed(side - sp.grip), h: .Fill, pad: ui.Insets.all(sp.sidebar_pad), style: appears }) { mut v =>
         if s.buttons && !s.look.layout.sidebar_right { v.stack("buttons", ui.Box { h: .Fixed(BUTTONS_HIGH) }) { mut _v => () } }
         draw_vault_name(s, inside, mut v)
+        draw_stars(s, inside, mut v)
         let here = s.path()
         draw_tree(s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
     }
@@ -1127,7 +1129,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             let right = s.look.layout.sidebar_right
-            let beside = s.sidebar && !s.is_slim()
+            let beside = s.sidebar && !s.is_slim() && !s.more.focus
             if beside && !right {
                 draw_sidebar(s, s.side_width(), mut v)
                 draw_edge(s, mut v)
@@ -1143,6 +1145,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.graph.on { draw_graph(s, s.graph, mut v) }
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
+        draw_count(s, mut v)
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }
         if s.quick.on { draw_quick(s, s.quick, mut v) }

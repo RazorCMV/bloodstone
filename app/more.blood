@@ -10,6 +10,15 @@ pub enum MoreAct {
     PointFold { at: Option<u64> }
     /// Offers the templates at the cursor.
     Templates
+    /// Hides or shows the count of words.
+    Counts
+    /// Shows only the note, or everything again.
+    Focus
+    Hush
+    /// Gives the open note a star, or takes it away.
+    Star
+    OpenStar { at: u64, tab: bool }
+    OpenAny
 }
 
 /// What these helpers remember.
@@ -18,6 +27,12 @@ pub struct More {
     folds: std.Map<str, Vec<u32>> = std.Map.new()
     /// Since when a list waits for the vault's tags, or 0.
     wants_tags: u64 = 0
+    /// Notes with a star, in the order they got it.
+    stars: Vec<str> = []
+    count: Count = Count {}
+    uncounted: bool = false
+    /// Only the note is on show. This is not kept for the next start.
+    focus: bool = false
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -26,6 +41,15 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .FoldHere => s.fold_here()
         .FoldAll { shut } => s.fold_all(shut)
         .PointFold { at } => { s.pane.pointed_fold = at }
+        .Counts => {
+            s.more.uncounted = !s.more.uncounted
+            s.touched = true
+        }
+        .Focus => s.turn_focus(!s.more.focus, mut cmds)
+        .Hush => s.hush()
+        .Star => s.star()
+        .OpenStar { at, tab } => s.open_star(at, tab)
+        .OpenAny => s.open_any()
         .Templates => {
             if s.may_edit && !s.path().is_empty() {
                 s.add_op(.Begin)
@@ -39,14 +63,24 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
 /// Their keys, where the note has the keyboard.
 fn draw_more_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl_alt = ui.Mods { cmd: true, opt: true }
+    let ctrl_shift = ui.Mods { cmd: true, shift: true }
+    v.key(.Enter, ctrl_shift, .More { act: .Focus })
+    if s.more.focus && !s.pane.editing && !s.here.on { v.key(.Escape, ui.Mods {}, .More { act: .Focus }) }
     if s.path().is_empty() { return }
+    v.key(.Char { ch: 'b' }, ctrl_shift, .More { act: .Star })
+    v.key(.Char { ch: 'B' }, ctrl_shift, .More { act: .Star })
     v.key(.Char { ch: '[' }, ctrl_alt, .More { act: .FoldHere })
     v.key(.Char { ch: ']' }, ctrl_alt, .More { act: .FoldAll { shut: s.pane.reader.shut.is_empty() } })
 }
 
 /// Their rows in the palette.
 fn State.more_commands(s: State, mut out: Vec<Command>) {
-    if s.path().is_empty() || !s.pane.reader.message.is_empty() { return }
+    out.push(command(if s.more.focus { "Show everything again" } else { "Show only the note" }, "Ctrl+Shift+Enter", .More { act: .Focus }))
+    out.push(command("Open a random note", "", .More { act: .OpenAny }))
+    out.push(command(if s.more.uncounted { "Show the word count" } else { "Hide the word count" }, "", .More { act: .Counts }))
+    if s.path().is_empty() { return }
+    out.push(command(if s.more.stars.contains(s.path()) { "Take the star from this note" } else { "Give this note a star" }, "Ctrl+Shift+B", .More { act: .Star }))
+    if !s.pane.reader.message.is_empty() { return }
     out.push(command("Fold or unfold this section", "Ctrl+Alt+[", .More { act: .FoldHere }))
     out.push(command("Fold all headings and lists", if s.pane.reader.shut.is_empty() { "Ctrl+Alt+]" } else { "" }, .More { act: .FoldAll { shut: true } }))
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
@@ -56,17 +90,22 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
 
 /// Puts what is remembered into the file of the app's state. Notes that no longer exist are forgotten.
 fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
+    saved.stars = [p.clone() for p in m.stars if exists.contains(p)]
+    saved.uncounted = m.uncounted
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
     }
 }
 
 fn More.restore(mut m: More, saved: state.Saved) {
+    m.stars = saved.stars.clone()
+    m.uncounted = saved.uncounted
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
 
 /// A note has a new name.
 fn More.renamed(mut m: More, from: str, to: str) {
+    for p in mut m.stars { if p == from { p = to.clone() } }
     if m.folds.remove(from) is .Some(shut) { m.folds.insert(to.clone(), shut) }
 }
 
@@ -80,6 +119,12 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.fold_block(all[all.len() / 2])
             s.pane.pointed_fold = .Some(all[1])
         }
+        "stars" => {
+            s.more.stars = [s.path(), "Watering log.md"]
+            s.vault.marks = [vault.Bookmark { path: "Projects/Boat/Notes.md" }, vault.Bookmark { title: "The beds", path: "Garden plan.md", part: "Beds" }]
+            s.fit_tree()
+        }
+        "focus" => { s.more.focus = true }
         "slash" => s.add_op(.Type { text: "/" })
         "tags" => {
             s.add_op(.Type { text: " #" })

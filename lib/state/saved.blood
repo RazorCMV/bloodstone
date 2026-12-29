@@ -34,6 +34,9 @@ pub struct Saved {
     recent: Vec<str> = []
     readings: Vec<Reading> = []
     folds: Vec<Folds> = []
+    /// Notes with a star, and whether the count of words is hidden.
+    stars: Vec<str> = []
+    uncounted: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

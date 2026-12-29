@@ -13,6 +13,7 @@ pub struct Settings {
     time: str = "HH:mm"
     day: Diary = Diary { format: "YYYY-MM-DD" }
     week: Diary = Diary { format: "gggg-[W]ww" }
+    marks: Vec<Bookmark> = []
 }
 
 /// Notes that belong to a day or a week. `template` is a path, with or without `.md`.
@@ -67,6 +68,7 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     s.day = diary(d, s.day.format)
     let w = words(root, "periodic-notes.json", "weekly", ["folder", "format", "template"])
     s.week = diary(w, s.week.format)
+    s.marks = read_bookmarks(root)
     s
 }
 

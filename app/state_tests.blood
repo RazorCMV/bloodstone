@@ -19,7 +19,7 @@ priv fn long_note() -> str {
 }
 
 /// Two notes in folders, one long note, an empty one and one that is not text.
-priv fn sample() -> State needs { std.sys.Fs, vault.Files } {
+fn sample() -> State needs { std.sys.Fs, vault.Files } {
     put("/v/Den/deep/c.md", "# C\n\ntext")
     put("/v/Den/d.md", "d")
     put("/v/empty.md", "")
