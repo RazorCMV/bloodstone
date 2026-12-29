@@ -47,6 +47,30 @@ test "columns are chosen, moved and sorted in the file itself" {
     }
 }
 
+test "undo takes back the columns, and not a note that was renamed before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = base_shelf()
+            put("/v/Shelf.base", SHELF)
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            for sorts in [false, true] {
+                s.renamed = .Some(Renamed { from: "A.md", to: "Z.md", notes: [] })
+                act_in(mut s, .Open)
+                act_in(mut s, if sorts { .Sort { row: .Some(2) } } else { .Turn { row: .Some(1) } })
+                act_in(mut s, .Close)
+                assert file_text("/v/Shelf.base") != SHELF && s.renamed is .None
+                step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+                step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+                settle_base(mut s)
+                assert file_text("/v/Shelf.base") == SHELF
+            }
+        }
+    }
+}
+
 test "a base that changed elsewhere keeps what it says" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/v", "/b") } {

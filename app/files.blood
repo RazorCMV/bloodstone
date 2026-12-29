@@ -86,6 +86,8 @@ pub enum FileJob {
 pub fn ask_field() -> ui.Id { ui.key("root").child("ask").child("box").child("input").child("field") }
 
 fn State.ask(mut s: State, q: Question) {
+    // An enlarged picture would hide it.
+    s.large = .None
     let folder = std.path.parent(s.path()) ?? ""
     let kinds: Vec<str> = if q is .New { s.templates() } else if q is .Capture { [k.clone() for k in CAPTURES] } else { [] }
     s.ask = Ask {

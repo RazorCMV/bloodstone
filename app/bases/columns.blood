@@ -223,6 +223,8 @@ fn State.run_columns(mut s: State) -> bool needs { vault.Files } {
                 s.drafts[i].touch(s.now)
                 s.drafts[i].due_ns = 1
                 s.touched = true
+                // The last thing done is what is taken back first.
+                s.renamed = .None
                 s.bases.undo.push((w.path.clone(), text.clone()))
                 if s.bases.undo.len() > 100 { let _ = try { s.bases.undo.remove(0)? } catch { std.NotFound { .. } => return true } }
                 s.reread_bases()

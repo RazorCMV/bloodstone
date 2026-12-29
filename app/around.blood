@@ -92,8 +92,9 @@ fn State.show_side(mut s: State, tab: SideTab) {
         s.sections = !s.sections || tab != was
         return
     }
-    s.around.over = !s.around.over || tab != was
-    s.drawer = false
+    let shut = s.around.over && tab == was
+    s.close_panels()
+    s.around.over = !shut
     s.rose = s.now
 }
 

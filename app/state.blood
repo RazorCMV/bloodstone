@@ -690,7 +690,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
     if s.is_for_notes(msg) { return cmds }
     match move msg {
         // A question waits for its answer, and lies over everything else.
-        .QuickOpen | .NewTab | .Commands | .Look { act: .Open } if s.ask.on is .Some(_) => {}
+        .QuickOpen | .NewTab | .Commands | .FindOpen | .Look { act: .Open } | .Tasks { act: .Open } | .Git { act: .Open } | .Graph { act: .Open } | .Sweep { act: .Open { .. } } if s.ask.on is .Some(_) => {}
         // In a base, the keys that move a note move its rows.
         .ScrollNote { dy } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Scroll { dx: 0.0, dy } }, move cmds)
         .Page { by } if s.pane.sheet() is .Base => return take(mut s, .Base { block: .None, act: .Page { by } }, move cmds)
@@ -866,7 +866,9 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Sidebar | .Sections if s.more.focus => s.turn_focus(false, mut cmds)
         .Sidebar => {
             if s.is_slim() {
-                s.drawer = !s.drawer
+                let shut = s.drawer
+                s.close_panels()
+                s.drawer = !shut
                 s.rose = s.now
                 return cmds
             }
@@ -1026,6 +1028,14 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     let ctrl_alt = ui.Mods { cmd: true, opt: true }
     v.key(.Char { ch: 'z' }, ctrl_alt, .Look { act: .Undo })
     v.key(.Char { ch: '0' }, ctrl_alt, .Look { act: .Plain })
+    // A question lies over everything else: the keys are its own, and none opens a panel below it.
+    if s.ask.on is .Some(_) {
+        v.key(.Escape, plain, .AskClose)
+        v.key(.Enter, plain, .AskEnter)
+        v.key(.Up, plain, .AskStep { down: false })
+        v.key(.Down, plain, .AskStep { down: true })
+        return
+    }
     v.key(.Char { ch: 'o' }, ctrl, .QuickOpen)
     v.key(.Char { ch: 'p' }, ctrl, .Commands)
     v.key(.Char { ch: 't' }, ctrl, .NewTab)
@@ -1050,8 +1060,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'h' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
         v.key(.Char { ch: 'H' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
     }
-    // A box that asks may lie over this panel, and then the keys are its own.
-    if s.find.on && s.tools.unused.on && s.ask.on is .None {
+    if s.find.on && s.tools.unused.on {
         v.key(.Escape, plain, .FindClose)
         v.key(.Up, plain, unused(.Step { down: false }))
         v.key(.Down, plain, unused(.Step { down: true }))
@@ -1124,13 +1133,6 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Up, plain, .QuickStep { down: false })
         v.key(.Down, plain, .QuickStep { down: true })
         v.key(.Enter, plain, .QuickEnter)
-        return
-    }
-    if s.ask.on is .Some(_) {
-        v.key(.Escape, plain, .AskClose)
-        v.key(.Enter, plain, .AskEnter)
-        v.key(.Up, plain, .AskStep { down: false })
-        v.key(.Down, plain, .AskStep { down: true })
         return
     }
     if s.around.over {

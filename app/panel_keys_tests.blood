@@ -1,0 +1,122 @@
+/// Real keys over every panel: what lies on top gets them, and nothing opens below a question.
+namespace bloodsidian
+
+/// The open panels, from the lowest to the one on top, in the order in which `draw` puts them.
+priv fn piled(s: State) -> str {
+    let out: Vec<str> = []
+    for (name, on) in [
+        ("graph", s.graph.on), ("looks", s.looks.on), ("drawer", s.drawer), ("around", s.around.over), ("quick", s.quick.on), ("find", s.find.on), ("tasks", s.tasks.on)
+        ("columns", s.bases.columns.on), ("git", s.git.on), ("past", s.more.past.on), ("ask", s.ask.on is .Some(_)), ("large", s.large is .Some(_))
+    ] { if on { out.push(name.clone()) } }
+    std.text.join(out, " ")
+}
+
+const PANELS: u64 = 13
+
+priv fn open_panel(mut s: State, mut w: ui.Scene<Msg>, n: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let msg: Msg = match n {
+        0 => .QuickOpen
+        1 => .Commands
+        2 => .FindOpen
+        3 => .Tasks { act: .Open }
+        4 => .Sweep { act: .Open { kind: .Words } }
+        5 => unused(.Open)
+        6 => .Look { act: .Open }
+        7 => .Graph { act: .Open }
+        8 => columns_msg(.Open)
+        9 => .Git { act: .Open }
+        10 => .More { act: .Past { act: .Deleted } }
+        11 => .Around { act: .Show { tab: .Links } }
+        _ => .Noted
+    }
+    let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
+    if n == 12 { s.large = .Some(draw.Drawing { w: 10.0, h: 10.0 }) }
+    press_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+}
+
+/// A key as it comes from the window, and the next picture.
+priv fn press_once(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    s.now += 1_000_000_000
+    s.prepare()
+    let _ = s.run_bases()
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+/// Every key with Command that opens something, with and without Shift, and a few others.
+priv fn shortcuts() -> Vec<(ui.KeyIn, ui.Mods)> {
+    let out: Vec<(ui.KeyIn, ui.Mods)> = []
+    let plain: Vec<u32> = ['o', 'p', 't', ',', '\\', 'g', 'f', 'n', 'd', 'e', ';', 'h', 'z', 'w']
+    for ch in plain { out.push((.Char { ch }, ui.Mods { cmd: true })) }
+    let shifted: Vec<u32> = ['o', 'g', 'b', 'f', 'x', 'h', 'l', 'n', 'd', 'k', 'v', 'm']
+    for ch in shifted { out.push((.Char { ch }, ui.Mods { cmd: true, shift: true })) }
+    out.push((.F { n: 2 }, ui.Mods {}))
+    out.push((.F { n: 5 }, ui.Mods {}))
+    out.push((.Delete, ui.Mods {}))
+    out
+}
+
+priv fn panel_state(wide: bool) -> State needs { std.sys.Fs, vault.Files } {
+    let s = base_shelf()
+    s.width = if wide { 1200.0 } else { 390.0 }
+    s.more.past.place = "/b"
+    s.open("Shelf.base", "", false)
+    s
+}
+
+test "a question over any panel has all keys, and nothing opens below it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for wide in [true, false] {
+                for n in 0..PANELS {
+                    for q in 0u64..3 {
+                        let s = panel_state(wide)
+                        settle_base(mut s)
+                        let w = ui.Scene.new<Msg>(s.width, 800.0)
+                        w.prefer(.Instant)
+                        open_panel(mut s, mut w, n)
+                        let under = if n == 12 { "" } else { piled(s) }
+                        assert n == 12 || !under.is_empty() || (n == 11 && wide)
+                        s.ask(if q == 0 { .Spotlight } else if q == 1 { .Lane { path: "n.md", lane: .Some(0), was: "A", cards: .Some(2) } } else { .NewCanvas })
+                        press_once(mut s, mut w, .Move { x: 2.0, y: 1.0 })
+                        let all = "$under ask".trim()
+                        assert piled(s) == all
+                        for (key, mods) in shortcuts() {
+                            press_once(mut s, mut w, .Key { key, mods })
+                            assert piled(s) == all && s.path() == "Shelf.base"
+                        }
+                        press_once(mut s, mut w, .Key { key: .Escape })
+                        assert piled(s) == under
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "only one panel is ever open, and Escape closes the one on top" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            for wide in [true, false] {
+                for n in 0..PANELS {
+                    for (key, mods) in shortcuts() {
+                        let s = panel_state(wide)
+                        settle_base(mut s)
+                        let w = ui.Scene.new<Msg>(s.width, 800.0)
+                        w.prefer(.Instant)
+                        open_panel(mut s, mut w, n)
+                        press_once(mut s, mut w, .Key { key, mods })
+                        let open = [p.clone() for p in piled(s).split(" ") if !p.is_empty()]
+                        assert open.len() < 2
+                        if open.is_empty() { continue }
+                        // A graph that is searched, or a day that is picked, gives up that first.
+                        for _ in 0..3 { if piled(s).split(" ").len() == open.len() { press_once(mut s, mut w, .Key { key: .Escape }) } }
+                        assert piled(s).is_empty()
+                    }
+                }
+            }
+        }
+    }
+}
