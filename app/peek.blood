@@ -146,7 +146,8 @@ priv fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
     let sp = s.look.space
     let path = s.peek.path.clone()
     // What was typed and is not saved yet is shown as well.
-    let found: Result<str, vault.ReadError> = if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
+    let drawn = sheet_of(path) is .Sketch
+    let found: Result<str, vault.ReadError> = if drawn { .Ok("![[$path]]") } else if s.draft_at(path) is .Some(i) { .Ok(s.drafts[i].doc.to_str()) } else { vault.read_note(s.lib.root, path) }
     let w = std.num.min(sp.peek, s.width - 2.0 * PEEK_EDGE)
     let inner = w - 2.0 * sp.side_slim
     let reader = match found { .Ok(src) => Reader.open(read_page(src, path, s.lib), sp.peek_high, s.look), .Err(why) => Reader.say(cannot_show(why)) }
@@ -165,6 +166,8 @@ priv fn State.make_peek(mut s: State) needs { vault.Files, Ruler } {
         // As high as the note, if that is not much.
         let rest = ui.engine.points(reader.list.rows.total() - top) - sp.note_bottom + sp.block
         high = std.num.clamp(rest + head, 3.0 * head, sp.peek_high)
+        // Nobody knows yet how large a drawing is.
+        if drawn { high = sp.peek_high * 0.75 }
         // The empty space above the text is not needed here.
         let _ = reader.list.scroll_to(top)
     }

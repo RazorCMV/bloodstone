@@ -1,0 +1,370 @@
+/// Changes to a drawing as ranges of bytes of its JSON. What is not changed keeps its place, its order and every field, also unknown ones.
+namespace sketch
+
+/// What to put in a new element. Lines and pens have their points from the corner of `at`.
+pub struct New { kind: Kind, at: Area, points: Vec<Pt> = [], presses: Vec<f32> = [], text: str = "", ink: str = "#1e1e1e", width: f32 = 2.0, size: f32 = 20.0, seed: u64 = 1 }
+
+/// Numbers of a change that are the same for every element in it.
+@derive(Copy)
+pub struct Stamp { nonce: u64, ms: i64 }
+
+/// The colours to draw with, which Excalidraw offers first as well.
+pub const INKS: [str; 5] = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"]
+
+/// Drawings up to this size are changed. A larger one would make each change slow.
+pub const MOST_CHANGED: u64 = 1024 * 1024
+pub const MOST_CHOSEN_FROM: u64 = 2_000
+
+/// A number as short as it can be, with two decimals at most.
+priv fn short(v: f32) -> str {
+    let n = (std.num.clamp(v, -900_000.0, 900_000.0) * 100.0).round().to_i64()
+    let (sign, all) = if n < 0 { ("-", -n) } else { ("", n) }
+    let rest = all % 100
+    if rest == 0 { "$sign${all / 100}" } else if rest % 10 == 0 { "$sign${all / 100}.${rest / 10}" } else { "$sign${all / 100}.${rest / 10}${rest % 10}" }
+}
+
+priv fn points_text(all: Vec<Pt>) -> str { "[${std.text.join(["[${short(p.x)},${short(p.y)}]" for p in all], ",")}]" }
+
+priv fn Sketch.item(s: Sketch, n: u64) -> view canvas.Json from { s } {
+    let f = s.root.find("elements") ?? 0
+    let i = s.elements[n].item
+    s.root.fields[f].value.items[i]
+}
+
+/// Excalidraw keeps the version with the higher number, so each change counts up.
+priv fn Sketch.stamp(s: Sketch, n: u64, t: Stamp, mut out: Vec<index.Edit>) {
+    let j = s.item(n)
+    let nonce = (t.nonce.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(n)) >> 34
+    if field(j, "version") is .Some(v) && v.kind is .Number { n: old } && old >= 0.0 && old < 1.0e15 { canvas.set(s.holder.json, j, "version", .Some("${old.to_u64() + 1}"), mut out) }
+    if j.find("versionNonce") is .Some(_) { canvas.set(s.holder.json, j, "versionNonce", .Some("$nonce"), mut out) }
+    if j.find("updated") is .Some(_) { canvas.set(s.holder.json, j, "updated", .Some("${t.ms}"), mut out) }
+}
+
+priv fn in_order(mut all: Vec<index.Edit>) {
+    // Two new fields at one place stay in the order in which they came.
+    let rows = [(all[i].from, i) for i in 0..all.len()]
+    rows.sort_by { a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(a.1, b.1) } }
+    all = [all[i].clone() for (_, i) in rows]
+}
+
+/// Whether this can be changed at all here.
+pub fn Sketch.may_change(s: Sketch) -> Result<bool, str> {
+    if s.holder.json.len() > MOST_CHANGED || s.holder.src.len() > MOST_CHANGED || s.elements.len() > MOST_CHOSEN_FROM { return .Err("This drawing is too large to change here.") }
+    let f = s.root.find("elements") ?? return .Err("This drawing has no list of elements, so it cannot be changed here.")
+    if !(s.root.fields[f].value.kind is .List) { return .Err("This drawing has no list of elements, so it cannot be changed here.") }
+    .Ok(true)
+}
+
+/// The element that stands for `n` when it is clicked: a shape for the words on it.
+priv fn Sketch.holder_of(s: Sketch, n: u64) -> u64 { s.called(s.elements[n].on) ?? n }
+
+/// Everything that is chosen with `n`: its outermost group, the words on each, and what a frame holds.
+pub fn Sketch.with_all(s: Sketch, n: u64) -> Vec<u64> {
+    if n >= s.elements.len() { return [] }
+    let first = s.holder_of(n)
+    let groups = s.elements[first].groups
+    let outer = if groups.is_empty() { "" } else { groups[groups.len() - 1].clone() }
+    let taken = [false for _ in s.elements]
+    for i in 0..s.elements.len() { if i == first || (!outer.is_empty() && s.elements[i].groups.contains(outer)) { taken[i] = true } }
+    for i in 0..s.elements.len() { if s.called(s.elements[i].frame) is .Some(f) && f != i && taken[f] && s.elements[f].kind is .Frame { taken[i] = true } }
+    for i in 0..s.elements.len() { if taken[i] { for w in s.labels[i] { taken[w] = true } } }
+    [i for i in 0..s.elements.len() if taken[i]]
+}
+
+/// Whether the pointer hits an element: on its line, or anywhere in it when it is filled or has words.
+pub fn Sketch.hit(s: Sketch, p: Pt, reach: f32) -> Option<u64> {
+    for k in 0..s.elements.len() {
+        let n = s.elements.len() - 1 - k
+        let e = s.elements.get_view(n) ?? break
+        if e.locked || e.kind is .Other { .. } { continue }
+        let box = e.full()
+        let at = p.turned(box.middle(), -e.angle)
+        if !box.wider(reach + e.width / 2.0).has(at) { continue }
+        if e.kind is .Line | .Arrow | .Pen {
+            let near = reach + e.width / 2.0
+            for i in 0..e.points.len() {
+                let a = Pt { x: e.at.x + e.points[i].x, y: e.at.y + e.points[i].y }
+                let q = e.points[std.num.min(i + 1, e.points.len() - 1)]
+                if far_from(at, a, Pt { x: e.at.x + q.x, y: e.at.y + q.y }) <= near { return .Some(s.holder_of(n)) }
+            }
+            continue
+        }
+        let inside = box.wider(-(reach + e.width / 2.0))
+        let hollow = e.fill.alpha <= 0.0 && s.labels[n].is_empty() && (e.kind is .Box | .Diamond | .Ellipse | .Frame)
+        if hollow && inside.w > 0.0 && inside.h > 0.0 && inside.has(at) && on_shape(e.kind, inside, at) { continue }
+        if !(e.kind is .Diamond | .Ellipse) || on_shape(e.kind, box.wider(reach + e.width / 2.0), at) { return .Some(s.holder_of(n)) }
+    }
+    .None
+}
+
+/// Whether a point is inside the shape that fills a box.
+priv fn on_shape(k: Kind, a: Area, p: Pt) -> bool {
+    let c = a.middle()
+    let (x, y) = (std.f32.abs(p.x - c.x) / std.num.max(a.w / 2.0, 0.01), std.f32.abs(p.y - c.y) / std.num.max(a.h / 2.0, 0.01))
+    match k { .Ellipse => x * x + y * y <= 1.0, .Diamond => x + y <= 1.0, _ => x <= 1.0 && y <= 1.0 }
+}
+
+priv fn far_from(p: Pt, a: Pt, b: Pt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = dx * dx + dy * dy
+    let t = if long <= 0.0 { 0.0 } else { std.num.clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / long, 0.0, 1.0) }
+    let (x, y) = (a.x + t * dx - p.x, a.y + t * dy - p.y)
+    std.f32.sqrt(x * x + y * y)
+}
+
+/// Whether the corner of element `n` can be pulled: a shape alone, that is not turned.
+pub fn Sketch.may_resize(s: Sketch, n: u64) -> bool {
+    let e = s.elements.get_view(n) ?? return false
+    e.kind is .Box | .Diamond | .Ellipse | .Picture && e.angle == 0.0 && e.groups.is_empty() && !e.locked && e.at.w > 0.0 && e.at.h > 0.0
+}
+
+/// Moves elements. What is written on them comes along, and an arrow that is tied to one of them follows with that end.
+pub fn Sketch.move_by(s: Sketch, picks: Vec<u64>, dx: f32, dy: f32, t: Stamp) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    // Shapes that lose an arrow, and which.
+    let left: Vec<(u64, str)> = []
+    for n in picks {
+        let j = s.item(n)
+        let (x, y) = (j.number("x") ?? 0.0, j.number("y") ?? 0.0)
+        canvas.set(s.holder.json, j, "x", .Some(short(x + dx)), mut out)
+        canvas.set(s.holder.json, j, "y", .Some(short(y + dy)), mut out)
+        let e = s.elements.get_view(n) ?? continue
+        // An arrow that is taken away from what it was tied to is tied to it no more.
+        for (name, to) in [("startBinding", e.from.clone()), ("endBinding", e.to.clone())] {
+            if s.called(to) is .Some(m) && !picks.contains(m) {
+                canvas.set(s.holder.json, j, name, .Some("null"), mut out)
+                left.push((m, e.id.clone()))
+            }
+        }
+        s.stamp(n, t, mut out)
+    }
+    for m in 0..s.elements.len() {
+        let ids = [id.clone() for (k, id) in left if k == m]
+        if ids.is_empty() { continue }
+        s.forget(m, ids, mut out)
+        s.stamp(m, t, mut out)
+    }
+    s.follow(picks, mut out, t, Shift { x: dx, y: dy })
+    in_order(mut out)
+    out
+}
+
+/// Where points go: times `w` and `h`, and on by `x` and `y`.
+@derive(Copy)
+priv struct Shift { x: f32, y: f32, w: f32 = 1.0, h: f32 = 1.0 }
+priv fn Shift.of(f: Shift, p: Pt) -> Pt { Pt { x: p.x * f.w + f.x, y: p.y * f.h + f.y } }
+
+/// Moves the tied ends of arrows whose shapes went elsewhere.
+priv fn Sketch.follow(s: Sketch, picks: Vec<u64>, mut out: Vec<index.Edit>, t: Stamp, f: Shift) {
+    for n in 0..s.elements.len() {
+        let e = s.elements.get_view(n) ?? break
+        // An arrow with right angles finds its way in Excalidraw. Here it stays.
+        if !(e.kind is .Arrow | .Line) || e.elbow || e.angle != 0.0 || e.points.len() < 2 || picks.contains(n) { continue }
+        let (a, b) = (s.called(e.from), s.called(e.to))
+        let (pull_a, pull_b) = (a is .Some(m) && picks.contains(m), b is .Some(m) && picks.contains(m))
+        if !pull_a && !pull_b { continue }
+        let all = [Pt { x: e.at.x + p.x, y: e.at.y + p.y } for p in e.points]
+        let last = all.len() - 1
+        let was = [all[0], all[last]]
+        if pull_a { all[0] = f.of(all[0]) }
+        if pull_b { all[last] = f.of(all[last]) }
+        let (first, r) = (all[0], room_of(all))
+        let j = s.item(n)
+        canvas.set(s.holder.json, j, "x", .Some(short(first.x)), mut out)
+        canvas.set(s.holder.json, j, "y", .Some(short(first.y)), mut out)
+        canvas.set(s.holder.json, j, "width", .Some(short(r.w)), mut out)
+        canvas.set(s.holder.json, j, "height", .Some(short(r.h)), mut out)
+        canvas.set(s.holder.json, j, "points", .Some(points_text([Pt { x: p.x - first.x, y: p.y - first.y } for p in all])), mut out)
+        s.stamp(n, t, mut out)
+        // Its words stay in the middle.
+        let (mx, my) = ((all[0].x - was[0].x + all[last].x - was[1].x) / 2.0, (all[0].y - was[0].y + all[last].y - was[1].y) / 2.0)
+        for w in s.labels[n] {
+            if picks.contains(w) { continue }
+            canvas.set(s.holder.json, s.item(w), "x", .Some(short(s.elements[w].at.x + mx)), mut out)
+            canvas.set(s.holder.json, s.item(w), "y", .Some(short(s.elements[w].at.y + my)), mut out)
+            s.stamp(w, t, mut out)
+        }
+    }
+}
+
+/// Gives a shape another size. Its words stay in its middle.
+pub fn Sketch.resize(s: Sketch, n: u64, to: Area, t: Stamp) -> Vec<index.Edit> {
+    if !s.may_resize(n) || to.w < 1.0 || to.h < 1.0 { return [] }
+    let was = s.elements[n].at
+    let out: Vec<index.Edit> = []
+    let j = s.item(n)
+    for (name, v) in [("x", to.x), ("y", to.y), ("width", to.w), ("height", to.h)] { canvas.set(s.holder.json, j, name, .Some(short(v)), mut out) }
+    s.stamp(n, t, mut out)
+    let (a, b) = (was.middle(), to.middle())
+    for w in s.labels[n] {
+        canvas.set(s.holder.json, s.item(w), "x", .Some(short(s.elements[w].at.x + b.x - a.x)), mut out)
+        canvas.set(s.holder.json, s.item(w), "y", .Some(short(s.elements[w].at.y + b.y - a.y)), mut out)
+        s.stamp(w, t, mut out)
+    }
+    let (kx, ky) = (to.w / was.w, to.h / was.h)
+    s.follow([n], mut out, t, Shift { x: to.x - was.x * kx, y: to.y - was.y * ky, w: kx, h: ky })
+    in_order(mut out)
+    out
+}
+
+/// Takes names out of the list of what is tied to element `n`.
+priv fn Sketch.forget(s: Sketch, n: u64, ids: Vec<str>, mut out: Vec<index.Edit>) {
+    let list = field(s.item(n), "boundElements") ?? return
+    let gone = [match b.text("id") { .Some(id) => ids.contains(id), .None => false } for b in list.items]
+    if gone.any({ g => g }) { canvas.cut([(b.from, b.to) for b in list.items], gone, mut out) }
+}
+
+/// Takes elements out of the drawing, and every mention of them. The second list is for the file: their words in the note.
+pub fn Sketch.remove(s: Sketch, picks: Vec<u64>, t: Stamp) -> (Vec<index.Edit>, Vec<index.Edit>) {
+    let f = s.root.find("elements") ?? return ([], [])
+    let all = s.root.fields[f].value.items
+    let gone = [false for _ in all]
+    for n in picks { gone[s.elements[n].item] = true }
+    let ids = [s.elements[n].id.clone() for n in picks]
+    let out: Vec<index.Edit> = []
+    canvas.cut([(j.from, j.to) for j in all], gone, mut out)
+    for n in 0..s.elements.len() {
+        if picks.contains(n) { continue }
+        let before = out.len()
+        let e = s.elements.get_view(n) ?? break
+        for (name, to) in [("startBinding", e.from.clone()), ("endBinding", e.to.clone()), ("frameId", e.frame.clone()), ("containerId", e.on.clone())] {
+            if !to.is_empty() && ids.contains(to) { canvas.set(s.holder.json, s.item(n), name, .Some("null"), mut out) }
+        }
+        s.forget(n, ids, mut out)
+        if out.len() > before { s.stamp(n, t, mut out) }
+    }
+    in_order(mut out)
+    let words: Vec<index.Edit> = []
+    for w in s.holder.words {
+        if !ids.contains(w.id) { continue }
+        let end = w.to + 10
+        let src = s.holder.src
+        // The blank line after them goes as well.
+        while end < s.holder.words_end && src.byte(end) == ' ' { end += 1 }
+        for _ in 0..2 {
+            if end < s.holder.words_end && src.byte(end) == '\r' { end += 1 }
+            if end < s.holder.words_end && src.byte(end) == '\n' { end += 1 }
+        }
+        words.push(index.Edit { from: w.from, to: end, text: "" })
+    }
+    (out, words)
+}
+
+/// Gives elements another colour or another width of the line. Words have a colour only.
+pub fn Sketch.paint(s: Sketch, picks: Vec<u64>, ink: Option<str>, width: Option<f32>, t: Stamp) -> Vec<index.Edit> {
+    let out: Vec<index.Edit> = []
+    for n in picks {
+        let before = out.len()
+        let k = s.elements[n].kind.clone()
+        if k is .Frame | .Picture | .Page | .Other { .. } { continue }
+        if ink is .Some(c) { canvas.set(s.holder.json, s.item(n), "strokeColor", .Some(canvas.quoted(c)), mut out) }
+        if width is .Some(w) && !(k is .Text) { canvas.set(s.holder.json, s.item(n), "strokeWidth", .Some(short(w)), mut out) }
+        if out.len() > before { s.stamp(n, t, mut out) }
+    }
+    in_order(mut out)
+    out
+}
+
+/// A name of eight signs that nothing in the drawing has.
+priv fn Sketch.free_id(s: Sketch, seed: u64) -> str {
+    let n = seed
+    loop {
+        n = n.wrapping_add(0x9e3779b97f4a7c15)
+        let z = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+        z = z ^ (z >> 31)
+        let out = ""
+        for i in 0u64..8 { let d = (z >> (6 * i)) & 31; out.push("0123456789abcdefghijkmnpqrstuvwx"[d..d + 1].clone()) }
+        if !s.holder.json.contains(out) && !s.holder.src.contains(out) { return out }
+    }
+}
+
+/// Whether words can stand in the drawing's note without being taken for something else.
+pub fn Sketch.may_say(s: Sketch, text: str) -> Result<bool, str> {
+    if text.trim_view().is_empty() { return .Err("Write some words first.") }
+    if !s.holder.is_note { return .Ok(true) }
+    if s.holder.words_from is .None { return .Err("The note of this drawing has no part for words, so none can be added here.") }
+    if text.contains("%%") || text.contains("```") || text.contains(" ^") || text.contains("\n") || text.starts_with("#") { return .Err("These words have signs that the note of a drawing uses itself, such as %% or ^.") }
+    .Ok(true)
+}
+
+/// Adds an element on top. The second list is for the file: its words in the note.
+pub fn Sketch.add(s: Sketch, given: New, t: Stamp) -> (Vec<index.Edit>, Vec<index.Edit>) {
+    let f = s.root.find("elements") ?? return ([], [])
+    let id = s.free_id(t.nonce)
+    let name = match given.kind { .Box => "rectangle", .Diamond => "diamond", .Ellipse => "ellipse", .Line => "line", .Arrow => "arrow", .Pen => "freedraw", .Text => "text", _ => return ([], []) }
+    let (seed, nonce) = (given.seed & 0x7fffffff, t.nonce & 0x7fffffff)
+    let round = match given.kind { .Box => "{\"type\":3}", .Arrow | .Line | .Diamond => "{\"type\":2}", _ => "null" }
+    let own = match given.kind {
+        .Pen => ",\"points\":${points_text(given.points)},\"pressures\":[${std.text.join([short(p) for p in given.presses], ",")}],\"simulatePressure\":${given.presses.is_empty()}"
+        .Arrow | .Line => ",\"points\":${points_text(given.points)},\"startBinding\":null,\"endBinding\":null,\"startArrowhead\":null,\"endArrowhead\":${if given.kind is .Arrow { "\"arrow\"" } else { "null" }}${if given.kind is .Arrow { ",\"elbowed\":false" } else { ",\"polygon\":false" }}"
+        .Text => {
+            let q = canvas.quoted(given.text)
+            ",\"fontSize\":${short(given.size)},\"fontFamily\":5,\"text\":$q,\"rawText\":$q,\"textAlign\":\"left\",\"verticalAlign\":\"top\",\"containerId\":null,\"originalText\":$q,\"autoResize\":true,\"lineHeight\":1.25"
+        }
+        _ => ""
+    }
+    let text = "{\"id\":\"$id\",\"type\":\"$name\",\"x\":${short(given.at.x)},\"y\":${short(given.at.y)},\"width\":${short(given.at.w)},\"height\":${short(given.at.h)},\"angle\":0,\"strokeColor\":${canvas.quoted(given.ink)},\"backgroundColor\":\"transparent\",\"fillStyle\":\"solid\",\"strokeWidth\":${short(given.width)},\"strokeStyle\":\"solid\",\"roughness\":1,\"opacity\":100,\"groupIds\":[],\"frameId\":null,\"index\":null,\"roundness\":$round,\"seed\":${std.num.max(seed, 1)},\"version\":1,\"versionNonce\":$nonce,\"isDeleted\":false,\"boundElements\":[],\"updated\":${t.ms},\"link\":null,\"locked\":false$own}"
+    let list = s.root.fields[f].value
+    let n = list.items.len()
+    let src = s.holder.json
+    let edit = if n == 0 { index.Edit { from: list.from, to: list.to, text: "[$text]" } } else {
+        // It stands apart from the last one as the others do.
+        let gap = if n > 1 { src[list.items[n - 2].to..list.items[n - 1].from].clone() } else { "," }
+        index.Edit { from: list.items[n - 1].to, to: list.items[n - 1].to, text: "$gap$text" }
+    }
+    let words: Vec<index.Edit> = []
+    if given.kind is .Text && s.holder.words_from is .Some(at) {
+        let k = s.holder.words.len()
+        if k > 0 {
+            let end = s.holder.words[k - 1].to + 10
+            words.push(index.Edit { from: end, to: end, text: "\n\n${given.text} ^$id" })
+        } else { words.push(index.Edit { from: at, to: at, text: "${given.text} ^$id\n\n" }) }
+    }
+    ([edit], words)
+}
+
+/// Changes of the drawing and of the words in its note, as edits of the file. The words stand before the drawing.
+/// Nothing comes back when the result would not be the drawing with just this change.
+pub fn Sketch.write(s: Sketch, json: Vec<index.Edit>, words: Vec<index.Edit>) -> Vec<index.Edit> {
+    if json.is_empty() { return [] }
+    let all: Vec<index.Edit> = [e.clone() for e in words]
+    let mine = s.holder.put(json)
+    if mine.is_empty() { return [] }
+    for e in mine { all.push(e.clone()) }
+    let at: u64 = 0
+    for e in all {
+        if e.from < at || e.to < e.from || e.to > s.holder.src.len() { return [] }
+        at = e.to
+    }
+    let .Ok(new) = open(index.apply(s.holder.src, all), s.holder.is_note) else { return [] }
+    if new.json != index.apply(s.holder.json, json) || !(canvas.read_json(new.json) is .Ok(_)) { return [] }
+    all
+}
+
+/// The elements that are not the same in two versions, by name. For checks that a change did what it says and no more.
+pub fn changed(a: Sketch, b: Sketch) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in a.elements {
+        match b.called(e.id) {
+            .None => out.push(e.id.clone())
+            .Some(n) => { if (Element { item: 0, ..b.elements[n].clone() }) != (Element { item: 0, ..e.clone() }) { out.push(e.id.clone()) } }
+        }
+    }
+    for e in b.elements { if a.called(e.id) is .None { out.push(e.id.clone()) } }
+    out
+}
+
+/// An empty drawing in a note, as the plugin makes one.
+pub fn blank() -> str {
+    "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{\"type\":\"excalidraw\",\"version\":2,\"source\":\"bloodstone\",\"elements\":[],\"appState\":{\"gridSize\":null,\"viewBackgroundColor\":\"#ffffff\"},\"files\":{}}\n```\n%%"
+}
+
+/// A new element as it will look, before it is in the drawing.
+pub fn New.preview(n: New, fine: f32) -> Vec<Mesh> {
+    let e = Element { id: "new", kind: n.kind.clone(), at: n.at, points: n.points.clone(), presses: n.presses.clone(), width: n.width, seed: std.num.max(n.seed & 0x7fffffff, 1) }
+    e.corners = match n.kind { .Box => .Fixed, .Arrow | .Line | .Diamond => .Share, _ => .Sharp }
+    if n.kind is .Arrow { e.end = .Some(.Arrow) }
+    let one = Sketch { holder: Holder { src: "", json: "" }, elements: [move e], labels: [[]] }
+    one.shape(0, fine).meshes(fine)
+}

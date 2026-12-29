@@ -18,6 +18,7 @@ Workspace {
         "lib/runner",
         "lib/save",
         "lib/script",
+        "lib/sketch",
         "lib/state",
         "lib/theme",
         "lib/vault",

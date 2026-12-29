@@ -1,0 +1,588 @@
+/// How an element looks: areas and strokes in the drawing's own points. The hand-drawn look is our own: every line leaves its way a little,
+/// by an amount that comes from the element's seed, so that it always looks the same.
+namespace sketch
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Ink, Fill, Ground }
+
+/// A corner-to-corner piece of an area. The sides that touch another piece are `inner`: 1 for `a` to `b`, 2 for `b` to `c`, 4 for `c` to `a`.
+@derive(Copy, Eq, Show)
+pub struct Tri { a: Pt, b: Pt, c: Pt, inner: u32 = 0 }
+
+@derive(Eq, Show)
+pub enum Form {
+    Area { tris: Vec<Tri> }
+    /// A line along points. `widths` has one for each point, or is empty when all of it is `width` wide.
+    Stroke { points: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool }
+}
+
+@derive(Eq, Show)
+pub struct Piece { tone: Tone, share: f32 = 1.0, form: Form }
+
+/// `room` is where something of it can be seen.
+pub struct Shape { pieces: Vec<Piece> = [], room: Area = Area {} }
+
+const TURN: f32 = 6.2831853
+
+priv struct Dice { state: u64 }
+
+/// A number from -1 to 1.
+priv fn Dice.roll(mut d: Dice) -> f32 {
+    d.state = d.state.wrapping_add(0x9e3779b97f4a7c15)
+    let z = (d.state ^ (d.state >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    ((z >> 40).to_f32() / 8_388_608.0) - 1.0
+}
+
+fn Pt.plus(a: Pt, b: Pt) -> Pt { Pt { x: a.x + b.x, y: a.y + b.y } }
+fn Pt.less(a: Pt, b: Pt) -> Pt { Pt { x: a.x - b.x, y: a.y - b.y } }
+fn Pt.by(a: Pt, f: f32) -> Pt { Pt { x: a.x * f, y: a.y * f } }
+fn Pt.to(a: Pt, b: Pt, f: f32) -> Pt { Pt { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f } }
+fn Pt.far(a: Pt, b: Pt) -> f32 { std.f32.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) }
+/// Turned clockwise around `c`.
+pub fn Pt.turned(p: Pt, c: Pt, angle: f32) -> Pt {
+    if angle == 0.0 { return p }
+    let (s, k) = (std.f32.sin(angle), std.f32.cos(angle))
+    let (x, y) = (p.x - c.x, p.y - c.y)
+    Pt { x: c.x + x * k - y * s, y: c.y + x * s + y * k }
+}
+
+pub fn room_of(points: Vec<Pt>) -> Area {
+    if points.is_empty() { return Area {} }
+    let (x, y, r, b) = (points[0].x, points[0].y, points[0].x, points[0].y)
+    for p in points {
+        x = std.num.min(x, p.x)
+        y = std.num.min(y, p.y)
+        r = std.num.max(r, p.x)
+        b = std.num.max(b, p.y)
+    }
+    Area { x, y, w: r - x, h: b - y }
+}
+
+/// Into how many straight parts a bend of this length is cut, when one point of the drawing is `fine` points of the screen.
+priv fn parts(long: f32, fine: f32) -> u64 { std.num.clamp(std.f32.sqrt(long * fine) * 0.7, 1.0, 40.0).to_u64() + 1 }
+
+/// Adds a bend from the last point to `b`, with its two handles.
+priv fn bend(mut out: Vec<Pt>, p: Pt, q: Pt, b: Pt, fine: f32) {
+    let a = out[out.len() - 1]
+    let n = parts(a.far(p) + p.far(q) + q.far(b), fine)
+    for i in 1..=n {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        out.push(a.by(u * u * u).plus(p.by(3.0 * u * u * t)).plus(q.by(3.0 * u * t * t)).plus(b.by(t * t * t)))
+    }
+}
+
+/// A closed way along corners, with each corner cut off `r` before it and rounded. `r` is a share of nothing when the corners are sharp.
+priv fn rounded(corners: Vec<Pt>, cuts: Vec<f32>, fine: f32) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    let n = corners.len()
+    for i in 0..n {
+        let (before, c, after) = (corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n])
+        let r = cuts[i % cuts.len()]
+        let a = c.to(before, std.num.min(r / std.num.max(c.far(before), 0.001), 0.5))
+        let b = c.to(after, std.num.min(r / std.num.max(c.far(after), 0.001), 0.5))
+        out.push(a)
+        bend(mut out, a.to(c, 0.6667), b.to(c, 0.6667), b, fine)
+    }
+    out.push(out[0])
+    out
+}
+
+/// The outline of a closed shape as one way, and its sides when its corners are sharp.
+priv fn outline(e: Element, fine: f32) -> (Vec<Pt>, bool) {
+    let a = e.at
+    match e.kind {
+        .Diamond => {
+            let m = a.middle()
+            let c: Vec<Pt> = [Pt { x: m.x, y: a.y }, Pt { x: a.right(), y: m.y }, Pt { x: m.x, y: a.bottom() }, Pt { x: a.x, y: m.y }]
+            let r = e.corner(std.num.min(a.w, a.h) / 2.0) * 1.4
+            if r <= 0.0 { return ([c[0], c[1], c[2], c[3], c[0]], true) }
+            (rounded(c, [r], fine), false)
+        }
+        .Ellipse => {
+            let m = a.middle()
+            let n = std.num.clamp(std.f32.sqrt((a.w + a.h) * fine) * 2.0, 10.0, 160.0).to_u64()
+            let turn = (e.seed % 628).to_f32() / 100.0
+            let out: Vec<Pt> = []
+            for i in 0..=n {
+                let t = turn + TURN * i.to_f32() / n.to_f32()
+                out.push(Pt { x: m.x + std.f32.cos(t) * a.w / 2.0, y: m.y + std.f32.sin(t) * a.h / 2.0 })
+            }
+            (move out, false)
+        }
+        _ => {
+            let c: Vec<Pt> = [Pt { x: a.x, y: a.y }, Pt { x: a.right(), y: a.y }, Pt { x: a.right(), y: a.bottom() }, Pt { x: a.x, y: a.bottom() }]
+            let r = if e.kind is .Frame { 8.0 } else { e.corner(std.num.min(a.w, a.h)) }
+            if r <= 0.0 { return ([c[0], c[1], c[2], c[3], c[0]], true) }
+            (rounded(c, [r], fine), false)
+        }
+    }
+}
+
+/// The way of a line or an arrow, bent where it is round.
+priv fn way(e: Element, fine: f32) -> Vec<Pt> {
+    let p = [Pt { x: e.at.x + q.x, y: e.at.y + q.y } for q in e.points]
+    let n = p.len()
+    if n < 3 { return p }
+    let out = [p[0]]
+    if e.elbow {
+        for i in 1..n - 1 {
+            let r = std.num.min(16.0, std.num.min(p[i].far(p[i - 1]), p[i].far(p[i + 1])) / 2.0)
+            if r < 0.5 {
+                out.push(p[i])
+                continue
+            }
+            let (a, b) = (p[i].to(p[i - 1], r / p[i].far(p[i - 1])), p[i].to(p[i + 1], r / p[i].far(p[i + 1])))
+            out.push(a)
+            bend(mut out, a.to(p[i], 0.6667), b.to(p[i], 0.6667), b, fine)
+        }
+        out.push(p[n - 1])
+        return out
+    }
+    if e.corners is .Sharp { return p }
+    for i in 0..n - 1 {
+        let before = if i == 0 { p[0] } else { p[i - 1] }
+        let after = if i + 2 < n { p[i + 2] } else { p[n - 1] }
+        bend(mut out, p[i].plus(p[i + 1].less(before).by(0.16667)), p[i + 1].less(after.less(p[i]).by(0.16667)), p[i + 1], fine)
+    }
+    out
+}
+
+/// How far apart the places are where a line changes its mind.
+const KNOTS: f32 = 48.0
+
+/// The same way, drawn by hand.
+priv fn wobbled(points: Vec<Pt>, amount: f32, fine: f32, mut dice: Dice) -> Vec<Pt> {
+    if amount <= 0.0 || points.len() < 2 { return points.clone() }
+    let long: f32 = 0.0
+    for i in 1..points.len() { long += points[i].far(points[i - 1]) }
+    if !(long > 0.01) { return points.clone() }
+    let much = std.num.min(amount, long * 0.05)
+    let knots = std.num.clamp(long / KNOTS, 1.0, 400.0).to_u64() + 1
+    let off = [Pt { x: dice.roll() * much, y: dice.roll() * much } for _ in 0..=knots]
+    // Short enough that the bends look round.
+    let step = std.num.max(KNOTS / 3.1416 * std.f32.sqrt(1.6 / (std.num.max(fine, 0.01) * much)), 4.0)
+    let out: Vec<Pt> = []
+    let done: f32 = 0.0
+    for i in 0..points.len() {
+        let (a, b) = (if i == 0 { points[0] } else { points[i - 1] }, points[i])
+        let part = a.far(b)
+        let n = if i == 0 { 1 } else { std.num.clamp(part / step, 0.0, 600.0).to_u64() + 1 }
+        for k in 1..=n {
+            let share = k.to_f32() / n.to_f32()
+            let at = std.num.clamp((done + part * share) / long, 0.0, 1.0) * knots.to_f32()
+            let j = std.num.min(at.to_u64(), knots - 1)
+            let f = at - j.to_f32()
+            let s = f * f * (3.0 - 2.0 * f)
+            out.push(a.to(b, share).plus(off[j].to(off[j + 1], s)))
+        }
+        done += part
+    }
+    out
+}
+
+priv fn Shape.stroke(mut s: Shape, points: Vec<Pt>, width: f32, closed: bool, tone: Tone = .Ink, share: f32 = 1.0) {
+    if points.is_empty() { return }
+    s.pieces.push(Piece { tone, share, form: .Stroke { points: points.clone(), width, widths: [], closed } })
+}
+
+/// Cuts a way into dashes.
+priv fn Shape.dashes(mut s: Shape, points: Vec<Pt>, width: f32, on: f32, off: f32, fine: f32) {
+    let long: f32 = 0.0
+    for i in 1..points.len() { long += points[i].far(points[i - 1]) }
+    // Dashes that nobody could tell apart are one faint line.
+    if off * fine < 2.0 || long / (on + off) > 3000.0 {
+        s.stroke(points, width, false, .Ink, (on + width) / (on + off))
+        return
+    }
+    let (left, drawn) = (on, true)
+    let now: Vec<Pt> = [points[0]]
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let part = a.far(points[i])
+        let at: f32 = 0.0
+        while part - at > left {
+            at += left
+            let p = a.to(points[i], at / part)
+            if drawn {
+                now.push(p)
+                s.stroke(now, width, false)
+                now = []
+            } else { now = [p] }
+            drawn = !drawn
+            left = if drawn { on } else { off }
+        }
+        left -= part - at
+        if drawn { now.push(points[i]) }
+    }
+    if drawn && now.len() > 1 { s.stroke(now, width, false) }
+}
+
+/// Draws one way with the element's own line, once or twice as a hand would.
+priv fn Shape.draw(mut s: Shape, e: Element, points: Vec<Pt>, closed: bool, fine: f32, mut dice: Dice) {
+    if e.ink.alpha <= 0.0 { return }
+    let amount = e.rough * 1.1
+    if !(e.dash is .Solid) {
+        let (on, off) = if e.dash is .Dashed { (8.0f32, 8.0 + e.width) } else { (1.5f32, 6.0 + e.width) }
+        s.dashes(wobbled(points, amount, fine, mut dice), e.width, on, off, fine)
+        return
+    }
+    if amount <= 0.0 {
+        s.stroke(points, e.width, closed)
+        return
+    }
+    s.stroke(wobbled(points, amount, fine, mut dice), e.width, false)
+    // From afar the two lines are one. What is seen through would be darker where they meet.
+    if amount * fine > 0.3 && e.opacity * e.ink.alpha > 0.99 { s.stroke(wobbled(points, amount * 1.3, fine, mut dice), e.width, false) }
+}
+
+/// Fills a way that ends where it began.
+priv fn Shape.paint(mut s: Shape, e: Element, points: Vec<Pt>, round: bool, fine: f32, mut dice: Dice) {
+    if e.fill.alpha <= 0.0 || points.len() < 3 { return }
+    let gap = std.num.max(e.width * 4.0, 0.4)
+    let thin = std.num.max(e.width * 0.7, 0.2)
+    let room = room_of(points)
+    let lines = (room.w + room.h) / gap
+    let faint = !(e.filling is .Solid) && (gap * fine < 3.0 || lines > 1500.0)
+    if e.filling is .Solid || faint {
+        let tris = if round { fan(points) } else { slabs(points) }
+        if !tris.is_empty() { s.pieces.push(Piece { tone: .Fill, share: if !faint { 1.0 } else if e.filling is .Cross { 0.36 } else { 0.2 }, form: .Area { tris } }) }
+        return
+    }
+    s.hatch(points, -0.7156, gap, thin, e, fine, mut dice)
+    if e.filling is .Cross { s.hatch(points, 0.8552, gap, thin, e, fine, mut dice) }
+}
+
+/// Parallel lines inside a closed way.
+priv fn Shape.hatch(mut s: Shape, points: Vec<Pt>, angle: f32, gap: f32, thin: f32, e: Element, fine: f32, mut dice: Dice) {
+    let c = Pt {}
+    let flat = [p.turned(c, -angle) for p in points]
+    let room = room_of(flat)
+    let count = std.num.clamp(room.h / gap, 0.0, 4000.0).to_u64() + 1
+    let cross: Vec<Vec<f32>> = [[] for _ in 0..count]
+    let first = room.y + gap / 2.0
+    for i in 1..flat.len() {
+        let (a, b) = if flat[i - 1].y < flat[i].y { (flat[i - 1], flat[i]) } else { (flat[i], flat[i - 1]) }
+        if a.y == b.y { continue }
+        let n = std.num.max((a.y - first) / gap, 0.0).ceil().to_u64()
+        while n < count {
+            let y = first + n.to_f32() * gap
+            if y >= b.y { break }
+            if y >= a.y { cross[n].push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)) }
+            n += 1
+        }
+    }
+    let last: Option<Pt> = .None
+    for n in 0..count {
+        cross[n].sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+        let y = first + n.to_f32() * gap
+        let k: u64 = 0
+        while k + 1 < cross[n].len() {
+            let (a, b) = (Pt { x: cross[n][k], y }.turned(c, angle), Pt { x: cross[n][k + 1], y }.turned(c, angle))
+            k += 2
+            if a.far(b) < 0.5 { continue }
+            if e.filling is .Zigzag && last is .Some(p) && p.far(a) < gap * 3.0 { s.stroke([p, a], thin, false, .Fill) }
+            s.stroke(wobbled([a, b], e.rough * 0.7, fine, mut dice), thin, false, .Fill)
+            last = .Some(b)
+        }
+    }
+}
+
+/// A round area as triangles around its middle.
+priv fn fan(points: Vec<Pt>) -> Vec<Tri> {
+    let c = room_of(points).middle()
+    [Tri { a: c, b: points[i - 1], c: points[i], inner: 5 } for i in 1..points.len() if points[i - 1] != points[i]]
+}
+
+/// Leaves out points until there are few enough.
+priv fn fewer(points: Vec<Pt>, most: u64) -> Vec<Pt> {
+    if points.len() <= most { return points.clone() }
+    let by = points.len() / most + 1
+    let out = [points[i] for i in 0..points.len() if i % by == 0]
+    out.push(points[points.len() - 1])
+    out
+}
+
+/// Any closed way as triangles, also one that crosses itself: cut at the height of every corner, and filled between every second pair of sides.
+fn slabs(all: Vec<Pt>, both_ways: bool = false, breaks: Vec<u64> = []) -> Vec<Tri> {
+    let points = if breaks.is_empty() { fewer(all, 500) } else { all.clone() }
+    if points.len() < 3 { return [] }
+    // Upper end, lower end, and which way it goes.
+    let sides: Vec<(Pt, Pt, i64)> = []
+    for i in 1..points.len() {
+        if breaks.contains(i) { continue }
+        let (a, b) = (points[i - 1], points[i])
+        if a.y < b.y { sides.push((a, b, 1)) } else if a.y > b.y { sides.push((b, a, -1)) }
+    }
+    if breaks.is_empty() {
+        let (a, b) = (points[points.len() - 1], points[0])
+        if a.y < b.y { sides.push((a, b, 1)) } else if a.y > b.y { sides.push((b, a, -1)) }
+    }
+    let cuts = [p.y for p in points]
+    if sides.len() <= 160 {
+        for i in 0..sides.len() {
+            for k in i + 1..sides.len() { if meeting(sides[i].0, sides[i].1, sides[k].0, sides[k].1) is .Some(y) { cuts.push(y) } }
+        }
+    }
+    cuts.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+    sides.sort_by { a, b => if a.0.y < b.0.y { std.Ordering.Less } else if a.0.y > b.0.y { std.Ordering.Greater } else { std.Ordering.Equal } }
+    let out: Vec<Tri> = []
+    let open: Vec<u64> = []
+    let next: u64 = 0
+    for i in 1..cuts.len() {
+        let (top, low) = (cuts[i - 1], cuts[i])
+        if low - top < 0.0001 { continue }
+        let mid = (top + low) / 2.0
+        while next < sides.len() && sides[next].0.y <= mid {
+            open.push(next)
+            next += 1
+        }
+        open.retain() { k => sides[k].1.y >= mid }
+        let across = [(x_at(sides[k], top), x_at(sides[k], low), sides[k].2) for k in open]
+        across.sort_by { a, b => if a.0 + a.1 < b.0 + b.1 { std.Ordering.Less } else if a.0 + a.1 > b.0 + b.1 { std.Ordering.Greater } else { std.Ordering.Equal } }
+        let wind: i64 = 0
+        for k in 0..across.len() {
+            wind += if both_ways { across[k].2 } else { 1 }
+            if k + 1 >= across.len() || (if both_ways { wind == 0 } else { wind % 2 == 0 }) { continue }
+            let (l, r) = (across[k], across[k + 1])
+            // Between two areas that touch there is no edge.
+            let (a, b) = (Pt { x: l.0, y: top }, Pt { x: r.0, y: top })
+            let (c, d) = (Pt { x: r.1, y: low }, Pt { x: l.1, y: low })
+            if b.x - a.x > 0.0001 { out.push(Tri { a, b, c, inner: 5 }) }
+            if c.x - d.x > 0.0001 { out.push(Tri { a, b: c, c: d, inner: 3 }) }
+        }
+        if out.len() > 40_000 { break }
+    }
+    out
+}
+
+priv fn x_at(side: (Pt, Pt, i64), y: f32) -> f32 {
+    let (a, b, _) = side
+    a.x + (b.x - a.x) * std.num.clamp((y - a.y) / (b.y - a.y), 0.0, 1.0)
+}
+
+/// The height at which two sides cross.
+priv fn meeting(a: Pt, b: Pt, c: Pt, d: Pt) -> Option<f32> {
+    if b.y <= c.y || d.y <= a.y { return .None }
+    let (r, s) = (b.less(a), d.less(c))
+    let turn = r.x * s.y - r.y * s.x
+    if std.f32.abs(turn) < 0.00001 { return .None }
+    let q = c.less(a)
+    let (t, u) = ((q.x * s.y - q.y * s.x) / turn, (q.x * r.y - q.y * r.x) / turn)
+    if t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0 { .Some(a.y + r.y * t) } else { .None }
+}
+
+/// The way from the end back, as a direction of length 1, seen from `size` before it.
+priv fn back_from(points: Vec<Pt>, size: f32) -> Option<Pt> {
+    let tip = points[0]
+    for p in points { if p.far(tip) >= std.num.max(size * 0.8, 0.5) { return .Some(p.less(tip).by(1.0 / p.far(tip))) } }
+    let p = points[points.len() - 1]
+    if p.far(tip) < 0.01 { .None } else { .Some(p.less(tip).by(1.0 / p.far(tip))) }
+}
+
+/// The sign at the end of an arrow. `points` start at its tip.
+priv fn Shape.head(mut s: Shape, e: Element, head: Head, points: Vec<Pt>, last: f32, fine: f32, mut dice: Dice) {
+    let full: f32 = match head { .Arrow => 30.0, .One | .Many | .OneOrMany => 20.0, _ => 15.0 }
+    let size = std.num.min(full, last * if head is .Diamond | .DiamondOutline { 0.25 } else { 0.5 })
+    if size < 0.2 { return }
+    let back = back_from(points, size) ?? return
+    let tip = points[0]
+    let side = Pt { x: -back.y, y: back.x }
+    let amount = std.num.min(e.rough * 0.6, size * 0.08)
+    let one = tip.plus(back.by(size * 0.94)).plus(side.by(size * if head is .Arrow { 0.342 } else { 0.4226 }))
+    let two = tip.plus(back.by(size * 0.94)).less(side.by(size * if head is .Arrow { 0.342 } else { 0.4226 }))
+    match head {
+        .Arrow => {
+            s.stroke(wobbled([one, tip], amount, fine, mut dice), e.width, false)
+            s.stroke(wobbled([two, tip], amount, fine, mut dice), e.width, false)
+        }
+        .Bar => s.stroke(wobbled([tip.plus(side.by(size)), tip.less(side.by(size))], amount, fine, mut dice), e.width, false)
+        .Triangle | .TriangleOutline => s.sign([tip, one, two, tip], head is .Triangle, e.width)
+        .Diamond | .DiamondOutline => s.sign([tip, one, tip.plus(back.by(size * 1.88)), two, tip], head is .Diamond, e.width)
+        .Dot | .Ring => {
+            let r = std.num.max(size + e.width - 2.0, 1.0) / 2.0
+            let n = std.num.clamp(r * fine, 8.0, 40.0).to_u64()
+            s.sign([Pt { x: tip.x + r * std.f32.cos(TURN * i.to_f32() / n.to_f32()), y: tip.y + r * std.f32.sin(TURN * i.to_f32() / n.to_f32()) } for i in 0..=n], head is .Dot, e.width)
+        }
+        .One | .Many | .OneOrMany => {
+            let far = tip.plus(back.by(size))
+            if !(head is .One) {
+                s.stroke([far, tip.plus(side.by(size * 0.5))], e.width, false)
+                s.stroke([far, tip.less(side.by(size * 0.5))], e.width, false)
+            }
+            if !(head is .Many) {
+                let m = if head is .One { tip.plus(back.by(size * 0.6)) } else { far }
+                s.stroke([m.plus(side.by(size * 0.5)), m.less(side.by(size * 0.5))], e.width, false)
+            }
+        }
+    }
+}
+
+/// A closed sign, filled with the ink or with the colour of the ground.
+priv fn Shape.sign(mut s: Shape, points: Vec<Pt>, full: bool, width: f32) {
+    s.pieces.push(Piece { tone: if full { .Ink } else { .Ground }, form: .Area { tris: fan(points) } })
+    s.stroke(points, width, true)
+}
+
+/// Takes out the parts of a way that lie in a box, where words stand.
+priv fn outside(points: Vec<Pt>, box: Area) -> Vec<Vec<Pt>> {
+    let out: Vec<Vec<Pt>> = []
+    let now: Vec<Pt> = []
+    for i in 0..points.len() {
+        let p = points[i]
+        if i > 0 {
+            let a = points[i - 1]
+            // Where the part enters and leaves the box, as shares of it.
+            let (from, to) = inside_part(a, p, box)
+            if from < to {
+                if from > 0.0 {
+                    now.push(a.to(p, from))
+                    out.push(now.clone())
+                    now = []
+                } else if !now.is_empty() {
+                    if now.len() > 1 { out.push(now.clone()) }
+                    now = []
+                }
+                if to < 1.0 { now = [a.to(p, to), p] }
+                continue
+            }
+        }
+        now.push(p)
+    }
+    if now.len() > 1 { out.push(now) }
+    out
+}
+
+priv fn inside_part(a: Pt, b: Pt, box: Area) -> (f32, f32) {
+    let (from, to): (f32, f32) = (0.0, 1.0)
+    for (p, d, low, high) in [(a.x, b.x - a.x, box.x, box.right()), (a.y, b.y - a.y, box.y, box.bottom())] {
+        if d == 0.0 {
+            if p < low || p > high { return (1.0, 0.0) }
+            continue
+        }
+        let (u, v) = ((low - p) / d, (high - p) / d)
+        from = std.num.max(from, std.num.min(u, v))
+        to = std.num.min(to, std.num.max(u, v))
+    }
+    (from, to)
+}
+
+/// A stroke of the pen: the hand's shaking is taken out, and its width follows the pressure, or the speed when nobody measured it.
+priv fn Shape.pen(mut s: Shape, e: Element, fine: f32, mut dice: Dice) {
+    let size = e.width * 4.25
+    let points: Vec<Pt> = []
+    let widths: Vec<f32> = []
+    let press: f32 = 0.5
+    let last = e.points[0]
+    let least = std.num.max(0.7 / std.num.max(fine, 0.01), 0.05)
+    for i in 0..e.points.len() {
+        let end = i + 1 == e.points.len()
+        let p = if i == 0 || end { e.points[i] } else { last.to(e.points[i], 0.575) }
+        let went = p.far(last)
+        last = p
+        if e.even { press = 0.5 } else if !e.presses.is_empty() { press = press + (e.presses[i] - press) * if i == 0 { 1.0 } else { 0.6 } } else if i > 0 {
+            let fast = std.num.min(went / size, 1.0)
+            press = std.num.clamp(press + (1.0 - fast - press) * fast * 0.275, 0.0, 1.0)
+        }
+        let wide = 2.0 * size * std.f32.sin(std.num.clamp(0.5 - e.thinning * (0.5 - press), 0.02, 1.0) * TURN / 4.0)
+        let at = Pt { x: e.at.x + p.x, y: e.at.y + p.y }
+        if !points.is_empty() && at.far(points[points.len() - 1]) < least {
+            if end { points[points.len() - 1] = at }
+            continue
+        }
+        points.push(at)
+        widths.push(if e.even { wide * 0.7 } else { wide * 0.8 })
+    }
+    if points.len() > 2 && points[0].far(points[points.len() - 1]) <= 8.0 { s.paint(e, points, false, fine, mut dice) }
+    if e.ink.alpha > 0.0 { s.pieces.push(Piece { tone: .Ink, form: .Stroke { points: move points, width: 0.0, widths: move widths, closed: false } }) }
+}
+
+/// Everything there is to draw of element `n`, when one point of the drawing is `fine` points of the screen. Words and pictures are not in it.
+pub fn Sketch.shape(s: Sketch, n: u64, fine: f32) -> Shape {
+    let e = s.elements.get_view(n) ?? return Shape {}
+    let out = Shape {}
+    let dice = Dice { state: e.seed.wrapping_mul(0x2545f4914f6cdd1d) }
+    let middle = e.at.middle()
+    match e.kind {
+        .Box | .Diamond | .Ellipse => {
+            let (line, sharp) = outline(e, fine)
+            out.paint(e, line, true, fine, mut dice)
+            if sharp && e.rough > 0.0 { for i in 1..line.len() { out.draw(e, [line[i - 1], line[i]], false, fine, mut dice) } } else { out.draw(e, line, true, fine, mut dice) }
+        }
+        .Line | .Arrow => {
+            let line = way(e, fine)
+            middle = room_of(line).middle()
+            let (a, b) = (e.points[0], e.points[e.points.len() - 1])
+            let loops = e.points.len() > 2 && a.far(b) <= 8.0
+            if loops { out.paint(e, line, false, fine, mut dice) }
+            let parts: Vec<Vec<Pt>> = [line.clone()]
+            for t in s.labels[n] {
+                // The words keep their place when the arrow is turned.
+                if s.elements[t].text.trim_view().is_empty() { continue }
+                let box = s.elements[t].at.wider(4.0)
+                let left: Vec<Vec<Pt>> = []
+                for p in parts { for q in outside(p, box) { left.push(q.clone()) } }
+                parts = move left
+            }
+            for p in parts { if p.len() > 1 { out.draw(e, p, loops && parts.len() == 1, fine, mut dice) } }
+            if e.ink.alpha > 0.0 && line.len() > 1 {
+                let k = e.points.len()
+                if e.start is .Some(h) { out.head(e, h, line, e.points[0].far(e.points[1]), fine, mut dice) }
+                if e.end is .Some(h) { out.head(e, h, [line[line.len() - 1 - i] for i in 0..line.len()], e.points[k - 1].far(e.points[k - 2]), fine, mut dice) }
+            }
+        }
+        .Pen => {
+            middle = room_of([Pt { x: e.at.x + p.x, y: e.at.y + p.y } for p in e.points]).middle()
+            out.pen(e, fine, mut dice)
+        }
+        .Frame => {
+            let (line, _) = outline(e, fine)
+            out.stroke(line, 2.0, true)
+        }
+        .Text | .Picture | .Page | .Other { .. } => ()
+    }
+    out.turn(middle, e.angle)
+    out.room = out.bounds(e)
+    out
+}
+
+priv fn Shape.turn(mut s: Shape, c: Pt, angle: f32) {
+    if angle == 0.0 { return }
+    s.pieces = [Piece {
+        tone: p.tone, share: p.share
+        form: match p.form {
+            .Area { tris } => .Area { tris: [Tri { a: t.a.turned(c, angle), b: t.b.turned(c, angle), c: t.c.turned(c, angle), inner: t.inner } for t in tris] }
+            .Stroke { points, width, widths, closed } => .Stroke { points: [q.turned(c, angle) for q in points], width, widths: widths.clone(), closed }
+        }
+    } for p in s.pieces]
+}
+
+priv fn Shape.bounds(s: Shape, e: Element) -> Area {
+    if e.kind is .Text | .Picture | .Page | .Other { .. } { return turned_room(e.at, e.angle) }
+    let all: Option<Area> = .None
+    for p in s.pieces {
+        let own = match p.form {
+            .Area { tris } => {
+                if tris.is_empty() { continue }
+                let a = room_of([tris[0].a, tris[0].b, tris[0].c])
+                for t in tris { a = a.with(room_of([t.a, t.b, t.c])) }
+                a
+            }
+            .Stroke { points, width, widths, .. } => {
+                let most = width
+                for w in widths { most = std.num.max(most, w) }
+                room_of(points).wider(most / 2.0)
+            }
+        }
+        all = .Some(match all { .Some(a) => a.with(own), .None => own })
+    }
+    all ?? turned_room(e.at, e.angle)
+}
+
+/// The box around a turned box.
+pub fn turned_room(a: Area, angle: f32) -> Area {
+    if angle == 0.0 { return a }
+    let c = a.middle()
+    room_of([Pt { x: a.x, y: a.y }.turned(c, angle), Pt { x: a.right(), y: a.y }.turned(c, angle), Pt { x: a.right(), y: a.bottom() }.turned(c, angle), Pt { x: a.x, y: a.bottom() }.turned(c, angle)])
+}

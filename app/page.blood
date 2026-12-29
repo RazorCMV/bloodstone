@@ -71,7 +71,7 @@ priv fn find_embed(target: str, from: str, lib: Library) -> Found {
             .Some(path) => if vault.is_picture(path) { .Picture { path } } else {
                 match sheet_of(path) {
                     .Note => .Note { path, part: t.part }
-                    .Base => .Other { path, part: t.part }
+                    .Base | .Sketch => .Other { path, part: t.part }
                     .Canvas => .Nothing { why: "${file_title(path)} is a canvas. A link opens it." }
                 }
             }
