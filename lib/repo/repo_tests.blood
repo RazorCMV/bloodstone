@@ -35,3 +35,37 @@ test "only the chosen files are committed" {
         assert status("/proc") is .Err(_)
     }
 }
+
+test "the past of one file, also under its earlier name" {
+    provide { std.sys.Host } {
+        let root = "/tmp/bloodsidian-past-${std.perf.now_ns()}"
+        std.sys.Fs.make_dir_all("$root/notes")?
+        sh(root, "git init -q -b main . && git config user.name T && git config user.email t@example.com && git config core.hooksPath /dev/null && git config commit.gpgsign false")?
+        sh(root, "printf 'one\\ntwo\\nthree\\nfour\\n' > notes/a.md && echo x > notes/b.md && git add . && git commit -qm 'first ü'")?
+        sh(root, "git mv notes/a.md 'notes/new ü *.md' && git commit -qm moved && echo five >> 'notes/new ü *.md' && git commit -qam 'more'")?
+        sh(root, "printf '\\377' > notes/b.md && git commit -qam bytes")?
+        // A repository that would start programs of its own while it is looked at.
+        sh(root, "git config core.fsmonitor 'touch $root/ran; false' && git config log.showSignature true && git config gpg.program '$root/evil' && printf '#!/bin/sh\\ntouch $root/ran\\n' > evil && chmod +x evil && git config diff.external '$root/evil' && git config core.pager '$root/evil'")?
+        // The last commit claims to be signed, which would start the program that checks it.
+        sh(root, "git cat-file commit HEAD > .git/plain && awk '{print} /^committer/{print \"gpgsig -----BEGIN PGP SIGNATURE-----\"; print \" \"; print \" eA==\"; print \" -----END PGP SIGNATURE-----\"}' .git/plain > .git/signed && git update-ref HEAD $$(git hash-object -t commit -w .git/signed)")?
+        let vault = "$root/notes"
+        let .Ok(all) = past(vault, "new ü *.md", 50) else { assert false; return }
+        assert [p.title.clone() for p in all] == ["more", "moved", "first ü"] && all[0].seconds > 1_600_000_000
+        assert all[2].file == "notes/a.md" && all[0].file == "notes/new ü *.md"
+        assert text_at(vault, all[2].id, all[2].file) == .Ok("one\ntwo\nthree\nfour\n")
+        assert text_at(vault, all[0].id, all[0].file) is .Ok(t) && t.ends_with("five\n")
+        let .Ok(odd) = past(vault, "b.md", 1) else { assert false; return }
+        assert odd.len() == 1 && text_at(vault, odd[0].id, odd[0].file) is .Err(why) && why.contains("not valid text")
+        for id in ["--help", "HEAD", "", "abcd;ls"] { assert text_at(vault, id, "notes/a.md") is .Err(_) }
+        assert text_at(vault, all[0].id, "../../etc/hosts") is .Err(_) && past(vault, "none.md", 5) == .Ok([]) && past(vault, "--all", 5) == .Ok([])
+        let _ = status(vault)
+        assert !std.sys.Fs.exists("$root/ran")?
+        // Missing objects are not fetched with a program that the repository names.
+        sh(root, "git config extensions.partialClone origin && git config remote.origin.url 'ext::touch $root/ran' && git config remote.origin.promisor true && git config protocol.ext.allow always && git config core.repositoryformatversion 1")?
+        sh(root, "f=$$(git rev-parse HEAD~3:notes/a.md) && rm -f .git/objects/$$(echo $$f | cut -c1-2)/$$(echo $$f | cut -c3-)")?
+        assert text_at(vault, all[2].id, "notes/a.md") is .Err(_)
+        assert !std.sys.Fs.exists("$root/ran")?
+        std.sys.Fs.remove_tree(root)?
+        assert past("/", "x.md", 5) is .Err(_)
+    }
+}
