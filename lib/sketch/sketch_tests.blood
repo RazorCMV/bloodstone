@@ -1,0 +1,145 @@
+namespace sketch
+
+priv const DRAWINGS: str = "testdata/vault/Drawings"
+
+priv fn sample(name: str) -> str needs { std.sys.Fs } { try { std.sys.Fs.read_text("$DRAWINGS/$name")? } catch { _ => "" } }
+
+priv fn mini(elements: str) -> str { "{\"type\":\"excalidraw\",\"elements\":[$elements]}" }
+
+priv fn box(more: str = "") -> str { "{\"id\":\"a\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":100,\"height\":50$more}" }
+
+priv fn first(elements: str) -> Element { match read(mini(elements), false) { .Ok(s) => s.elements[0].clone(), .Err(_) => Element { id: "none", kind: .Box, at: Area {} } } }
+
+test "a drawing of its own" {
+    provide { std.sys.Host } {
+        let .Ok(s) = read(sample("Every shape.excalidraw"), false) else { return assert false }
+        assert s.elements.len() == 70
+        assert s.left_out == 1
+        assert s.elements[0].text == "Every shape"
+        let words = s.called("wordcccc") ?? 0
+        assert s.elements[words].on == "arrowaaa"
+        assert s.labels[s.called("arrowaaa") ?? 0] == [words]
+        for i in 0..s.elements.len() {
+            for fine in [0.05f32, 0.5, 1.0, 3.0] {
+                let shape = s.shape(i, fine)
+                for m in shape.meshes(fine) { for t in m.tris { assert t.a.x > -1.0e6 && t.a.x < 1.0e6 && t.c.y > -1.0e6 && t.c.y < 1.0e6 } }
+            }
+        }
+    }
+}
+
+test "a drawing of the plugin, plain and packed" {
+    provide { std.sys.Host } {
+        let .Ok(a) = read(sample("Garden.excalidraw.md"), true) else { return assert false }
+        let .Ok(b) = read(sample("Garden plain.excalidraw.md"), true) else { return assert false }
+        assert a.holder.packed && !b.holder.packed
+        assert a.holder.json == b.holder.json
+        assert a.elements == b.elements
+        assert a.elements.len() == 11
+        let t = a.elements[a.called("gardenb2") ?? 0].clone()
+        assert t.text == "water, see the log"
+        assert t.link == "[[Watering log|the log]]"
+        let .Some(p) = a.elements.find_index() { e => e.kind is .Picture } else { return assert false }
+        assert a.files.get_cloned(a.elements[p].file) == .Some(.Link { target: "square.png" })
+    }
+}
+
+test "what is damaged says so" {
+    provide { std.sys.Host } {
+        for name in ["Damaged.excalidraw", "Cut.excalidraw.md", "Packed badly.excalidraw.md"] { assert read(sample(name), name.ends_with(".md")) is .Err(_) }
+        assert read("", false) is .Ok(_)
+        assert read("", true) is .Err(_)
+        assert read("[]", false) is .Err(_)
+        assert read("{\"elements\":7}", false) is .Err(_)
+        assert read("{}", false) is .Ok(_)
+        assert read("# Drawing\n```compressed-json\n```", true) is .Err(_)
+        // Cut anywhere, it is read or refused, and never more.
+        let all = sample("Garden.excalidraw.md")
+        for i in 0..60 {
+            let at = all.len() * i / 60
+            while at < all.len() && all.byte(at) >= 128 && all.byte(at) < 192 { at += 1 }
+            let _ = read(all[0..at].clone(), true)
+        }
+    }
+}
+
+test "odd elements" {
+    assert first(box()).filling is .Hachure
+    assert first(box(",\"strokeWidth\":-4,\"opacity\":900,\"roughness\":-1")).opacity == 1.0
+    let .Ok(s) = read(mini("${box()},${box()},{\"id\":\"b\",\"type\":\"line\",\"x\":0,\"y\":0,\"points\":[]},{\"id\":\"c\",\"type\":\"freedraw\",\"x\":0,\"y\":0,\"points\":[[0,0]]},{\"id\":\"d\",\"type\":\"arrow\",\"x\":1e300,\"y\":0,\"points\":[[0,0],[0,0]],\"endArrowhead\":\"arrow\"},{\"id\":\"e\",\"type\":\"arrow\",\"x\":1,\"y\":0,\"points\":[[0,0],[0,0],[0,0]],\"endArrowhead\":\"arrow\"},7,null"), false) else { return assert false }
+    assert s.elements.len() == 3
+    for i in 0..3 { let _ = s.shape(i, 1.0).meshes(1.0) }
+    assert s.shape(1, 1.0).meshes(1.0).len() == 1
+    let e = first(box(",\"groupIds\":[\"g\",\"h\"],\"link\":\"[[Home]]\",\"angle\":1.5"))
+    assert e.groups == ["g", "h"] && e.link == "[[Home]]"
+    assert s.shape(99, 1.0).pieces.is_empty()
+}
+
+test "colours" {
+    assert ink_of("#fff") == .Some(Ink { rgb: 0xffffff })
+    assert ink_of("#12345680") is .Some(i) && i.rgb == 0x123456 && i.alpha > 0.5 && i.alpha < 0.51
+    assert ink_of("rgba(255, 0, 10, 0.5)") == .Some(Ink { rgb: 0xff000a, alpha: 0.5 })
+    assert ink_of("transparent") is .Some(i) && i.alpha == 0.0
+    assert ink_of("red") == .Some(Ink { rgb: 0xff0000 })
+    assert ink_of("nonsense") is .None && ink_of("#12") is .None && ink_of("rgb(") is .None
+    // Black is nearly white on a dark ground, and white is nearly black.
+    assert Ink { rgb: 0 }.dark().rgb == 0xededed
+    assert Ink { rgb: 0xffffff }.dark().rgb == 0x121212
+}
+
+priv fn size_of(t: Tri) -> f32 { std.f32.abs((t.b.x - t.a.x) * (t.c.y - t.a.y) - (t.c.x - t.a.x) * (t.b.y - t.a.y)) / 2.0 }
+
+priv fn size_of_all(tris: Vec<Tri>) -> f32 {
+    let sum: f32 = 0.0
+    for t in tris { sum += size_of(t) }
+    sum
+}
+
+test "areas" {
+    let square: Vec<Pt> = [Pt {}, Pt { x: 10.0 }, Pt { x: 10.0, y: 10.0 }, Pt { y: 10.0 }]
+    assert std.f32.abs(size_of_all(slabs(square)) - 100.0) < 0.01
+    // A bow tie: the two halves, and not the rest.
+    let tie: Vec<Pt> = [Pt {}, Pt { x: 10.0, y: 10.0 }, Pt { x: 10.0 }, Pt { y: 10.0 }]
+    assert std.f32.abs(size_of_all(slabs(tie)) - 50.0) < 0.01
+    assert slabs([]).is_empty() && slabs([Pt {}, Pt {}, Pt {}]).is_empty()
+}
+
+test "lines have the size they should" {
+    let bent: Vec<Pt> = [Pt {}, Pt { x: 100.0 }, Pt { x: 100.0, y: 100.0 }]
+    let all = strip(bent, 10.0, [], false, 1.0)
+    // Two arms with the square of the corner once, rounded outside, and two half rounds.
+    let want = 2000.0 - 25.0 + 19.6 + 78.5 - 25.0 + 25.0
+    assert std.f32.abs(size_of_all(all) - want) < 60.0
+    assert !strip([Pt {}], 4.0, [], false, 1.0).is_empty()
+    assert strip([], 4.0, [], false, 1.0).is_empty()
+}
+
+test "layers" {
+    let s = match read(mini("${box()},{\"id\":\"t\",\"type\":\"text\",\"x\":10,\"y\":10,\"width\":50,\"height\":20,\"text\":\"hi\"},{\"id\":\"far\",\"type\":\"rectangle\",\"x\":500,\"y\":0,\"width\":9,\"height\":9},{\"id\":\"over\",\"type\":\"ellipse\",\"x\":0,\"y\":0,\"width\":90,\"height\":40,\"backgroundColor\":\"#fff\"}"), false) { .Ok(s) => move s, .Err(_) => return assert false }
+    assert s.levels() == [0, 0, 0, 1]
+    // Everything on one place, many times.
+    let many = std.bytes.Bytes.new()
+    for i in 0..9000 {
+        if i > 0 { many.push_str(",") }
+        many.push_str("{\"id\":\"n$i\",\"type\":\"${if i % 2 == 0 { "text" } else { "rectangle" }}\",\"x\":0,\"y\":0,\"width\":9000,\"height\":9000,\"text\":\"x\",\"backgroundColor\":\"red\"}")
+    }
+    let text = try { many.to_str()? } catch { _ => "" }
+    let .Ok(t) = read(mini(text), false) else { return assert false }
+    let from = std.perf.now_ns()
+    let all = t.levels()
+    assert all[8999] == MOST_LEVELS - 1
+    assert std.perf.now_ns() - from < 5_000_000_000
+}
+
+test "letters" {
+    for name in ["Inter-Regular.ttf", "JetBrainsMono-Regular.ttf"] {
+        let data: Vec<u8> = provide { std.sys.Host } { try { std.sys.Fs.read("assets/fonts/$name")? } catch { _ => Vec.new<u8>() } }
+        let .Some(l) = read_letters(move data) else { return assert false }
+        let .Some((tris, w)) = l.words("Häuser & Co 1", 20.0) else { return assert false }
+        assert w > 100.0 && w < 180.0
+        assert size_of_all(tris) > 200.0 && size_of_all(tris) < 1200.0
+        assert l.words("漢字", 20.0) is .None
+    }
+    assert read_letters([]) is .None
+    assert read_letters([0, 1, 0, 0, 255, 255, 0, 0, 0, 0, 0, 0, 1, 2]) is .None
+}

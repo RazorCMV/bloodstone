@@ -1,0 +1,196 @@
+/// Where the drawing is in its file. An `.excalidraw` file is the drawing itself. The Obsidian plugin's `.excalidraw.md` is a note, with the
+/// words of the drawing for searching, the names of its pictures, and the drawing in a code block, plain or packed.
+namespace sketch
+
+/// Words of a drawing that also stand in the note: bytes `from` up to `to`, which end before the space and `^id`.
+@derive(Eq, Show)
+pub struct Words { id: str, from: u64, to: u64 }
+
+pub struct Holder {
+    src: str
+    /// The drawing, as JSON.
+    json: str
+    /// The bytes of `src` that hold it.
+    from: u64 = 0
+    to: u64 = 0
+    packed: bool = false
+    is_note: bool = false
+    /// How long the lines of packed text are, and what stands between two.
+    wide: u64 = 256
+    gap: str = "\n\n"
+    words: Vec<Words> = []
+    /// Where words for the note can be added, and where their part ends.
+    words_from: Option<u64> = .None
+    words_end: u64 = 0
+    /// What the pictures of the drawing are: a name in the drawing, and a link, an address or a formula.
+    files: Vec<(str, str)> = []
+}
+
+/// A larger file is not read.
+pub const MOST_BYTES: u64 = 48 * 1024 * 1024
+
+pub fn is_sketch(path: str) -> bool {
+    let low = std.text.lower(path)
+    low.ends_with(".excalidraw") || low.ends_with(".excalidraw.md")
+}
+
+/// The end of the line that `at` is in, without its line break.
+priv fn line_end(src: str, at: u64) -> u64 {
+    let i = at
+    while i < src.len() && src.byte(i) != '\n' { i += 1 }
+    if i > at && src.byte(i - 1) == '\r' { i - 1 } else { i }
+}
+
+priv fn next_line(src: str, at: u64) -> u64 {
+    let i = at
+    while i < src.len() && src.byte(i) != '\n' { i += 1 }
+    std.num.min(i + 1, src.len())
+}
+
+/// Whether a line is the heading `name`, at any level.
+priv fn is_heading(line: str, name: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == '#' { i += 1 }
+    i > 0 && i < line.len() && line.byte(i) == ' ' && std.text.lower(line[i..].trim()) == name
+}
+
+priv fn starts_heading(line: str) -> bool {
+    let i: u64 = 0
+    while i < line.len() && line.byte(i) == '#' { i += 1 }
+    i > 0 && i < 7 && i < line.len() && line.byte(i) == ' '
+}
+
+/// Finds the drawing in a file.
+pub fn open(src: str, is_note: bool) -> Result<Holder, str> {
+    if src.len() > MOST_BYTES { return .Err("This drawing is too large to show.") }
+    if !is_note { return .Ok(Holder { src: src.clone(), json: src.clone(), to: src.len() }) }
+    // The drawing comes last. Words before it may look like anything, so the last heading counts.
+    let block: Option<(u64, u64, bool)> = .None
+    let part = ""
+    let at: u64 = 0
+    let h = Holder { src: src.clone(), json: "", is_note: true }
+    let words_from: Option<u64> = .None
+    let words_end: u64 = 0
+    while at < src.len() {
+        let line = src[at..line_end(src, at)].clone()
+        let next = next_line(src, at)
+        if is_heading(line, "drawing") { part = "drawing" }
+        else if is_heading(line, "text elements") && words_from is .None {
+            part = "words"
+            words_from = .Some(next)
+            words_end = src.len()
+        } else if part == "words" && (is_heading(line, "element links") || is_heading(line, "embedded files") || line.trim_view() == "%%") {
+            words_end = at
+            part = if is_heading(line, "embedded files") { "files" } else { "" }
+        } else if is_heading(line, "embedded files") { part = "files" }
+        else if part == "files" && starts_heading(line) { part = "" }
+        else if part == "files" { if file_in(line) is .Some(f) { h.files.push(f.clone()) } }
+        else if part == "drawing" && line.starts_with("```") {
+            let kind = line[3..].trim()
+            if kind == "json" || kind == "compressed-json" {
+                let end = next
+                while end < src.len() && !src[end..].starts_with("```") { end = next_line(src, end) }
+                if end >= src.len() { return .Err("Its drawing ends too early.") }
+                block = .Some((next, end, kind != "json"))
+                next = next_line(src, end)
+            }
+            part = ""
+        }
+        at = next
+    }
+    let .Some((from, to, packed)) = block else { return .Err("This note holds no drawing.") }
+    while to > from && (src.byte(to - 1) == '\n' || src.byte(to - 1) == '\r') { to -= 1 }
+    h.from = from
+    h.to = to
+    h.packed = packed
+    if words_from is .Some(a) && a <= from {
+        h.words_from = words_from
+        h.words_end = std.num.min(words_end, from)
+        h.words = words_in(src, a, h.words_end)
+    }
+    if !packed {
+        h.json = src[from..to].clone()
+        return .Ok(move h)
+    }
+    // Later changes keep the lines as long as they are.
+    let first = line_end(src, from)
+    if first < to {
+        let go_on = first
+        while go_on < to && (src.byte(go_on) == '\n' || src.byte(go_on) == '\r') { go_on += 1 }
+        h.wide = std.num.max(first - from, 1)
+        h.gap = src[first..go_on].clone()
+    }
+    h.json = unpack(src[from..to].clone()) ?? return .Err("Its packed drawing is damaged.")
+    .Ok(move h)
+}
+
+/// A line such as `3f…: [[picture.png]]`.
+priv fn file_in(line: str) -> Option<(str, str)> {
+    let i = line.find(":") ?? return .None
+    let id = line[0..i].trim()
+    if id.len() < 8 || id.contains(" ") { return .None }
+    let what = line[i + 1..].trim()
+    if what.is_empty() { .None } else { .Some((id, what)) }
+}
+
+/// Words end with ` ^` and eight signs at the end of a line. The next ones start after the blank lines.
+priv fn words_in(src: str, from: u64, end: u64) -> Vec<Words> {
+    let out: Vec<Words> = []
+    let start = from
+    let at = from
+    while at < end {
+        let stop = std.num.min(line_end(src, at), end)
+        // Trailing blanks are allowed.
+        let last = stop
+        while last > at && src.byte(last - 1) == ' ' { last -= 1 }
+        if last >= at + 10 && src.byte(last - 9) == '^' && src.byte(last - 10) == ' ' && is_id(src, last - 8, last) {
+            while start < last - 10 && (src.byte(start) == '\n' || src.byte(start) == '\r') { start += 1 }
+            out.push(Words { id: src[last - 8..last].clone(), from: start, to: last - 10 })
+            start = next_line(src, at)
+        }
+        at = next_line(src, at)
+    }
+    out
+}
+
+priv fn is_id(src: str, from: u64, to: u64) -> bool {
+    for i in from..to { let c = src.byte(i); if !(std.text.is_ascii_alnum(c) || c == '_' || c == '-') { return false } }
+    true
+}
+
+/// What the note says for an element, when it says something.
+pub fn Holder.words_of(h: Holder, id: str) -> Option<str> {
+    for w in h.words { if w.id == id { return .Some(h.src[w.from..w.to].clone()) } }
+    .None
+}
+
+/// Edits of the drawing as edits of the file. Edits must be in order, from the first byte to the last.
+pub fn Holder.put(h: Holder, json: Vec<index.Edit>) -> Vec<index.Edit> {
+    if json.is_empty() { return [] }
+    if !h.packed { return [index.Edit { from: e.from + h.from, to: e.to + h.from, text: e.text.clone() } for e in json] }
+    let new = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for e in json {
+        new.push_str(h.json[at..e.from].clone())
+        new.push_str(e.text)
+        at = e.to
+    }
+    new.push_str(h.json[at..].clone())
+    let text = try { new.to_str()? } catch { std.Malformed { .. } => return [] }
+    // Better no change than a drawing that cannot be read again.
+    let signs = pack(text)
+    if unpack(signs) != .Some(text) { return [] }
+    let lines = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < signs.len() {
+        if i > 0 { lines.push_str(h.gap) }
+        lines.push_str(signs[i..std.num.min(i + h.wide, signs.len())].clone())
+        i += h.wide
+    }
+    let out = try { lines.to_str()? } catch { std.Malformed { .. } => return [] }
+    // Packed text is the same up to the first change, so undo has less to keep.
+    let old = h.src[h.from..h.to].clone()
+    let same: u64 = 0
+    while same < old.len() && same < out.len() && old.byte(same) == out.byte(same) { same += 1 }
+    [index.Edit { from: h.from + same, to: h.to, text: out[same..].clone() }]
+}

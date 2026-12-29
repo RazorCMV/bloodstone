@@ -1,0 +1,248 @@
+/// Turns lines into triangles. A stroke of the graphics chip looks at the whole box around it, and thousands of them take it too long.
+namespace sketch
+
+/// Triangles of one colour. `share` is how much of it is seen.
+@derive(Eq, Show)
+pub struct Mesh { tone: Tone, share: f32, tris: Vec<Tri> }
+
+/// The thinnest line, in points of the screen. A thinner one is drawn this wide, and fainter.
+const THIN: f32 = 1.0
+
+/// The triangles of a shape, when one point of the drawing is `fine` points of the screen.
+pub fn Shape.meshes(s: Shape, fine: f32) -> Vec<Mesh> {
+    let out: Vec<Mesh> = []
+    let least = THIN / std.num.max(fine, 0.001)
+    for p in s.pieces {
+        let (tris, share) = match p.form {
+            .Area { tris } => (tris.clone(), p.share)
+            .Stroke { points, width, widths, closed } => {
+                let most = width
+                for w in widths { most = std.num.max(most, w) }
+                let faint = std.num.min(most / least, 1.0)
+                let all: Vec<f32> = if widths.is_empty() { [] } else { [std.num.max(w, least * 0.6) for w in widths] }
+                (strip(points, std.num.max(width, least), all, closed, fine), p.share * faint)
+            }
+        }
+        if tris.is_empty() { continue }
+        // Neighbours of one colour are one mesh.
+        if !out.is_empty() {
+            let last = out.len() - 1
+            if out[last].tone == p.tone && std.f32.abs(out[last].share - share) < 0.004 {
+                for t in tris { out[last].tris.push(t) }
+                continue
+            }
+        }
+        out.push(Mesh { tone: p.tone, share, tris: move tris })
+    }
+    out
+}
+
+/// A round end or corner: a fan from `c` over the bow from direction `a`, by `angle`.
+priv fn bow(mut out: Vec<Tri>, hub: Pt, c: Pt, a: Pt, r: f32, angle: f32, fine: f32) {
+    let n = std.num.clamp(std.f32.abs(angle) * std.f32.sqrt(r * fine) * 0.9, 1.0, 24.0).to_u64() + 1
+    let last = c.plus(a.by(r))
+    for i in 1..=n {
+        let p = c.plus(a.turned(Pt {}, angle * i.to_f32() / n.to_f32()).by(r))
+        out.push(Tri { a: hub, b: last, c: p, inner: 5 })
+        last = p
+    }
+}
+
+/// A line of some width along points, with round ends and corners. Its parts do not lie on each other, so that it may be seen through.
+pub fn strip(given: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool, fine: f32) -> Vec<Tri> {
+    let out: Vec<Tri> = []
+    let near = 0.08 / std.num.max(fine, 0.001)
+    let p: Vec<Pt> = Vec.with_capacity<Pt>(given.len())
+    let r: Vec<f32> = Vec.with_capacity<f32>(given.len())
+    for i in 0..given.len() {
+        if !p.is_empty() && given[i].far(p[p.len() - 1]) < near { continue }
+        p.push(given[i])
+        r.push((if widths.is_empty() { width } else { widths[i] }) / 2.0)
+    }
+    if p.is_empty() { return out }
+    let ring = closed && p.len() > 3 && p[0].far(p[p.len() - 1]) < near * 20.0
+    if p.len() == 1 {
+        bow(mut out, p[0], p[0], Pt { x: 1.0 }, r[0], TURN, fine)
+        return out
+    }
+    let n = p.len()
+    if ring { p[n - 1] = p[0] }
+    // The way each part goes.
+    let way: Vec<Pt> = Vec.with_capacity<Pt>(n)
+    for i in 0..n - 1 { way.push(p[i + 1].less(p[i]).by(1.0 / std.num.max(p[i].far(p[i + 1]), 0.000001))) }
+    let first = across(way[0])
+    let (left, right) = (p[0].plus(first.by(r[0])), p[0].less(first.by(r[0])))
+    let start = (left, right)
+    let round = r[0] * fine > 0.8
+    if ring {
+        let j = joint(p[0], way[n - 2], way[0], r[0], std.num.min(p[n - 2].far(p[0]), p[0].far(p[1])), fine)
+        left = j.left_out
+        right = j.right_out
+        start = (j.left_in, j.right_in)
+        for t in j.fill { out.push(t) }
+    } else if round { bow(mut out, p[0], p[0], first, r[0], TURN / 2.0, fine) }
+    for i in 0..n - 1 {
+        let to = across(way[i])
+        let end = i + 2 == n
+        let (l, m) = if end { if ring { start } else { (p[n - 1].plus(to.by(r[n - 1])), p[n - 1].less(to.by(r[n - 1]))) } } else { (left, right) }
+        let next = (l, m)
+        if !end {
+            let j = joint(p[i + 1], way[i], way[i + 1], r[i + 1], std.num.min(p[i].far(p[i + 1]), p[i + 1].far(p[i + 2])), fine)
+            l = j.left_in
+            m = j.right_in
+            next = (j.left_out, j.right_out)
+            for t in j.fill { out.push(t) }
+        }
+        // The two ends are edges only when nothing round stands there.
+        let (open, shut) = (i == 0 && !ring && !round, end && !ring && !round)
+        out.push(Tri { a: left, b: l, c: m, inner: if shut { 4 } else { 6 } })
+        out.push(Tri { a: left, b: m, c: right, inner: if open { 1 } else { 5 } })
+        left = next.0
+        right = next.1
+    }
+    if !ring && r[n - 1] * fine > 0.8 { bow(mut out, p[n - 1], p[n - 1], across(way[n - 2]).by(-1.0), r[n - 1], TURN / 2.0, fine) }
+    out
+}
+
+priv fn across(d: Pt) -> Pt { Pt { x: -d.y, y: d.x } }
+
+priv struct Joint { left_in: Pt, right_in: Pt, left_out: Pt, right_out: Pt, fill: Vec<Tri> }
+
+/// The corner at `p` between two parts that go `a` and `b`. `room` is the length of the shorter one.
+priv fn joint(p: Pt, a: Pt, b: Pt, r: f32, room: f32, fine: f32) -> Joint {
+    let (n, m) = (Pt { x: -a.y, y: a.x }, Pt { x: -b.y, y: b.x })
+    let dot = a.x * b.x + a.y * b.y
+    let cross = a.x * b.y - a.y * b.x
+    let both = n.plus(m).by(1.0 / std.num.max(1.0 + dot, 0.0001))
+    // A gentle bend, or a line too thin for its corners to be seen.
+    if dot > 0.94 || (dot > 0.2 && r * fine < 0.8) { return Joint { left_in: p.plus(both.by(r)), right_in: p.less(both.by(r)), left_out: p.plus(both.by(r)), right_out: p.less(both.by(r)), fill: [] } }
+    let s: f32 = if cross > 0.0 { 1.0 } else { -1.0 }
+    let half = std.f32.sqrt(std.num.max((1.0 - dot) / std.num.max(1.0 + dot, 0.0001), 0.0))
+    let fits = r * half <= room
+    let inner_in = if fits { p.plus(both.by(r * s)) } else { p.plus(n.by(r * s)) }
+    let inner_out = if fits { inner_in } else { p.plus(m.by(r * s)) }
+    let fill: Vec<Tri> = []
+    let angle = std.f32.atan2(cross, dot)
+    let from = n.by(-s)
+    bow(mut fill, if fits { inner_in } else { p }, p, from, r, angle, fine)
+    let (outer_in, outer_out) = (p.less(n.by(r * s)), p.less(m.by(r * s)))
+    if s > 0.0 { Joint { left_in: inner_in, right_in: outer_in, left_out: inner_out, right_out: outer_out, fill: move fill } }
+        else { Joint { left_in: outer_in, right_in: inner_in, left_out: outer_out, right_out: inner_out, fill: move fill } }
+}
+
+/// The side of one cell when elements are looked up by place.
+const CELL: f32 = 400.0
+/// More layers than this take the graphics chip too long. What comes after them is drawn in the last one.
+pub const MOST_LEVELS: u64 = 80
+const MOST_PAIRS: u64 = 20_000_000
+
+/// In which layer each element is drawn. Within one layer, shapes come first, then pictures, then words. An element needs a higher layer
+/// only when it really covers words or a picture that were drawn before it.
+pub fn Sketch.levels(s: Sketch) -> Vec<u64> {
+    let n = s.elements.len()
+    let out: Vec<u64> = Vec.filled(n, 0u64)
+    let cells: std.Map<i64, u64> = std.Map.new()
+    let lists: Vec<Vec<u64>> = []
+    // Where nearly everything lies on each other, looking at every pair would take too long.
+    let (work, top, top_rank) = (0u64, 0u64, 0u64)
+    // What is too large for the cells is compared with everything.
+    let large: Vec<u64> = []
+    let seen: Vec<u64> = Vec.filled(n, 0u64)
+    for i in 0..n {
+        let box = turned_room(s.elements[i].full(), s.elements[i].angle).wider(2.0)
+        let (x0, x1) = ((box.x / CELL).floor().to_i64(), (box.right() / CELL).floor().to_i64())
+        let (y0, y1) = ((box.y / CELL).floor().to_i64(), (box.bottom() / CELL).floor().to_i64())
+        let is_large = (x1 - x0 + 1) * (y1 - y0 + 1) > 64
+        let level: u64 = 0
+        let near: Vec<u64> = []
+        if work > MOST_PAIRS {
+            if s.elements[i].rank() < top_rank || s.elements[i].rank() == 1 { top += 1 }
+            top_rank = std.num.max(if s.elements[i].rank() < top_rank { 0 } else { top_rank }, s.elements[i].rank())
+            out[i] = std.num.min(top, MOST_LEVELS - 1)
+            continue
+        }
+        if is_large { near = [j for j in 0..i] } else {
+            for j in large { near.push(j) }
+            for x in x0..=x1 { for y in y0..=y1 { if cells.lookup(x * 1_000_003 + y) is .Some(at) { for j in lists[at] { near.push(j) } } } }
+        }
+        work += near.len()
+        for j in near {
+            if seen[j] == i + 1 { continue }
+            seen[j] = i + 1
+            let rank = s.elements[j].rank()
+            let over = s.elements[i].rank() < rank || (rank == 1 && s.elements[i].rank() == 1)
+            let need = out[j] + if over { 1 } else { 0 }
+            if need > level && s.touch(i, j) { level = need }
+        }
+        out[i] = std.num.min(level, MOST_LEVELS - 1)
+        if out[i] > top || (out[i] == top && s.elements[i].rank() > top_rank) {
+            top = out[i]
+            top_rank = s.elements[i].rank()
+        }
+        if is_large { large.push(i) } else {
+            for x in x0..=x1 { for y in y0..=y1 {
+                let key = x * 1_000_003 + y
+                let at = cells.lookup(key) ?? lists.len()
+                if at == lists.len() {
+                    lists.push([])
+                    cells.insert(key, at)
+                }
+                lists[at].push(i)
+            } }
+        }
+    }
+    out
+}
+
+/// The order within a layer: shapes 0, pictures 1, words 2.
+priv fn Element.rank(e: Element) -> u64 { match e.kind { .Text => if e.angle == 0.0 { 2 } else { 0 }, .Picture | .Page | .Frame | .Other { .. } => 1, _ => 0 } }
+
+/// The box that holds all of an element that is not turned.
+pub fn Element.full(e: Element) -> Area {
+    if !(e.kind is .Line | .Arrow | .Pen) { return e.at }
+    let r = room_of(e.points)
+    Area { x: e.at.x + r.x, y: e.at.y + r.y, w: r.w, h: r.h }
+}
+
+/// Whether a later element may cover something of an earlier one that has words or a picture, or the other way round.
+priv fn Sketch.touch(s: Sketch, i: u64, j: u64) -> bool {
+    let (a, b) = (s.elements[i].full(), s.elements[j].full())
+    let (ra, rb) = (turned_room(a, s.elements[i].angle), turned_room(b, s.elements[j].angle))
+    if !ra.wider(1.0).meets(rb) { return false }
+    s.elements[i].covers(rb) && s.elements[j].covers(ra)
+}
+
+/// Whether any ink of an element can lie in a box that its own box meets.
+priv fn Element.covers(e: Element, box: Area) -> bool {
+    if e.angle != 0.0 || e.kind is .Text | .Picture | .Page | .Other { .. } { return true }
+    let loops = e.points.len() > 2 && e.points[0].far(e.points[e.points.len() - 1]) <= 8.0
+    if e.fill.alpha > 0.0 && (e.points.is_empty() || loops) { return true }
+    let by = e.width * 2.0 + 4.0
+    if e.kind is .Line | .Arrow | .Pen {
+        // A round line leaves the straight way by up to a quarter of its length.
+        let grown = box.wider(by)
+        for k in 1..e.points.len() {
+            let (p, q) = (Pt { x: e.at.x + e.points[k - 1].x, y: e.at.y + e.points[k - 1].y }, Pt { x: e.at.x + e.points[k].x, y: e.at.y + e.points[k].y })
+            let bent: f32 = if e.corners is .Sharp || e.points.len() < 3 { 0.0 } else { std.num.min(p.far(q) * 0.25, 200.0) }
+            let (from, to) = inside_part(p, q, grown.wider(bent + if e.end is .Some(_) || e.start is .Some(_) { 14.0 } else { 0.0 }))
+            if from <= to { return true }
+        }
+        return false
+    }
+    // Only an outline: a box in its middle is free.
+    let share: f32 = match e.kind { .Diamond => 0.25, .Ellipse => 0.147, _ => 0.0 }
+    let a = e.at
+    let free = Area { x: a.x + a.w * share, y: a.y + a.h * share, w: a.w * (1.0 - 2.0 * share), h: a.h * (1.0 - 2.0 * share) }.wider(-by)
+    !(box.x > free.x && box.right() < free.right() && box.y > free.y && box.bottom() < free.bottom())
+}
+
+/// The box around the whole drawing.
+pub fn Sketch.bounds(s: Sketch) -> Option<Area> {
+    let all: Option<Area> = .None
+    for e in s.elements {
+        if e.kind is .Other { .. } { continue }
+        let own = turned_room(e.full(), e.angle)
+        all = .Some(match all { .Some(a) => a.with(own), .None => own })
+    }
+    all
+}

@@ -1,0 +1,8 @@
+/// Reads Excalidraw's drawings, also those of its Obsidian plugin, and says which bytes a change replaces. It touches no files.
+Package {
+    name: "sketch"
+    version: "0.1.0"
+    deps: [Dep { name: "index" }, Dep { name: "canvas" }, Dep { name: "svg" }]
+    caps: []
+    test_caps: [.Fs]
+}

@@ -1,0 +1,205 @@
+/// The outlines of letters from a TrueType font, for words that stand at an angle: Blood draws text only upright.
+/// https://learn.microsoft.com/en-us/typography/opentype/spec/
+namespace sketch
+
+pub struct Letters {
+    data: Vec<u8> = []
+    glyf: u64 = 0
+    loca: u64 = 0
+    hmtx: u64 = 0
+    /// The part of `cmap` that is used, and whether it has the long form.
+    map: u64 = 0
+    long_map: bool = false
+    long_loca: bool = false
+    glyphs: u64 = 0
+    widths: u64 = 0
+    em: f32 = 1000.0
+}
+
+/// Outside the font everything is 0.
+priv fn Letters.two(l: Letters, at: u64) -> u64 { if at + 2 <= l.data.len() { l.data[at].to_u64() * 256 + l.data[at + 1].to_u64() } else { 0 } }
+priv fn Letters.four(l: Letters, at: u64) -> u64 { l.two(at) * 65536 + l.two(at + 2) }
+priv fn signed(n: u64) -> f32 { if n >= 32768 { n.to_f32() - 65536.0 } else { n.to_f32() } }
+
+/// Finds the tables of a font. Nothing when a table is missing.
+pub fn read_letters(move data: Vec<u8>) -> Option<Letters> {
+    let l = Letters { data: move data }
+    let (head, hhea, maxp, cmap) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0..std.num.min(l.two(4), 64) {
+        let row = 12 + 16 * i
+        if row + 16 > l.data.len() { break }
+        let at = l.four(row + 8)
+        match l.four(row) {
+            0x68656164 => { head = at }
+            0x68686561 => { hhea = at }
+            0x6d617870 => { maxp = at }
+            0x636d6170 => { cmap = at }
+            0x676c7966 => { l.glyf = at }
+            0x6c6f6361 => { l.loca = at }
+            0x686d7478 => { l.hmtx = at }
+            _ => ()
+        }
+    }
+    if head == 0 || hhea == 0 || maxp == 0 || cmap == 0 || l.glyf == 0 || l.loca == 0 || l.hmtx == 0 { return .None }
+    l.em = std.num.max(l.two(head + 18), 16).to_f32()
+    l.long_loca = l.two(head + 50) == 1
+    l.glyphs = l.two(maxp + 4)
+    l.widths = std.num.max(l.two(hhea + 34), 1)
+    for i in 0..std.num.min(l.two(cmap + 2), 64) {
+        let at = cmap + l.four(cmap + 4 + 8 * i + 4)
+        let form = l.two(at)
+        if form == 12 || (form == 4 && !l.long_map) {
+            l.map = at
+            l.long_map = form == 12
+        }
+    }
+    if l.map == 0 { .None } else { .Some(move l) }
+}
+
+/// The number of a letter's outline, or 0 when the font has none.
+priv fn Letters.glyph(l: Letters, c: u64) -> u64 {
+    if l.long_map {
+        for i in 0..std.num.min(l.four(l.map + 12), 20_000) {
+            let row = l.map + 16 + 12 * i
+            if c >= l.four(row) && c <= l.four(row + 4) { return l.four(row + 8) + c - l.four(row) }
+        }
+        return 0
+    }
+    let n = l.two(l.map + 6) / 2
+    let (ends, starts) = (l.map + 14, l.map + 16 + 2 * n)
+    for i in 0..n {
+        if c > l.two(ends + 2 * i) { continue }
+        let from = l.two(starts + 2 * i)
+        if c < from { return 0 }
+        let shift = l.two(starts + 2 * n + 2 * i)
+        let place = starts + 4 * n + 2 * i
+        let far = l.two(place)
+        if far == 0 { return (c + shift) % 65536 }
+        let g = l.two(place + far + 2 * (c - from))
+        return if g == 0 { 0 } else { (g + shift) % 65536 }
+    }
+    0
+}
+
+/// Adds the outline of a glyph, as closed ways. A glyph may be put together from others.
+priv fn Letters.trace(l: Letters, g: u64, shift: Pt, scale: (f32, f32, f32, f32), depth: u64, mut out: Vec<Vec<Pt>>) {
+    if g >= l.glyphs || depth > 4 || out.len() > 400 { return }
+    let (from, to) = if l.long_loca { (l.four(l.loca + 4 * g), l.four(l.loca + 4 * g + 4)) } else { (2 * l.two(l.loca + 2 * g), 2 * l.two(l.loca + 2 * g + 2)) }
+    if to <= from || l.glyf + to > l.data.len() { return }
+    let at = l.glyf + from
+    let count = l.two(at)
+    let i = at + 10
+    if count >= 32768 {
+        for _ in 0..16 {
+            let flags = l.two(i)
+            let part = l.two(i + 2)
+            i += 4
+            let (x, y): (f32, f32) = (0.0, 0.0)
+            if (flags & 1) != 0 {
+                x = signed(l.two(i))
+                y = signed(l.two(i + 2))
+                i += 4
+            } else {
+                x = signed(l.two(i) / 256 + if l.two(i) >= 32768 { 65280 } else { 0 })
+                y = signed(l.two(i) % 256 + if l.two(i) % 256 >= 128 { 65280 } else { 0 })
+                i += 2
+            }
+            let own: (f32, f32, f32, f32) = (1.0, 0.0, 0.0, 1.0)
+            if (flags & 8) != 0 {
+                own = (signed(l.two(i)) / 16384.0, 0.0, 0.0, signed(l.two(i)) / 16384.0)
+                i += 2
+            } else if (flags & 64) != 0 {
+                own = (signed(l.two(i)) / 16384.0, 0.0, 0.0, signed(l.two(i + 2)) / 16384.0)
+                i += 4
+            } else if (flags & 128) != 0 {
+                own = (signed(l.two(i)) / 16384.0, signed(l.two(i + 2)) / 16384.0, signed(l.two(i + 4)) / 16384.0, signed(l.two(i + 6)) / 16384.0)
+                i += 8
+            }
+            // Without this bit the numbers name points to lay on each other, which no font of ours does.
+            if (flags & 2) != 0 { l.trace(part, shift.plus(Pt { x: x * scale.0 + y * scale.2, y: x * scale.1 + y * scale.3 }), own, depth + 1, mut out) }
+            if (flags & 32) == 0 { break }
+        }
+        return
+    }
+    if count == 0 || count > 400 { return }
+    let ends = [l.two(i + 2 * k) for k in 0..count]
+    let total = ends[count - 1] + 1
+    if total > 8000 { return }
+    i += 2 * count
+    i += 2 + l.two(i)
+    let flags: Vec<u8> = []
+    while flags.len() < total {
+        if i >= l.data.len() { return }
+        let f = l.data[i]
+        i += 1
+        flags.push(f)
+        if (f & 8) != 0 && i < l.data.len() {
+            for _ in 0..l.data[i] { flags.push(f) }
+            i += 1
+        }
+    }
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for (short, same) in [(2u8, 16u8), (4u8, 32u8)] {
+        let v: f32 = 0.0
+        for k in 0..total {
+            let f = flags[k]
+            if (f & short) != 0 {
+                if i >= l.data.len() { return }
+                v += if (f & same) != 0 { l.data[i].to_f32() } else { -l.data[i].to_f32() }
+                i += 1
+            } else if (f & same) == 0 {
+                v += signed(l.two(i))
+                i += 2
+            }
+            if short == 2 { xs.push(v) } else { ys.push(v) }
+        }
+    }
+    let from_point: u64 = 0
+    for end in ends {
+        if end < from_point || end >= total { return }
+        let n = end + 1 - from_point
+        let p = [Pt { x: xs[from_point + k] * scale.0 + ys[from_point + k] * scale.2 + shift.x, y: xs[from_point + k] * scale.1 + ys[from_point + k] * scale.3 + shift.y } for k in 0..n]
+        let on = [(flags[from_point + k] & 1) != 0 for k in 0..n]
+        from_point = end + 1
+        if n < 3 { continue }
+        // Between two handles there is a point in the middle.
+        let first = if on[0] { p[0] } else if on[n - 1] { p[n - 1] } else { p[0].to(p[n - 1], 0.5) }
+        let line: Vec<Pt> = [first]
+        let handle: Option<Pt> = .None
+        let k0: u64 = if on[0] { 1 } else { 0 }
+        for k in k0..=n {
+            let (q, is_on) = if k == n { (first, true) } else { (p[k], on[k]) }
+            if handle is .Some(h) {
+                let to = if is_on { q } else { h.to(q, 0.5) }
+                let a = line[line.len() - 1]
+                for t in [0.25f32, 0.5, 0.75, 1.0] { line.push(a.to(h, t).to(h.to(to, t), t)) }
+            } else if is_on { line.push(q) }
+            handle = if is_on { .None } else { .Some(q) }
+        }
+        out.push(move line)
+    }
+}
+
+/// One line of text as triangles, from `x` 0 on a line at `y` 0, and how wide it is. Nothing when the font lacks a letter.
+pub fn Letters.words(l: Letters, text: str, size: f32) -> Option<(Vec<Tri>, f32)> {
+    let f = size / l.em
+    let out: Vec<Tri> = []
+    let x: f32 = 0.0
+    for c in text.chars() {
+        let g = l.glyph(if c == 9 || c == 0xa0 { 32 } else { c.to_u64() })
+        if g == 0 { return .None }
+        let ways: Vec<Vec<Pt>> = []
+        l.trace(g, Pt {}, (1.0, 0.0, 0.0, 1.0), 0, mut ways)
+        let all: Vec<Pt> = []
+        let breaks: Vec<u64> = []
+        for w in ways {
+            breaks.push(all.len())
+            for p in w { all.push(Pt { x: x + p.x * f, y: -p.y * f }) }
+        }
+        if !all.is_empty() { for t in slabs(all, true, breaks) { out.push(t) } }
+        x += l.two(l.hmtx + 4 * std.num.min(g, l.widths - 1)).to_f32() * f
+        if out.len() > 60_000 { break }
+    }
+    .Some((move out, x))
+}

@@ -1,0 +1,411 @@
+/// What a drawing holds. Only what is needed to draw it is read; everything else keeps its place in the file.
+/// https://docs.excalidraw.com/docs/codebase/json-schema
+namespace sketch
+
+@derive(Copy, Eq, Show)
+pub struct Pt { x: f32 = 0.0, y: f32 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub struct Area { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+pub fn Area.right(a: Area) -> f32 { a.x + a.w }
+pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
+pub fn Area.middle(a: Area) -> Pt { Pt { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0 } }
+pub fn Area.meets(a: Area, b: Area) -> bool { a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom() }
+pub fn Area.has(a: Area, p: Pt) -> bool { p.x >= a.x && p.x <= a.right() && p.y >= a.y && p.y <= a.bottom() }
+pub fn Area.wider(a: Area, by: f32) -> Area { Area { x: a.x - by, y: a.y - by, w: a.w + 2.0 * by, h: a.h + 2.0 * by } }
+pub fn Area.with(a: Area, b: Area) -> Area {
+    let (x, y) = (std.num.min(a.x, b.x), std.num.min(a.y, b.y))
+    Area { x, y, w: std.num.max(a.right(), b.right()) - x, h: std.num.max(a.bottom(), b.bottom()) - y }
+}
+
+@derive(Eq, Show)
+pub enum Kind {
+    Box, Diamond, Ellipse, Line, Arrow, Pen, Text, Picture, Frame
+    /// A web page or a note in a window of its own. Only its address is shown.
+    Page
+    /// A kind this program does not know.
+    Other { name: str }
+}
+
+/// A colour, and how much of it is seen. Nothing is seen of `transparent`.
+@derive(Copy, Eq, Show)
+pub struct Ink { rgb: u32 = 0x1e1e1e, alpha: f32 = 1.0 }
+
+@derive(Copy, Eq, Show)
+pub enum Filling { Solid, Hachure, Cross, Zigzag }
+
+@derive(Copy, Eq, Show)
+pub enum Dash { Solid, Dashed, Dotted }
+
+@derive(Copy, Eq, Show)
+pub enum Corners { Sharp, Share, Fixed }
+
+@derive(Copy, Eq, Show)
+pub enum Head { Arrow, Triangle, TriangleOutline, Bar, Dot, Ring, Diamond, DiamondOutline, One, Many, OneOrMany }
+
+@derive(Copy, Eq, Show)
+pub enum Side { Left, Center, Right }
+
+@derive(Copy, Eq, Show)
+pub enum Hand { Hand, Plain, Code }
+
+/// The part of a picture that is shown, in the picture's own points.
+@derive(Copy, Eq, Show)
+pub struct Crop { x: f32, y: f32, w: f32, h: f32, of_w: f32, of_h: f32 }
+
+@derive(Eq, Show)
+pub struct Element {
+    id: str
+    kind: Kind
+    at: Area
+    /// Clockwise around the middle, in radians.
+    angle: f32 = 0.0
+    ink: Ink = Ink {}
+    fill: Ink = Ink { alpha: 0.0 }
+    filling: Filling = .Solid
+    width: f32 = 2.0
+    dash: Dash = .Solid
+    rough: f32 = 1.0
+    seed: u64 = 1
+    corners: Corners = .Sharp
+    /// From 0 to 1.
+    opacity: f32 = 1.0
+    /// For lines and pens, from the corner `at.x`, `at.y`.
+    points: Vec<Pt> = []
+    /// How hard the pen was pressed. Empty when nobody measured it.
+    presses: Vec<f32> = []
+    /// The pen draws with one width, or how much its width depends on the pressure.
+    even: bool = false
+    thinning: f32 = 0.6
+    start: Option<Head> = .None
+    end: Option<Head> = .None
+    elbow: bool = false
+    /// The elements that the two ends of a line are tied to.
+    from: str = ""
+    to: str = ""
+    text: str = ""
+    size: f32 = 20.0
+    /// The height of a line of text, in points.
+    line: f32 = 25.0
+    hand: Hand = .Hand
+    side: Side = .Left
+    /// The shape or arrow that this text is written on.
+    on: str = ""
+    groups: Vec<str> = []
+    frame: str = ""
+    locked: bool = false
+    link: str = ""
+    file: str = ""
+    flip_x: bool = false
+    flip_y: bool = false
+    crop: Option<Crop> = .None
+    /// Its place in the file's list.
+    item: u64 = 0
+}
+
+/// What a picture of the drawing is.
+@derive(Eq, Show)
+pub enum Source {
+    /// A name of a file in the vault, as a link has it.
+    Link { target: str }
+    /// The picture itself, in the drawing.
+    Data { kind: str, from: u64, to: u64 }
+    Formula { text: str }
+    Web { url: str }
+}
+
+pub struct Sketch {
+    holder: Holder
+    elements: Vec<Element> = []
+    /// The elements that say too little to be drawn, or are of an unknown kind. They stay in the file.
+    left_out: u64 = 0
+    ground: Ink = Ink { rgb: 0xffffff }
+    files: std.Map<str, Source> = std.Map.new()
+    place: std.Map<str, u64> = std.Map.new()
+    /// For each element, the texts that are written on it.
+    labels: Vec<Vec<u64>> = []
+    root: canvas.Json = canvas.Json {}
+}
+
+/// More would only slow the app down.
+pub const MOST_ELEMENTS: u64 = 60_000
+const MOST_POINTS: u64 = 20_000
+
+/// `#rgb`, `#rrggbb`, both also with an alpha, `rgb(…)`, `transparent` or one of the names of the web.
+pub fn ink_of(text: str) -> Option<Ink> {
+    let t = std.text.lower(text.trim())
+    if t.is_empty() || t == "transparent" || t == "none" { return .Some(Ink { alpha: 0.0 }) }
+    if t.starts_with("#") {
+        let n = t.len() - 1
+        if n != 3 && n != 4 && n != 6 && n != 8 { return .None }
+        let all: Vec<u32> = []
+        for i in 1..t.len() { all.push(canvas.hex_of(t.byte(i)) ?? return .None) }
+        let parts: Vec<u32> = if n <= 4 { [d * 17 for d in all] } else { [all[2 * i] * 16 + all[2 * i + 1] for i in 0..n / 2] }
+        return .Some(Ink { rgb: (parts[0] << 16) | (parts[1] << 8) | parts[2], alpha: if parts.len() == 4 { parts[3].to_f32() / 255.0 } else { 1.0 } })
+    }
+    if t.starts_with("rgb") {
+        let open = t.find("(") ?? return .None
+        let all: Vec<f32> = []
+        for p in t[open + 1..].clone().replace(")", "").replace("/", ",").replace(" ", ",").split(",") {
+            if p.is_empty() { continue }
+            all.push(try { std.num.parse_f64(p)?.to_f32() } catch { std.Malformed { .. } => return .None })
+        }
+        if all.len() < 3 { return .None }
+        let n: u32 = 0
+        for i in 0..3 { n = n * 256 + std.num.clamp(all[i], 0.0, 255.0).to_u32() }
+        return .Some(Ink { rgb: n, alpha: if all.len() > 3 { std.num.clamp(all[3], 0.0, 1.0) } else { 1.0 } })
+    }
+    let bytes = std.bytes.of_str(t)
+    let c = svg.lookup_named_color(bytes, svg.Span { start: 0, end: bytes.len() }) ?? return .None
+    .Some(Ink { rgb: (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32() })
+}
+
+priv fn turned(v: u32) -> f32 { 0.93 - 0.86 * (v & 255).to_f32() / 255.0 }
+priv fn part(v: f32) -> u32 { (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+
+/// Where `what` is in a text, from a place on.
+priv fn seek(text: str, what: str, from: u64) -> Option<u64> { try { .Some(text.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
+
+/// The colour that Excalidraw shows on a dark ground: turned over, and with its hue back where it was.
+pub fn Ink.dark(i: Ink) -> Ink {
+    let (r, g, b) = (turned(i.rgb >> 16), turned(i.rgb >> 8), turned(i.rgb))
+    let red = part(-0.574 * r + 1.43 * g + 0.144 * b)
+    let green = part(0.426 * r + 0.43 * g + 0.144 * b)
+    let blue = part(0.426 * r + 1.43 * g - 0.856 * b)
+    Ink { rgb: (red << 16) | (green << 8) | blue, alpha: i.alpha }
+}
+
+priv fn field(j: canvas.Json, name: str) -> Option<view canvas.Json> from { j } {
+    let i = j.find(name) ?? return .None
+    .Some(j.fields[i].value)
+}
+
+priv fn is_true(src: str, j: canvas.Json, name: str) -> bool {
+    let i = j.find(name) ?? return false
+    let v = j.fields[i].value
+    v.kind is .Word && src.byte(v.from) == 't'
+}
+
+priv fn number_in(j: canvas.Json) -> Option<f32> { match j.kind { .Number { n } => if n > -1.0e6 && n < 1.0e6 { .Some(n.to_f32()) } else { .None }, _ => .None } }
+
+priv fn head_of(name: Option<str>) -> Option<Head> {
+    let n = name ?? return .None
+    match n {
+        "arrow" => .Some(.Arrow)
+        "triangle" => .Some(.Triangle)
+        "triangle_outline" => .Some(.TriangleOutline)
+        "bar" => .Some(.Bar)
+        "dot" | "circle" => .Some(.Dot)
+        "circle_outline" => .Some(.Ring)
+        "diamond" => .Some(.Diamond)
+        "diamond_outline" => .Some(.DiamondOutline)
+        "crowfoot_one" | "cardinality_one" => .Some(.One)
+        "crowfoot_many" | "cardinality_many" => .Some(.Many)
+        "crowfoot_one_or_many" | "cardinality_one_or_many" => .Some(.OneOrMany)
+        // Better a plain arrow than none.
+        _ => .Some(.Arrow)
+    }
+}
+
+priv fn tied_to(j: canvas.Json, name: str) -> str {
+    let b = field(j, name) ?? return ""
+    b.text("elementId") ?? ""
+}
+
+/// The usual height of a line for a font, when the drawing does not say it.
+priv fn line_share(family: f32) -> f32 { if family == 3.0 { 1.2 } else if family == 2.0 || family == 9.0 { 1.15 } else if family == 6.0 { 1.35 } else { 1.25 } }
+
+priv fn element_of(src: str, j: canvas.Json, item: u64) -> Option<Element> {
+    let name = j.text("type")?
+    let id = j.text("id")?
+    let kind: Kind = match name {
+        "rectangle" => .Box, "diamond" => .Diamond, "ellipse" => .Ellipse, "line" => .Line, "arrow" | "draw" => if name == "arrow" { .Arrow } else { .Line }
+        "freedraw" => .Pen, "text" => .Text, "image" => .Picture, "frame" | "magicframe" => .Frame, "embeddable" | "iframe" => .Page
+        _ => .Other { name: name.clone() }
+    }
+    let e = Element { id, kind, item, at: Area { x: j.number("x")?, y: j.number("y")?, w: j.number("width") ?? 0.0, h: j.number("height") ?? 0.0 } }
+    // Old drawings had shapes with sides below zero.
+    if !(e.kind is .Line | .Arrow | .Pen) {
+        if e.at.w < 0.0 { e.at = Area { x: e.at.x + e.at.w, w: -e.at.w, ..e.at } }
+        if e.at.h < 0.0 { e.at = Area { y: e.at.y + e.at.h, h: -e.at.h, ..e.at } }
+    }
+    e.angle = j.number("angle") ?? 0.0
+    if j.text("strokeColor") is .Some(c) && ink_of(c) is .Some(i) { e.ink = i }
+    if j.text("backgroundColor") is .Some(c) && ink_of(c) is .Some(i) { e.fill = i }
+    e.filling = match j.text("fillStyle") ?? "hachure" { "solid" => .Solid, "cross-hatch" => .Cross, "zigzag" | "zigzag-line" => .Zigzag, _ => .Hachure }
+    e.width = std.num.clamp(j.number("strokeWidth") ?? 1.0, 0.1, 400.0)
+    e.dash = match j.text("strokeStyle") ?? "" { "dashed" => .Dashed, "dotted" => .Dotted, _ => .Solid }
+    e.rough = std.num.clamp(j.number("roughness") ?? 1.0, 0.0, 10.0)
+    e.opacity = std.num.clamp((j.number("opacity") ?? 100.0) / 100.0, 0.0, 1.0)
+    if field(j, "seed") is .Some(v) && v.kind is .Number { n } && n > 0.0 && n < 9.0e15 { e.seed = n.to_u64() }
+    if field(j, "roundness") is .Some(v) && v.kind is .Object { e.corners = if v.number("type") == .Some(3.0) { .Fixed } else { .Share } }
+    if j.text("strokeSharpness") == .Some("round") { e.corners = .Share }
+    if field(j, "groupIds") is .Some(v) { for g in v.items { if g.kind is .Text { text } { e.groups.push(text.clone()) } } }
+    e.frame = j.text("frameId") ?? ""
+    e.locked = is_true(src, j, "locked")
+    e.link = j.text("link") ?? ""
+    if e.kind is .Line | .Arrow | .Pen {
+        let list = field(j, "points")?
+        for p in list.items {
+            if p.items.len() < 2 || e.points.len() >= MOST_POINTS { continue }
+            e.points.push(Pt { x: number_in(p.items[0]) ?? continue, y: number_in(p.items[1]) ?? continue })
+        }
+        if e.points.is_empty() { return .None }
+        if field(j, "pressures") is .Some(v) { for p in v.items { e.presses.push(std.num.clamp(number_in(p) ?? 0.5, 0.0, 1.0)) } }
+        if is_true(src, j, "simulatePressure") { e.presses = [] }
+        if field(j, "customData") is .Some(own) && field(own, "strokeOptions") is .Some(o) {
+            e.even = is_true(src, o, "constantPressure")
+            if field(o, "options") is .Some(p) && p.number("thinning") is .Some(t) { e.thinning = std.num.clamp(t, -1.0, 1.0) }
+        }
+        if e.presses.len() < e.points.len() { e.presses = [] }
+        e.start = head_of(j.text("startArrowhead"))
+        e.end = head_of(j.text("endArrowhead"))
+        e.elbow = is_true(src, j, "elbowed")
+        e.from = tied_to(j, "startBinding")
+        e.to = tied_to(j, "endBinding")
+    }
+    if e.kind is .Text {
+        e.text = (j.text("text") ?? "").replace("\r\n", "\n")
+        e.size = std.num.clamp(j.number("fontSize") ?? 20.0, 0.5, 5000.0)
+        let family = j.number("fontFamily") ?? 1.0
+        e.hand = if family == 3.0 || family == 8.0 { .Code } else if family == 2.0 || family == 6.0 || family == 9.0 { .Plain } else { .Hand }
+        e.line = e.size * std.num.clamp(j.number("lineHeight") ?? line_share(family), 0.3, 10.0)
+        e.side = match j.text("textAlign") ?? "" { "center" => .Center, "right" => .Right, _ => .Left }
+        e.on = j.text("containerId") ?? ""
+    }
+    if e.kind is .Frame { e.text = j.text("name") ?? "" }
+    if e.kind is .Picture {
+        e.file = j.text("fileId") ?? ""
+        if field(j, "scale") is .Some(v) && v.items.len() > 1 {
+            e.flip_x = (number_in(v.items[0]) ?? 1.0) < 0.0
+            e.flip_y = (number_in(v.items[1]) ?? 1.0) < 0.0
+        }
+        if field(j, "crop") is .Some(c) && c.kind is .Object {
+            let crop = Crop { x: c.number("x") ?? 0.0, y: c.number("y") ?? 0.0, w: c.number("width") ?? 0.0, h: c.number("height") ?? 0.0, of_w: c.number("naturalWidth") ?? 0.0, of_h: c.number("naturalHeight") ?? 0.0 }
+            if crop.w > 0.0 && crop.h > 0.0 && crop.of_w > 0.0 && crop.of_h > 0.0 { e.crop = .Some(crop) }
+        }
+    }
+    .Some(move e)
+}
+
+/// The picture that a line of the note's list names.
+priv fn source_in(what: str) -> Source {
+    if what.starts_with("[[") {
+        let inner = what[2..what.find("]]") ?? what.len()].clone()
+        return .Link { target: inner[0..inner.find("|") ?? inner.len()].trim() }
+    }
+    if what.starts_with("$$") { return .Formula { text: what.replace("$$", "").trim() } }
+    .Web { url: what.clone() }
+}
+
+/// Words as they are seen, without the signs of links.
+pub fn seen_words(text: str) -> str {
+    let out = ""
+    let rest = text.clone()
+    while seek(rest, "[[", 0) is .Some(a) {
+        let end = seek(rest, "]]", a) ?? break
+        let inner = rest[a + 2..end].clone()
+        out.push(rest[0..a].clone())
+        out.push(match seek(inner, "|", 0) { .Some(i) => inner[i + 1..].clone(), .None => inner.clone() })
+        rest = rest[end + 2..].clone()
+    }
+    out.push(rest)
+    out
+}
+
+/// The first link in a text, such as `[[Note]]` or a web address.
+pub fn link_in(text: str) -> Option<str> {
+    if seek(text, "[[", 0) is .Some(a) && seek(text, "]]", a) is .Some(b) && b > a + 2 { return .Some(text[a..b + 2].clone()) }
+    for word in text.replace("\n", " ").split(" ") { if word.starts_with("https://") || word.starts_with("http://") { return .Some(word.clone()) } }
+    .None
+}
+
+pub fn read(src: str, is_note: bool) -> Result<Sketch, str> {
+    let h = match open(src, is_note) { .Ok(h) => move h, .Err(why) => return .Err(why.clone()) }
+    // An empty file is an empty drawing.
+    if h.json.trim_view().is_empty() { return if is_note { .Err("This note holds no drawing.") } else { .Ok(Sketch { holder: move h }) } }
+    let root = match canvas.read_json(h.json) {
+        .Ok(j) => move j
+        .Err(t) => return .Err(if h.packed { "Its drawing is damaged. ${t.why}" } else { "Line ${t.line} of its drawing is damaged. ${t.why}" })
+    }
+    if !(root.kind is .Object) { return .Err("It holds something else than a drawing.") }
+    let s = Sketch { holder: move h }
+    if root.find("elements") is .Some(f) {
+        if !(root.fields[f].value.kind is .List) { return .Err("Its elements are not a list.") }
+        if root.fields[f].value.items.len() > MOST_ELEMENTS { return .Err("This drawing has too many elements to show.") }
+        for i in 0..root.fields[f].value.items.len() {
+            if is_true(s.holder.json, root.fields[f].value.items[i], "isDeleted") { continue }
+            match element_of(s.holder.json, root.fields[f].value.items[i], i) {
+                .Some(e) => {
+                    if e.kind is .Other { .. } { s.left_out += 1 }
+                    // Of two with one name, the first counts.
+                    if s.place.contains(e.id) { continue }
+                    s.place.insert(e.id.clone(), s.elements.len())
+                    s.elements.push(move e)
+                }
+                .None => s.left_out += 1
+            }
+        }
+    }
+    if field(root, "appState") is .Some(a) && a.text("viewBackgroundColor") is .Some(c) && ink_of(c) is .Some(i) { s.ground = i }
+    if field(root, "files") is .Some(all) {
+        for f in all.fields {
+            if field(f.value, "dataURL") is .Some(d) && d.kind is .Text { text } {
+                s.files.insert(f.name.clone(), if text.starts_with("data:") { Source.Data { kind: f.value.text("mimeType") ?? "", from: d.from + 1, to: d.to - 1 } } else { Source.Web { url: text.clone() } })
+            }
+        }
+    }
+    for (id, what) in s.holder.files { s.files.insert(id.clone(), source_in(what)) }
+    s.root = move root
+    s.take_words()
+    for _ in s.elements { s.labels.push([]) }
+    for i in 0..s.elements.len() { if s.called(s.elements[i].on) is .Some(n) && n != i { s.labels[n].push(i) } }
+    .Ok(move s)
+}
+
+/// The plugin takes the words of a drawing from the note when they differ, for example after a link in them was renamed.
+priv fn Sketch.take_words(mut s: Sketch) {
+    if s.holder.words.is_empty() { return }
+    let f = s.root.find("elements") ?? return
+    for w in s.holder.words {
+        let i = s.place.lookup(w.id) ?? continue
+        if !(s.elements[i].kind is .Text) { continue }
+        let j = s.root.fields[f].value.items[s.elements[i].item]
+        let said = s.holder.src[w.from..w.to].clone().replace("\r\n", "\n")
+        let raw = j.text("rawText") ?? j.text("originalText") ?? s.elements[i].text
+        if s.elements[i].link.is_empty() && link_in(said) is .Some(l) && l.starts_with("[[") { s.elements[i].link = l }
+        if in_one(said) == in_one(raw) || in_one(said) == in_one(s.elements[i].text) || said.contains("![[") { continue }
+        s.elements[i].text = seen_words(said)
+    }
+}
+
+/// Words with single spaces, for comparing.
+priv fn in_one(text: str) -> str { std.text.join([w.clone() for w in text.replace("\n", " ").split(" ") if !w.is_empty()], " ") }
+
+/// Which element has this name.
+pub fn Sketch.called(s: Sketch, id: str) -> Option<u64> { if id.is_empty() { .None } else { s.place.lookup(id) } }
+
+/// How large a corner's curve is, for sides at least this long.
+pub fn Element.corner(e: Element, least: f32) -> f32 {
+    match e.corners { .Sharp => 0.0, .Share => least * 0.25, .Fixed => if least <= 128.0 { least * 0.25 } else { 32.0 } }
+}
+
+/// The bytes of a picture that stands in the drawing, from its `data:` address.
+pub fn Sketch.data(s: Sketch, from: u64, to: u64) -> Option<Vec<u8>> {
+    let text = s.holder.json[from..to].clone()
+    let start = text.find(";base64,") ?? return .None
+    let six = sixes(text[start + 8..].clone().replace("\\/", "/"))?
+    let out: Vec<u8> = Vec.with_capacity<u8>(six.len() * 3 / 4 + 3)
+    let (held, n) = (0u32, 0u32)
+    for v in six {
+        held = (held << 6) | v.to_u32()
+        n += 6
+        if n >= 8 {
+            n -= 8
+            out.push(((held >> n) & 255).to_u8())
+            held = held & ((1u32 << n) - 1)
+        }
+    }
+    .Some(move out)
+}
