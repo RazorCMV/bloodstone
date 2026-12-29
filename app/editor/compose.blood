@@ -15,15 +15,55 @@ fn State.caret_place(s: State) -> Option<ui.Rect> {
     .Some(ui.Rect { x: m.at.x + s.pane_box(s.right).0 + left, y: top + s.look.space.tabs + down, w: m.at.w, h: m.at.h })
 }
 
+/// Whether the unfinished letters must go into the note before this is done. As in every text field of a Mac, a click or a
+/// key that means something else ends them where they stand.
+fn State.ends_composing(s: State, op: Op) -> bool {
+    if s.pane.composing.is_empty() { return false }
+    match op {
+        .Compose { .. } | .Type { .. } | .EndCompose { .. } | .Save | .Copy | .Release => false
+        // These come from elsewhere, and leave the cursor at its words.
+        .Replace { .. } | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .KeepValues { .. } | .Rewrite { .. } => false
+        _ => true
+    }
+}
+
+/// Puts them in draft `i`, where the cursor still is.
+fn State.keep_composed(mut s: State, i: u64) {
+    let text = std.mem.take(mut s.pane.composing)
+    s.ended = .Some((text.clone(), s.now + LATE_NS))
+    s.hush = true
+    s.drafts[i].type_text(text)
+}
+
+/// The same when the note is about to lose the keyboard.
+fn State.end_composing(mut s: State) {
+    if s.pane.composing.is_empty() { return }
+    let text = std.mem.take(mut s.pane.composing)
+    s.ended = .Some((text.clone(), s.now + LATE_NS))
+    s.hush = true
+    s.add_op(.EndCompose { text })
+}
+
+/// The keyboard hears a moment later that its letters are in the note. Until then it may send them once more.
+const LATE_NS: u64 = 100_000_000
+
+fn State.came_late(s: State, text: str) -> bool { s.ended is .Some((t, until)) && s.now <= until && text.starts_with(t) }
+
 /// Tells the Mac where the cursor is. Only then does it put accents together, let Option write its signs, and show its list of
 /// words in the right place. Blood does this for its own fields, and leaves the window alone while none of them is used.
 fn State.tell_keyboard(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    // It forgets the letters that are in the note already.
+    if s.hush && s.told_caret is .Some(_) {
+        s.told_caret = .None
+        let _ = sh.set_ime_cursor(ui.ImeCursor.inactive())
+    }
+    s.hush = false
     if s.takes_letters() && s.caret_place() is .Some(r) {
         if s.told_caret == .Some(r) { return }
         if sh.set_ime_cursor(ui.ImeCursor.at(r, 0u32, 0u32)) { s.told_caret = .Some(r) }
         return
     }
-    s.pane.composing = ""
+    s.end_composing()
     if s.told_caret is .None { return }
     s.told_caret = .None
     // A field of the window has told its own place by now.

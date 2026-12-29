@@ -351,7 +351,7 @@ pub fn Draft.enter(mut d: Draft) {
         }
         // An item in a list in a list goes one step out.
         if sign.end > sign.quote && sign.quote > 0 {
-            d.indent(true)
+            d.shift_lines(true)
             return
         }
         // Without an empty line between them, what is typed next would still belong to the list or the quote.
@@ -435,7 +435,7 @@ pub fn Draft.link(mut d: Draft) {
 
 /// Tab and Shift+Tab: moves the chosen list items in or out. Elsewhere Tab is spaces.
 pub fn Draft.indent(mut d: Draft, back: bool) {
-    let (low, high, was) = (d.low(), d.high(), d.sel)
+    let (low, high) = (d.low(), d.high())
     let line = note.line_around(d.doc.text(), low)
     let first = d.doc.text()[line.0..line.1].clone()
     let item = sign_of(first)
@@ -444,6 +444,15 @@ pub fn Draft.indent(mut d: Draft, back: bool) {
         return
     }
     d.begin(.Nothing)
+    d.shift_lines(back)
+}
+
+/// Moves the chosen lines in or out, as a part of the step that was begun.
+priv fn Draft.shift_lines(mut d: Draft, back: bool) {
+    let (low, high, was) = (d.low(), d.high(), d.sel)
+    let steps = d.trail.len()
+    let line = note.line_around(d.doc.text(), low)
+    let item = sign_of(d.doc.text()[line.0..line.1])
     let step = if item.end - item.quote == 3 { "   " } else { "  " }
     let out = if back && item.end > item.quote { step_out(d.doc.text(), line.0, item.quote) } else { step.len() }
     let at = line.0
@@ -473,6 +482,7 @@ pub fn Draft.indent(mut d: Draft, back: bool) {
         at = next
     }
     d.sel = ui.doc.Selection { anchor: a, caret: b }
+    if d.trail.len() > steps { d.trail[d.trail.len() - 1].after = d.sel }
 }
 
 /// How far the item in the line at `line`, `deep` letters in, moves to stand beside the one that it belongs to.

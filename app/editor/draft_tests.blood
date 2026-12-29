@@ -271,6 +271,45 @@ test "Control+K erases to the end of the line, and then the line break" {
     assert at_bar("- one| two").line_edge(false) == 2 && at_bar("- one| two").line_edge(true) == 9
 }
 
+test "Enter on a chosen item in a list is one step for undo" {
+    for text in ["- parent\n    - |child|", "1. a\n   1. |b|", "- a\r\n\t- |b|"] {
+        let d = at_bar(text)
+        d.enter()
+        let after = bars(d)
+        d.undo()
+        assert bars(d) == text && !d.may_undo()
+        d.redo()
+        assert bars(d) == after
+    }
+}
+
+test "deleting a break in front of an empty item leaves the items in it" {
+    for text in ["- é|\n- \n  - two in\n", "- é|\r\n- \r\n  - two in\r\n", "1. a|\n2.\n   - b"] {
+        let d = at_bar(text)
+        d.erase(false, .Letter)
+        assert d.text().contains("two in") || d.text().contains("- b")
+        d.undo()
+        assert bars(d) == text
+    }
+}
+
+test "a line break of two bytes is one place" {
+    for text in ["a|\r\nb", "**a**|\r\nb", "- a|\r\n- b", "```\r\na|\r\nb\r\n```", "> a|\r\n> b"] {
+        let d = at_bar(text)
+        d.go(d.line_edge(true), false)
+        d.settle()
+        assert bars(d) == text
+        d.erase(true, .Letter)
+        assert d.text() != text.replace("|", "") && d.text().count("\r\n") == text.count("\r\n")
+        d.undo()
+        for (back, by) in [(false, Reach.Letter), (true, Reach.Word)] {
+            d.erase(back, by)
+            assert d.text().count("\r") == d.text().count("\r\n")
+            d.undo()
+        }
+    }
+}
+
 test "whatever the text, erasing and moving stay whole and never trap" (seed: u64) {
     let signs = ["- ", "    ", "> ", "\n", "\n\n", "word ", "**b**", "[[x]]", "- [ ] ", "1. ", "é", "👩‍🌾", "# ", "\t", "```\n", "|a|b|\n|-|-|\n", " ", "*", "\r\n"]
     let n = seed * 7919 + 13

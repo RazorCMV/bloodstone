@@ -102,6 +102,56 @@ test "nothing opens under a pointer that is held, and the note scrolls on beyond
     }
 }
 
+test "in an empty task, writing starts behind the box" {
+    for (text, want) in [("- [ ] ", "- [ ] X"), ("- a\r\n- [x] ", "- a\r\n- [x] X")] {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+            let s = desk(text)
+            turn(mut s)
+            act(mut s, .Begin)
+            if text.contains("a") { act(mut s, .Go { way: .Bottom, extend: false, word: false }) }
+            act(mut s, .Type { text: "X" })
+            assert draft_text(s) == want
+        }
+    }
+}
+
+test "unfinished letters stay where they were typed" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("one two\n\nthree four")
+        turn(mut s)
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .End, extend: false, word: false })
+        act(mut s, .Compose { text: "かな" })
+        tap(mut s, "four", 2)
+        assert draft_text(s) == "one twoかな\n\nthree four" && s.pane.composing.is_empty() && s.hush
+        // The keyboard sends them once more before it hears of it.
+        act(mut s, .Type { text: "かな" })
+        assert draft_text(s) == "one twoかな\n\nthree four"
+        act(mut s, .Type { text: "x" })
+        assert draft_text(s) == "one twoかな\n\nthree x"
+        // Undo takes back one after the other.
+        act(mut s, .Undo)
+        act(mut s, .Undo)
+        assert draft_text(s) == "one two\n\nthree four"
+        // They stay as well when another note is opened, or the other side is used.
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        act(mut s, .Compose { text: "´" })
+        s.open("other.md", "", false)
+        turn(mut s)
+        assert s.pane.composing.is_empty() && s.drafts[s.draft_at("n.md") ?? 9].doc.to_str().ends_with("four´")
+        assert s.drafts[s.draft_at("other.md") ?? 9].doc.to_str() == "Other"
+        // And when the only tab is closed.
+        let t = desk("one")
+        turn(mut t)
+        act(mut t, .Begin)
+        act(mut t, .Go { way: .Bottom, extend: false, word: false })
+        act(mut t, .Compose { text: "か" })
+        let _ = update(mut t, .CloseTab, ui.Cmds.new<Msg>())
+        turn(mut t)
+        assert t.drafts[t.draft_at("n.md") ?? 9].doc.to_str() == "oneか"
+    }
+}
+
 test "a letter that is not finished is not in the note" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let s = desk("caf")

@@ -157,6 +157,9 @@ pub struct State {
     right: bool = false
     /// Where the Mac was told that the cursor is.
     told_caret: Option<ui.Rect> = .None
+    /// Letters that were put in a note before the keyboard was done with them, until when it may still send them, and whether it must hear that.
+    ended: Option<(str, u64)> = .None
+    hush: bool = false
     /// Changes of drawings that wait for the next frame.
     sketching: Vec<SketchWish> = []
     /// How much of the room the left side gets.
@@ -463,15 +466,15 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if s.pane.reader.page.path != goal.path { s.pane.reveal = .None }
     // A jump inside the open note needs no reading.
     if s.pane.reader.page.path != goal.path || !s.pane.reader.message.is_empty() { s.read_into_reader(goal.path, view) }
-    if !s.pane.reader.message.is_empty() { return true }
-    if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
-        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
     if s.tree.find(goal.path) is .Some(entry) {
         if s.vault.reveals { s.show_in_tree(goal.path) } else if s.tree.row_of(entry) is .Some(row) {
             s.tree.cursor = row
             s.follow_tree()
         }
     }
+    if !s.pane.reader.message.is_empty() { return true }
+    if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
+        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
             s.open_fold(block)
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
         } else { let _ = s.pane.reader.list.scroll_to(0) }

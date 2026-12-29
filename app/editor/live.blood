@@ -108,8 +108,9 @@ fn Draft.erase_break(mut d: Draft) -> bool {
     let l = d.live(at) ?? return false
     let src = d.doc.to_str()
     if l.kind is .Code || !l.on || at >= src.len() || (src.byte(at) != '\n' && src.byte(at) != '\r') { return false }
-    let next = d.note.stop_near(src, at + 1, false, at)
-    if next == at + 1 || next <= at || d.note.piece_at(next) != d.note.piece_at(at) { return false }
+    let below = note.next_line(src, at)
+    let next = d.note.stop_near(src, below, false, at)
+    if next == below || next <= at || d.note.piece_at(next) != d.note.piece_at(at) { return false }
     d.join_to(at, next)
 }
 

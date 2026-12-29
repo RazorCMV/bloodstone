@@ -61,6 +61,8 @@ pub enum Op {
     Fill { text: str }
     Begin
     Leave
+    /// The unfinished letters are put in the note as they are.
+    EndCompose { text: str }
     /// Save at once: Ctrl+S, or the note lost the keyboard.
     Save
 }
@@ -68,7 +70,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .EndCompose { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -199,6 +201,7 @@ fn State.open_draft(s: State) -> Option<u64> { if s.may_edit { s.draft_at(s.pane
 /// The cursor leaves the note, and what was typed is saved at once.
 fn State.stop_writing(mut s: State) {
     s.leave_board()
+    s.end_composing()
     if s.pane.editing { s.add_op(.Leave) }
     s.pane.editing = false
     s.pane.press = Press {}
@@ -423,6 +426,7 @@ const STILL: f32 = 4.0
 
 priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let rev = s.drafts[i].doc.rev()
+    if s.ends_composing(op) { s.keep_composed(i) }
     let offers = op is .Type { .. } || op is .Erase { .. }
     if !offers && !(op is .PutName { .. } || op is .StepName { .. } || op is .Save || op is .Release) { s.names.on = false }
     match op {
@@ -459,12 +463,13 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             if s.pane.press.clicks > 1 { s.drafts[i].choose_from(s.pane.press.unit ?? (at, at), at, s.pane.press.clicks) } else { s.drafts[i].go(at, true) }
         }
         .Release => { s.pane.press.beyond = .None }
-        .Compose { text } => { s.pane.composing = text.clone() }
+        .Compose { text } => { if !s.came_late(text) { s.pane.composing = text.clone() } }
+        .EndCompose { text } => s.drafts[i].type_text(text)
         .Kill => s.drafts[i].kill()
         .Go { way, extend, word } => s.go(i, way, extend, word)
         .Type { text } => {
             s.pane.composing = ""
-            s.drafts[i].type_text(text)
+            if s.came_late(text) { s.ended = .None } else { s.drafts[i].type_text(text) }
         }
         .Enter => s.drafts[i].enter()
         .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
