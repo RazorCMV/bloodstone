@@ -1,0 +1,288 @@
+/// Folding headings and long list items away. What is folded is kept with the app's state, never in the note.
+namespace bloodsidian
+
+/// What can be folded: a heading with its section, or a list item with what is under it.
+@derive(Copy, Eq)
+priv enum Foldable { Heading { level: u64 }, Item { depth: u64 } }
+
+/// The arrow beside a line that can be folded.
+const ARROW: f32 = 20.0
+
+priv fn Reader.fold_kind(r: Reader, at: u64) -> Option<Foldable> {
+    let b = r.page.note.blocks.get_view(at) ?? return .None
+    if b.group is .Some(_) || b.is_foot() { return .None }
+    match b.kind {
+        .Heading { level } => .Some(.Heading { level })
+        .Raw { level, .. } => if level > 0 { .Some(.Heading { level }) } else { .None }
+        _ => if b.marker is .None { .None } else { .Some(.Item { depth: b.depth }) }
+    }
+}
+
+/// Whether block `at` still belongs to what `f` folds.
+priv fn Reader.is_under(r: Reader, f: Foldable, at: u64) -> bool {
+    let b = r.page.note.blocks.get_view(at) ?? return false
+    if b.is_foot() { return false }
+    match f {
+        .Heading { level } => !(r.fold_kind(at) is .Some(k) && k is .Heading { level: other } && other <= level)
+        .Item { depth } => b.depth > depth || (b.depth == depth && b.marker is .None)
+    }
+}
+
+/// Whether there is something to fold under block `at`.
+fn Reader.may_fold(r: Reader, at: u64) -> bool { r.fold_kind(at) is .Some(f) && r.is_under(f, at + 1) }
+
+/// A name for each block that can be folded, from its words. Of blocks that are alike, each has its own. The others have 0.
+priv fn Reader.fold_names(r: Reader) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(r.prints.len())
+    let seen: std.Map<u32, u32> = std.Map.new()
+    for i in 0..r.prints.len() {
+        let f = r.fold_kind(i) ?? {
+            out.push(0)
+            continue
+        }
+        let words = r.prints[i]
+        // A heading that is being written shows its signs, but is still the same one.
+        if r.page.note.blocks[i].kind is .Raw { .. } {
+            let n = note.read(r.page.note.blocks[i].text.plain)
+            if !n.blocks.is_empty() { words = state.print_of(n.blocks[0].text.plain) }
+        }
+        let sort: u32 = match f { .Heading { level } => level.to_u32(), .Item { .. } => 9 }
+        let name = (words ^ sort).wrapping_mul(0x01000193)
+        let n = seen.get_cloned(name) ?? 0
+        seen.insert(name, n + 1)
+        out.push(std.num.max((name ^ n).wrapping_mul(0x01000193), 1))
+    }
+    out
+}
+
+/// Which blocks are folded away now. Nothing is worked out for a note without folds.
+fn Reader.tuck(mut r: Reader) {
+    r.tucked = []
+    if r.shut.is_empty() { return }
+    let names = r.fold_names()
+    let by: Option<Foldable> = .None
+    for i in 0..names.len() {
+        // Footnotes stand between sections and belong to none.
+        let foot = r.page.note.blocks[i].is_foot()
+        if by is .Some(f) && !foot && !r.is_under(f, i) { by = .None }
+        r.tucked.push(by is .Some(_) && !foot)
+        if by is .None && names[i] != 0 && r.shut.contains(names[i]) { by = r.fold_kind(i) }
+    }
+}
+
+fn Reader.is_tucked(r: Reader, at: u64) -> bool { at < r.tucked.len() && r.tucked[at] }
+
+/// Whether block `at` hides what is under it.
+fn Reader.is_shut(r: Reader, at: u64) -> bool { r.is_tucked(at + 1) && !r.is_tucked(at) }
+
+/// Folds all of these blocks, or opens them. What is at the top of the view stays there.
+priv fn Reader.set_folds(mut r: Reader, move shut: Vec<u32>, view: f32, look: theme.Theme) {
+    if r.rows.is_empty() || shut == r.shut { return }
+    let spot = r.spot()
+    r.shut = move shut
+    r.tuck()
+    // What was at the top may be folded away now. Then its heading takes the place.
+    if r.is_tucked(spot.block) {
+        let at = spot.block
+        while at > 0 && r.is_tucked(at) { at -= 1 }
+        spot = r.spot_at(at, look)
+    }
+    r.build(view, look)
+    r.goal = .Some(spot)
+}
+
+/// Opens every fold that hides block `at`. True when there was one.
+fn Reader.untuck(mut r: Reader, at: u64) -> bool {
+    if !r.is_tucked(at) { return false }
+    let names = r.fold_names()
+    for i in 0..at {
+        if names[i] == 0 || !r.shut.contains(names[i]) { continue }
+        let f = r.fold_kind(i) ?? continue
+        if r.reaches(f, i, at) {
+            let name = names[i]
+            r.shut.retain() { k => k != name }
+        }
+    }
+    r.tuck()
+    true
+}
+
+/// Folds or opens what is under block `at`.
+fn State.fold_block(mut s: State, at: u64) {
+    if !s.pane.reader.may_fold(at) { return }
+    let names = s.pane.reader.fold_names()
+    let name = names[at]
+    // Names of what is no longer in the note go away here.
+    let shut = [k for k in s.pane.reader.shut if names.contains(k)]
+    if shut.contains(name) { shut.retain() { k => k != name } } else { shut.push(name) }
+    s.wear_folds(shut)
+}
+
+fn State.fold_all(mut s: State, shut: bool) {
+    let r = s.pane.reader
+    let all: Vec<u32> = []
+    if shut {
+        let names = r.fold_names()
+        for i in 0..names.len() {
+            // A single title over the whole note stays open, or nothing would be left.
+            if r.may_fold(i) && !(i == 0 && r.is_whole(i)) { all.push(names[i]) }
+        }
+    }
+    s.wear_folds(all)
+}
+
+/// Whether everything in the note is under this block.
+priv fn Reader.is_whole(r: Reader, at: u64) -> bool {
+    let f = r.fold_kind(at) ?? return false
+    for i in at + 1..r.page.note.blocks.len() { if !r.is_under(f, i) && !r.page.note.blocks[i].is_foot() { return false } }
+    true
+}
+
+/// Whether the fold at `from` goes on as far as block `to`.
+priv fn Reader.reaches(r: Reader, f: Foldable, from: u64, to: u64) -> bool {
+    for i in from + 1..=to { if !r.is_under(f, i) && !r.page.note.blocks[i].is_foot() { return false } }
+    true
+}
+
+priv fn State.wear_folds(mut s: State, shut: Vec<u32>) {
+    let view = s.note_view()
+    s.pane.reader.set_folds(shut.clone(), view, s.look)
+    s.keep_folds()
+    // The cursor waits at the end of the heading, because it would open the fold again.
+    if s.pane.editing && s.open_draft() is .Some(i) {
+        let caret = s.drafts[i].sel.caret
+        let at = s.pane.reader.block_with(caret) ?? return
+        if !s.pane.reader.is_tucked(at) { return }
+        while at > 0 && s.pane.reader.is_tucked(at) { at -= 1 }
+        let to = s.pane.reader.page.note.blocks[at].end
+        s.drafts[i].go(to, false)
+    }
+}
+
+fn State.keep_folds(mut s: State) {
+    let path = s.pane.reader.page.path.clone()
+    if s.pane.reader.shut.is_empty() { let _ = s.more.folds.remove(path) } else { s.more.folds.insert(path, s.pane.reader.shut.clone()) }
+    s.touched = true
+}
+
+/// Folds a note that was just read as it was before.
+fn State.fold_again(mut s: State, path: str, view: f32) {
+    let shut = s.more.folds.get_cloned(path) ?? return
+    s.pane.reader.set_folds(shut, view, s.look)
+    s.pane.reader.goal = .None
+}
+
+/// The last block of the note itself that starts at or before a byte of the file.
+fn Reader.block_with(r: Reader, byte: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..r.page.note.blocks.len() {
+        let b = r.page.note.blocks.get_view(i) ?? break
+        if r.page.note.is_embedded(b) { continue }
+        if b.start > byte { break }
+        found = .Some(i)
+    }
+    found
+}
+
+/// Opens the fold that the cursor is in.
+fn State.open_at_caret(mut s: State, i: u64) {
+    if !s.pane.editing || s.pane.reader.shut.is_empty() { return }
+    let at = s.pane.reader.block_with(s.drafts[i].sel.caret) ?? return
+    s.open_fold(at)
+}
+
+/// Shows block `at`, whatever is folded.
+fn State.open_fold(mut s: State, at: u64) {
+    let view = s.note_view()
+    if s.pane.reader.is_tucked(at) {
+        s.pane.reader.unfold_to(at, view, s.look)
+        s.keep_folds()
+    } else { s.pane.reader.unfold_to(at, view, s.look) }
+}
+
+/// Folds or opens the section with the cursor, or the one being read.
+fn State.fold_here(mut s: State) {
+    let from: Option<u64> = .None
+    if s.pane.editing && s.open_draft() is .Some(i) { from = s.pane.reader.block_with(s.drafts[i].sel.caret) } else {
+        let all = s.pane.reader.sections()
+        if s.pane.reader.section_now(all, s.look) is .Some(n) { from = .Some(all[n].0) }
+    }
+    let at = from ?? 0
+    while at > 0 && !(s.pane.reader.may_fold(at) && !s.pane.reader.is_tucked(at)) { at -= 1 }
+    s.fold_block(at)
+}
+
+/// Where the arrow of a row is, measured from the text's side and the row's top.
+priv fn Reader.arrow_at(r: Reader, row: u64, gap: f32, look: theme.Theme) -> Option<ui.Rect> {
+    let line = r.rows.get_view(row) ?? return .None
+    if line.line > 0 || !line.laid { return .None }
+    let f = r.fold_kind(line.block) ?? return .None
+    if !r.may_fold(line.block) { return .None }
+    let b = r.page.note.blocks.get_view(line.block) ?? return .None
+    let (left, _) = r.sides(b, look)
+    let w = std.num.min(ARROW, gap)
+    let x = left - w - if f is .Item { .. } { look.space.list_indent } else { 0.0 }
+    if x < -gap { return .None }
+    let h = if f is .Heading { level } { look.heading(level).line } else { look.text.body.line }
+    .Some(ui.Rect { x, y: line.above + line.pad_top, w, h })
+}
+
+/// The row at a height of the view.
+priv fn Reader.row_under(r: Reader, y: f32) -> Option<u64> {
+    let at = r.list.shown()
+    let down = r.list.offset() + ui.engine.units(y)
+    for i in at.first..std.num.min(at.end, r.rows.len()) {
+        if r.list.rows.top(i) <= down && down < r.list.rows.top(i) + r.list.rows.height(i) { return .Some(i) }
+    }
+    .None
+}
+
+/// What the pointer does to the arrows, before the text gets it. `x` starts at the text's side.
+fn fold_input(p: Pane, e: ui.InputEvent, gap: f32, look: theme.Theme) -> Option<Msg> {
+    if !p.reader.message.is_empty() || p.press.held { return .None }
+    match e.kind {
+        .Move => {
+            let now: Option<u64> = match p.reader.row_under(e.y) {
+                .Some(row) => if p.reader.arrow_at(row, gap, look) is .Some(_) { .Some(p.reader.rows[row].block) } else { .None }
+                .None => .None
+            }
+            if now == p.pointed_fold { .None } else { .Some(.More { act: .PointFold { at: now } }) }
+        }
+        .Leave => if p.pointed_fold is .Some(_) { .Some(.More { act: .PointFold { at: .None } }) } else { .None }
+        .Down { button: .Left, .. } => {
+            let row = p.reader.row_under(e.y) ?? return .None
+            let at = p.reader.arrow_at(row, gap, look) ?? return .None
+            let y = e.y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset())
+            let x = e.x - gap
+            if x >= at.x && x < at.x + at.w && y >= at.y && y < at.y + at.h { .Some(.More { act: .Fold { block: p.reader.rows[row].block } }) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// The arrows beside the text. They show under the pointer, and always where something is folded.
+fn draw_folds(s: State, p: Pane, gap: f32, mut v: ui.View<Msg>) {
+    let r = p.reader
+    if !r.message.is_empty() || p.reveal is .Some(_) { return }
+    let look = s.look
+    let shown = r.list.shown()
+    for n in shown.first..std.num.min(shown.end, r.rows.len()) {
+        let block = r.rows[n].block
+        let shut = r.is_shut(block)
+        if !shut && p.pointed_fold != .Some(block) { continue }
+        let at = r.arrow_at(n, gap, look) ?? continue
+        let top = ui.engine.points(r.list.rows.top(n) - r.list.offset())
+        let size = theme.TextSize { size: look.text.body.size, line: at.h }
+        let ink = rgb(if shut { look.color.link } else { look.color.muted })
+        let mark = mark_to(gap + at.x, at.w - 4.0, size, ink, .Bold, .Center)
+        let _ = v.paint_text(if shut { "›" } else { "⌄" }, ui.PaintText { at: ui.Rect { y: top + at.y + mark.at.y, ..mark.at }, ..mark })
+        if !shut || r.rows[n].placed.is_empty() { continue }
+        // Three dots after the last word say that there is more.
+        let q = r.rows[n].placed.get_view(0) ?? continue
+        if q.runs.is_empty() { continue }
+        let last = q.runs[q.runs.len() - 1]
+        let (left, _) = r.sides(r.page.note.blocks[block], look)
+        let dots = mark_at(gap + left + last.x + last.w + 6.0, 30.0, theme.TextSize { size: look.text.body.size, line: q.line }, rgb(look.color.muted), .Body)
+        let _ = v.paint_text("…", ui.PaintText { at: ui.Rect { y: top + at.y + last.line.to_f32() * q.line + dots.at.y, ..dots.at }, ..dots })
+    }
+}

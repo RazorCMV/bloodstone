@@ -169,6 +169,7 @@ fn State.show_change(mut s: State, at: u64) {
     for b in 0..s.pane.reader.page.note.blocks.len() { if s.pane.reader.page.note.blocks[b].start <= at + 2 && !s.pane.reader.page.note.is_embedded(s.pane.reader.page.note.blocks[b]) { block = b } }
     let on = s.pane.reader.list.shown()
     for i in on.first..std.num.min(on.end, s.pane.reader.rows.len()) { if s.pane.reader.rows[i].block == block { return } }
+    s.open_fold(block)
     s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
 }
 

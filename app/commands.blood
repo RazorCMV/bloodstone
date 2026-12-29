@@ -3,7 +3,7 @@ namespace bloodsidian
 
 pub struct Command { name: str, key: str, msg: Msg }
 
-priv fn command(name: str, key: str, move msg: Msg) -> Command { Command { name: name.clone(), key: keys(key), msg: move msg } }
+fn command(name: str, key: str, move msg: Msg) -> Command { Command { name: name.clone(), key: keys(key), msg: move msg } }
 
 /// What can be done now. Keys that differ on a Mac are written as they are there.
 pub fn State.commands(s: State) -> Vec<Command> {
@@ -31,6 +31,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     ]
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
+    s.more_commands(mut out)
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("Today's note", "", .Diary { week: false }))

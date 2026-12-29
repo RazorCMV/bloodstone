@@ -64,6 +64,9 @@ pub struct Reader {
     /// Which callouts are folded, and where every group is.
     folded: Vec<bool> = []
     spans: Vec<Span> = []
+    /// The folded headings and list items, by name, and which blocks they hide.
+    shut: Vec<u32> = []
+    tucked: Vec<bool> = []
     prints: Vec<u32> = []
     /// Where to go once the rows there are laid out.
     goal: Option<state.Spot> = .None
@@ -228,7 +231,7 @@ priv fn Reader.hidden(r: Reader, b: note.Block) -> bool {
 }
 
 /// Makes the rows from the blocks, after opening a note or folding a callout.
-priv fn Reader.build(mut r: Reader, view: f32, look: theme.Theme) {
+fn Reader.build(mut r: Reader, view: f32, look: theme.Theme) {
     r.build_rows(look)
     r.build_list(view, look)
 }
@@ -251,12 +254,13 @@ priv fn Reader.build_rows(mut r: Reader, look: theme.Theme) {
         spans[g].right = right
     }
     r.head = props_height(r.props.len(), r.shown, look)
+    r.tuck()
     let before: Option<u64> = .None
     let step: u64 = 0
     for i in 0..r.page.note.blocks.len() {
         let b = r.page.note.blocks.get_view(i) ?? break
         if is_step_mark(b) { step += 1 }
-        if r.hidden(b) { continue }
+        if r.hidden(b) || r.is_tucked(i) { continue }
         let above = space_above(b, match before { .Some(p) => r.page.note.blocks.get_cloned(p), .None => .None }, look) + if before is .None { r.head } else { 0.0 }
         before = .Some(i)
         let lines = if b.kind is .Table { cols } { b.cells.len() / std.num.max(cols, 1) } else { 1 }
@@ -650,10 +654,10 @@ pub fn Reader.set_props(mut r: Reader, props: Vec<note.Prop>, shown: PropsShown,
     r.goal = .Some(spot)
 }
 
-/// Shows block `block`, also when it is in a folded callout.
+/// Shows block `block`, also when it is in a folded callout or section.
 pub fn Reader.unfold_to(mut r: Reader, block: u64, view: f32, look: theme.Theme) {
     if block >= r.page.note.blocks.len() { return }
-    let changed = false
+    let changed = r.untuck(block)
     let at = r.page.note.blocks[block].group
     while at is .Some(g) {
         if r.folded[g] { changed = true }

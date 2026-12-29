@@ -90,6 +90,7 @@ pub struct Press { held: bool = false, x: f32 = 0.0, y: f32 = 0.0, moved: bool =
 fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     // Until the user has chosen a version, nothing more is typed.
     if s.clash_in(p) is .Some(_) { return .Pass }
+    if fold_input(p, e, gap, s.look) is .Some(m) { return .Send(m.clone()) }
     match e.kind {
         .Wheel { dy, .. } => .Send(.ScrollNote { dy })
         .Down { button: .Left, clicks } => if s.may_edit { .Send(.Edit { op: .Press { x: e.x - gap, y: e.y, clicks, extend: e.mods.shift } }) } else { .Pass }
@@ -321,6 +322,7 @@ fn State.lay_draft(mut s: State, i: u64) needs { vault.Files, Ruler } {
     let moved = s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && s.pane.shown.raw != raw
     let hold: Option<f32> = if moved { s.caret_height(i) } else { .None }
     s.show_draft(i, false)
+    s.open_at_caret(i)
     let (width, view) = (s.note_width(), s.note_view())
     s.pane.reader.prepare(width, view, s.pics, s.kind, s.look)
     if hold is .Some(y) && y >= 0.0 && y <= view && s.caret_height(i) is .Some(now) {

@@ -1,0 +1,84 @@
+/// Folding: what hides, what opens it again, and that it is remembered.
+namespace bloodsidian
+
+const FOLDING: str = "# One\n\nIntro.\n\n## Part\n\nBody.\n\n### Deep\n\nMore.\n\n## Part\n\n- a\n  - b\n    - c\n- d\n\nLast[^1].\n\n[^1]: Note"
+
+priv fn fold_desk() -> State needs { std.sys.Fs, vault.Files, Ruler } {
+    put("/f/n.md", FOLDING)
+    put("/f/m.md", "See [[n#Deep]]")
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/f", vault.list_all("/f"), move kind, 1200.0, 800.0)
+    s.may_edit = true
+    s.open("n.md", "", false)
+    send(mut s, .Top)
+    s
+}
+
+priv fn rows_of(s: State) -> str {
+    let out: Vec<str> = [s.pane.reader.page.note.blocks[r.block].text.plain.clone() for r in s.pane.reader.rows]
+    std.text.join(out, "|")
+}
+
+test "a folded heading hides its section, and what is inside keeps its own fold" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = fold_desk()
+        send(mut s, .More { act: .Fold { block: 4 } })
+        assert rows_of(s) == "One|Intro.|Part|Body.|Deep|Part|a|b|c|d|Last1.|Note ↩"
+        send(mut s, .More { act: .Fold { block: 2 } })
+        assert rows_of(s) == "One|Intro.|Part|Part|a|b|c|d|Last1.|Note ↩"
+        // The two headings are called the same, and only one is folded.
+        send(mut s, .More { act: .Fold { block: 6 } })
+        assert rows_of(s) == "One|Intro.|Part|Part|Note ↩"
+        send(mut s, .More { act: .Fold { block: 2 } })
+        assert rows_of(s) == "One|Intro.|Part|Body.|Deep|Part|Note ↩"
+        send(mut s, .More { act: .Fold { block: 6 } })
+        send(mut s, .More { act: .Fold { block: 8 } })
+        assert rows_of(s) == "One|Intro.|Part|Body.|Deep|Part|a|b|d|Last1.|Note ↩"
+        send(mut s, .More { act: .FoldAll { shut: true } })
+        assert rows_of(s) == "One|Intro.|Part|Part|Note ↩"
+        send(mut s, .More { act: .FoldAll { shut: false } })
+        assert rows_of(s).contains("More.") && s.more.folds.is_empty()
+    }
+}
+
+test "links open what is folded, and folds are remembered with the app's state" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let s = fold_desk()
+        send(mut s, .More { act: .FoldAll { shut: true } })
+        let saved = s.to_save()
+        assert saved.folds.len() == 1
+        s.open("m.md", "", false)
+        send(mut s, .Top)
+        send(mut s, .Travel { back: true })
+        assert rows_of(s) == "One|Intro.|Part|Part|Note ↩"
+        s.open("n.md", "Deep", false)
+        send(mut s, .Noted)
+        assert rows_of(s) == "One|Intro.|Part|Body.|Deep|Part|Note ↩"
+        let again = fold_desk()
+        again.more.restore(saved)
+        again.pane.reader = Reader.say("")
+        again.open("m.md", "", false)
+        send(mut again, .Noted)
+        again.open("n.md", "", false)
+        send(mut again, .Noted)
+        assert rows_of(again) == "One|Intro.|Part|Part|Note ↩"
+    }
+}
+
+test "the cursor opens the fold it goes into, and folding puts it at the heading" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = fold_desk()
+        s.pane.editing = true
+        let at = FOLDING.find("More") ?? 0
+        s.add_op(.Select { from: at, to: at })
+        s.run_ops()
+        send(mut s, .More { act: .FoldHere })
+        s.run_ops()
+        s.prepare()
+        assert !rows_of(s).contains("More.") && s.drafts[0].sel.caret == (FOLDING.find("### Deep") ?? 0) + 8
+        s.add_op(.Go { way: .Right, extend: false, word: false })
+        s.run_ops()
+        assert rows_of(s).contains("More.")
+        assert s.drafts[0].text() == FOLDING
+    }
+}

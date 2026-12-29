@@ -114,6 +114,8 @@ pub enum Msg {
     Split
     /// Gives the keyboard to one side.
     Side { right: bool }
+    /// Folding, stars and the other helpers in `more.blood`.
+    More { act: MoreAct }
     /// The line between the sides was dragged to `x`.
     Divide { x: f32 }
 }
@@ -181,6 +183,7 @@ pub struct State {
     jobs: Vec<FileJob> = []
     /// The names on offer while a link is typed.
     names: Names = Names {}
+    more: More = More {}
     git: Git = Git {}
     looks: Looks = Looks {}
     graph: Graph = Graph {}
@@ -415,8 +418,10 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if s.pane.reader.page.path != goal.path || !s.pane.reader.message.is_empty() { s.read_into_reader(goal.path, view) }
     if !s.pane.reader.message.is_empty() { return true }
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
-        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) { s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look)) }
-        else { let _ = s.pane.reader.list.scroll_to(0) }
+        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
+            s.open_fold(block)
+            s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
+        } else { let _ = s.pane.reader.list.scroll_to(0) }
     } else if goal.spot is .Some(spot) {
         s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints))
     } else { let _ = s.pane.reader.list.scroll_to(0) }
@@ -443,6 +448,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
         }
     }
     s.pane.reader.page.path = path.clone()
+    s.fold_again(path, view)
 }
 
 fn cannot_show(why: vault.ReadError) -> str {
@@ -526,11 +532,13 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     for path in s.readings.keys() {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
     }
-    state.Saved {
+    let saved = state.Saved {
         width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, props: s.props, still: s.pics.still
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
+    s.more.to_save(exists, mut saved)
+    saved
 }
 
 /// Opens the tabs whose notes still exist.
@@ -552,6 +560,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
+    s.more.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }
     s.share = std.num.clamp(saved.share, 0.1, 0.9)
@@ -766,6 +775,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.touched = true
         }
         .Section { block } => {
+            s.open_fold(block)
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
             s.touched = true
         }
@@ -892,6 +902,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Split => s.split()
         .Side { right } => s.turn_to(right)
         .Divide { x } => s.divide(x)
+        .More { act } => s.act_on_more(act, mut cmds)
     }
     cmds
 }
@@ -1048,6 +1059,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Left, if mac { ctrl_alt } else { alt }, .Travel { back: true })
     v.key(.Right, if mac { ctrl_alt } else { alt }, .Travel { back: false })
+    draw_more_keys(s, mut v)
     if s.here.on {
         // The bar has the keyboard, and what is typed there must not move the note.
         if !s.pane.editing { v.key(.Escape, plain, .Here { act: .Close }) }

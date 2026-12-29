@@ -82,6 +82,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files } {
+    if s.show_more(name) { return }
     match name {
         "props" => {
             let _ = update(mut s, .Props, ui.Cmds.new<Msg>())
