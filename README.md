@@ -130,6 +130,13 @@ text("In", years, "years")
 
 - `Cmd+G` opens the graph of all notes. Drag to move, zoom with the wheel, click a note to open it, and press `Tab`
   to show only what is around the current note.
+- The graph is made by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed (`uv tool install graphifyy`). It runs on
+  your Mac without a language model or keys, finds which notes belong together, and never writes into the vault. Without
+  it, the graph shows the links and colours notes by folder.
+- Click a community to see it alone, press `/` to find a note in the graph, and `H` to show headings too. The card tells what a
+  note is linked to, and how.
+- If you made a map with the `/graphify` skill (`graphify-out/` in the vault), its ideas show as squares and the links it
+  only supposes as dashed lines.
 - Links are kept up to date when notes are renamed or moved.
 
 ![The graph of all notes](docs/images/graph.png)
@@ -178,7 +185,7 @@ text("In", years, "years")
 | `Cmd+Shift+P` | Show or hide properties at the top of notes |
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
-| `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes |
+| `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |
