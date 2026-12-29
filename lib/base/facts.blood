@@ -1,0 +1,49 @@
+/// What a base knows about a note, read from its text.
+namespace base
+
+/// Reads a note that is file `home` of the vault.
+pub fn read_note(path: str, text: str, home: u64) -> Fact {
+    let front = note.front_end(text)
+    let f = Fact { path: path.clone(), size: text.len() }
+    for p in note.read_props(text, front) { f.props.push((p.name.clone(), read_prop(p, text, home))) }
+    for t in note.tags_of(text, front) {
+        add_once(mut f.tags, "#$t")
+    }
+    for l in index.links_at(text) {
+        if is_shown(text, l) { add_once(mut f.embeds, l.name) } else { add_once(mut f.links, l.name) }
+    }
+    f
+}
+
+priv fn add_once(mut all: Vec<str>, one: str) { if !all.contains(one) { all.push(one.clone()) } }
+
+/// Whether a link shows what it leads to: there is a `!` in front of it.
+priv fn is_shown(text: str, l: index.LinkAt) -> bool {
+    let at = l.from
+    while at > 0 && text.byte(at - 1) != '\n' && text.byte(at) != '[' { at -= 1 }
+    // `[[name` has two of them.
+    if at > 0 && text.byte(at) == '[' && text.byte(at - 1) == '[' { at -= 1 }
+    at > 0 && text.byte(at - 1) == '!'
+}
+
+/// The same facts for a file that has another place in the vault now.
+pub fn Fact.move_to(mut f: Fact, home: u64) { f.props = [(k.clone(), v.moved(home)) for (k, v) in f.props] }
+
+priv fn Value.moved(v: Value, home: u64) -> Value {
+    match v {
+        .Link { to, shown, .. } => .Link { to: to.clone(), shown: shown.clone(), home }
+        .Image { of, .. } => .Image { of: of.clone(), home }
+        .List { all } => .List { all: [one.moved(home) for one in all] }
+        .Object { keys, all } => .Object { keys: keys.clone(), all: [one.moved(home) for one in all] }
+        _ => v.clone()
+    }
+}
+
+test "a note's facts are read, and follow it to another place" {
+    let f = read_note("a.md", "---\nauthor: \"[[Ann]]\"\npages: 12\n---\n#idea and #idea, [[B|b]] ![[C.png]] ![x](D.png) [y](E.md)\n", 3)
+    assert f.tags == ["#idea"] && f.links == ["Ann", "B", "E.md"] && f.embeds == ["C.png", "D.png"]
+    assert f.props[0].1 is .Link { home, .. } && home == 3
+    f.move_to(7)
+    assert f.props[0].1 is .Link { home, .. } && home == 7
+    assert f.props[1].1 == Value.Num { n: 12.0 }
+}

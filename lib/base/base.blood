@@ -303,3 +303,9 @@ pub fn Base.needs_links(b: Base) -> bool {
     }
     false
 }
+
+/// The name of the summary below a column.
+pub fn View.sum_name(v: View, c: u64) -> str {
+    for (id, name) in v.sums { if id == v.order[c].id { return name.clone() } }
+    ""
+}
