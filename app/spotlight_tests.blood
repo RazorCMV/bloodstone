@@ -258,7 +258,7 @@ priv fn arrive_late(name: str) needs { std.sys.Fs } {
     fake_set(a)
 }
 
-test "a note that arrives late is taken out again for a week, however often it was done before" {
+test "a note that arrives late is taken out again at every start, however often it was done before" {
     provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
         provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
             put("/w/A.md", "Alpha")
@@ -270,23 +270,21 @@ test "a note that arrives late is taken out again for a week, however often it w
             assert load_record(name).on && titles() == ["A"]
             std.sys.Fs.remove("/broken")?
             let _ = spot_run("/w", [.Set { on: false }, .Set { on: false }])
-            let until = load_record(name).until
             for _ in 0..3 {
-                assert titles().is_empty() && load_record(name).owed && load_record(name).until == until
+                assert titles().is_empty() && load_record(name).owed
                 arrive_late(name)
                 assert !spot_run("/w", [])[0].on
             }
-            // After the week it is done once more, and only when that worked it is over.
-            let r = load_record(name)
-            r.until = 1
-            assert save_record(name, r)
+            // Also after a start on which it did not work. Turning it on ends it.
             arrive_late(name)
             put("/broken", "")
             let _ = spot_run("/w", [])
             assert load_record(name).owed && titles() == ["Late"]
             std.sys.Fs.remove("/broken")?
             let _ = spot_run("/w", [])
-            assert !load_record(name).owed && titles().is_empty()
+            assert load_record(name).owed && titles().is_empty()
+            let _ = spot_run("/w", [.Set { on: true }])
+            assert load_record(name).on && !load_record(name).owed && titles().len() == 2
         }
     }
 }

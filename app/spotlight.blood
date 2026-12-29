@@ -150,9 +150,9 @@ pub struct SpotNote { path: str, size: u64, changed: i64 }
 
 /// What was handed over from one vault. All running copies of the app share it, and it is read anew before every change.
 /// While `owed`, something may still be in Spotlight, or arrive there late, and every start takes everything out once more.
-/// That ends with the first time it works after `until`, in milliseconds of the calendar.
+/// Only turning it on ends that: nothing tells when a late note arrives, so no time is long enough.
 @derive(Eq, Show, std.Json)
-pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, owed: bool = false, until: i64 = 0, notes: Vec<SpotNote> = [] }
+pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, owed: bool = false, notes: Vec<SpotNote> = [] }
 
 /// No more notes than this, and no more of a note's text.
 const SPOT_NOTES: u64 = 20_000
@@ -202,22 +202,12 @@ priv fn spot_lock(asks: std.sync.Channel<SpotAsk>, ends: bool) -> Option<i64> ne
 /// Notes that were on their way when something went wrong: they may be in Spotlight or not, or still arrive.
 const ON_ITS_WAY: i64 = -1
 
-/// Nobody can say when a note that was handed over arrives, so after it was turned off everything is taken out again for a week.
-const SPOT_OWED_MS: i64 = 7 * 24 * 3_600_000
-
 /// Takes everything out. The record is kept until that worked. False when it did not work or could not be remembered.
-priv fn SpotRecord.empty(mut r: SpotRecord, vault_name: str) -> bool needs { state.Shelf, SpotStore, std.sys.Clock } {
-    let now = std.sys.Clock.wall().ns / 1_000_000
-    // A clock that was set back does not make it longer than a week.
-    if r.on || r.until == 0 || r.until > now + SPOT_OWED_MS { r.until = now + SPOT_OWED_MS }
+priv fn SpotRecord.empty(mut r: SpotRecord, vault_name: str) -> bool needs { state.Shelf, SpotStore } {
     r.on = false
     r.owed = true
     if !save_record(vault_name, r) || SpotStore.clear(std.bytes.of_str(vault_name).view_of()) != 0 { return false }
     r.notes = []
-    if now >= r.until {
-        r.owed = false
-        r.until = 0
-    }
     save_record(vault_name, r)
 }
 

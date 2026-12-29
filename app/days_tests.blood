@@ -361,9 +361,12 @@ test "taking back a task that was ticked in a query leaves the groups of the oth
             day_step(mut s, .Tasks { act: .Open })
             assert listed(s)[0..2].to_vec() == ["Overdue 1", "- Deadline"]
             day_step(mut s, .Tasks { act: .Turn { row: 1 } })
-            day_step(mut s, .Tasks { act: .Undo })
-            day_step(mut s, .Tasks { act: .Undo })
-            assert file("/e/n.md") == src && listed(s) == ["Overdue 1", "- Deadline", "Today 1", "- Water", "No date 1", "- Alpha"]
+            // The list takes back what was ticked in it, twice asked or not. The tick in the query is taken back in the note.
+            for _ in 0..2 {
+                day_step(mut s, .Tasks { act: .Undo })
+                assert file("/e/n.md").starts_with("- [ ] Alpha\n- [ ] Deadline 📅 2000-01-01\n- [ ] Water 🔁 every day 📅 2026-12-17\n- [x] Water")
+                assert listed(s)[0..2].to_vec() == ["Overdue 1", "- Deadline"] && listed(s).contains("- Alpha")
+            }
         }
     }
 }

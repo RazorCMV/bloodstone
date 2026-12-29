@@ -123,7 +123,7 @@
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
   through `vault.read_picture`, and only `vault.for_outside` says what another program may open.
 - **Spotlight:** `app/spotlight.blood` and `app/native/spotlight_mac.m`, off by default and only inside an app bundle. `spotlight-NAME.json` in the app's state says what was handed over.
-  All running copies share it: take `spot_lock` and read it anew before every change, and never forget notes before `clear` worked. After turning it off every start clears again for a week (`owed`, `until`), as late uploads cannot be seen.
+  All running copies share it: take `spot_lock` and read it anew before every change, and never forget notes before `clear` worked. After turning it off every start clears again (`owed`) until it is turned on, as late uploads cannot be seen.
   Try it only with a scratch vault, a bundle identifier of its own and `--off-screen`, and turn it off afterwards. To look, a program must be signed with the same identifier.
 - **Tasks, month, boards:** `lib/note/tasks.blood` and `lib/note/board.blood` read them and return the smallest `Patch`es; `app/tasks.blood`,
   `app/calendar.blood` and `app/board.blood` show them and change notes only through a `Draft`. `State.run_days` does their work before a
