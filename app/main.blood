@@ -283,7 +283,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         s.add_op(.NoNames)
         let _ = ready(mut s, sh)
     }
-    let scene = ui.Scene.new<Msg>(saved.width, saved.height)
+    let scene = new_scene(saved.width, saved.height)
     scene.prefer(.Instant)
     if args.quick is .Some(text) { s.search(text) }
     if args.find is .Some(text) {
@@ -479,10 +479,13 @@ priv struct Workers {
     said: std.sync.Channel<GitSaid>
 }
 
+/// A scene with room for all shortcuts. The library makes room for what is on show, and would leave out the last keys of a nearly empty window.
+fn new_scene(w: f32, h: f32) -> ui.Scene<Msg> { ui.Scene.open<Msg>(256, w, h) }
+
 priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, SpotClicks, SpotIndex } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
-    let w = ui.Scene.new<Msg>(s.width, s.height)
+    let w = new_scene(s.width, s.height)
     if args.still { s.pics.still = true }
     let ev = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let burst = vault.Burst {}

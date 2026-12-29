@@ -1007,6 +1007,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             }
         }
         .AskClose => {
+            if !s.keep_drawn_words() { return cmds }
             s.ask.on = .None
             if s.pane.editing { cmds.focus(s.note_field()) }
         }

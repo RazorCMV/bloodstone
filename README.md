@@ -203,7 +203,7 @@ These are in the command palette (`Cmd+P`).
 
 - `.excalidraw` files and the plugin's `.excalidraw.md` notes open in a tab, and `![[drawing.excalidraw|400]]` shows one in a note.
 - Press `Cmd+E` or click Edit to change one: choose, move and resize, delete, draw with the pen, add boxes, ellipses, arrows and words,
-  and set colour and width. `Cmd+Z` takes back one change. The plugin's packed format and all fields we do not know are kept.
+  and set colour and width. An empty `.excalidraw` file is a new drawing, and typed words are kept when their box closes. `Cmd+Z` takes back one change. The plugin's packed format and all fields we do not know are kept.
 - "New drawing" in the palette makes one in the plugin's format.
 
 ### Think on a canvas

@@ -233,7 +233,7 @@ fn draw_sketch(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
         let trouble = s.pics.scene_trouble(path)
         if !trouble.is_empty() && !p.easel.edit {
             let (bad, empty) = match s.pics.scene_at(path) { .Some(i) => (!s.pics.scenes[i].why.is_empty(), s.pics.scenes[i].why.is_empty()), .None => (false, false) }
-            draw_canvas_words(trouble, if bad { "The file was left as it is." } else if empty && s.may_edit { keys("Press Ctrl+E to draw.") } else { "" }, w, h, s.look, mut v)
+            draw_canvas_words(trouble, if bad { "The file was left as it is." } else if empty && s.may_draw(p) is .Ok(_) { keys("Press Ctrl+E to draw.") } else { "" }, w, h, s.look, mut v)
             if !empty { return }
         }
         let c = s.pics.scenes.get_view(s.pics.scene_at(path) ?? 0) ?? return

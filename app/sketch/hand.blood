@@ -215,6 +215,12 @@ fn State.take_drawn_words(mut s: State, x: i64, y: i64, text: str) -> bool {
     true
 }
 
+/// The box for words closes: what was typed is kept, as in Excalidraw. False when it cannot stand in the drawing, which is said once.
+fn State.keep_drawn_words(mut s: State) -> bool {
+    let .Some(.DrawWords { x, y }) = s.ask.on.clone() else { return true }
+    s.ask.text.trim_view().is_empty() || !s.ask.trouble.is_empty() || s.take_drawn_words(x, y, s.ask.text.clone())
+}
+
 /// Chooses a colour or a width, for what is chosen and for what comes next.
 fn State.paint_sketch(mut s: State, ink: Option<str>, width: Option<f32>) {
     if ink is .Some(c) { s.pane.easel.ink = c.clone() }

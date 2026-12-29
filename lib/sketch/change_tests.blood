@@ -99,7 +99,7 @@ test "words that would break the note are refused, and so are drawings without a
     let s = got(blank(), true)
     for bad in ["", "  ", "a %% b", "x ^abcdefgh", "```", "# Drawing"] { assert s.may_say(bad) is .Err(_) }
     assert s.may_say("Water & 5 > 3") is .Ok(_)
-    assert got("{}", false).may_change() is .Err(_) && got("", false).may_change() is .Err(_)
+    assert got("{}", false).may_change() is .Err(_)
 }
 
 test "the pointer finds what it is over" {
@@ -134,4 +134,20 @@ test "a real drawing stays the same but for what is changed" {
             }
         }
     }
+}
+
+test "an empty file takes a whole drawing" {
+    for src in ["", " \n\t\r\n"] {
+        let s = got(src, false)
+        assert s.may_change() is .Ok(_)
+        let (json, words) = s.add(New { kind: .Box, at: Area { w: 50.0, h: 25.0 } }, T)
+        let edits = s.write(json, words)
+        let now = index.apply(src, edits)
+        let n = got(now, false)
+        assert n.elements.len() == 1 && n.root.fields.len() == 6 && now.starts_with("{\"type\":\"excalidraw\"") && n.may_change() is .Ok(_)
+        assert index.apply(now, index.back(src, edits)) == src
+    }
+    // Something else than nothing is left alone.
+    for src in ["{}", "[]", "{", "\u{feff}", "x"] { assert !(read(src, false) is .Ok(s) && s.may_change() is .Ok(_)) }
+    for src in ["", "---\nexcalidraw-plugin: parsed\n---\n"] { assert read(src, true) is .Err(_) }
 }
