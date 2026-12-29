@@ -109,7 +109,8 @@
 - **Queries:** `lib/dataview` reads `dataview` and `tasks` blocks and answers them in slices, with the values and dates of `lib/base`; what it does
   not know is named, never guessed. Its answers are ordinary note blocks. `app/queries/run.blood` reads the notes together with bases and works
   between frames, `page.blood` puts the answers in the place of the code (`GroupKind.Found`, `Page.asks`, `Library.answers`). A tick in an answer
-  goes through `app/tasks.blood` (`TasksAct.TurnAt`). Try `--note Queries.md`.
+  goes through `app/tasks.blood` (`TasksAct.TurnAt`). Every loop in the evaluator pays from `Spot.left`; `random_tests.blood` checks that with
+  random queries. `ways.blood` reads the settings of both plugins. Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
