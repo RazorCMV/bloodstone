@@ -8,6 +8,9 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `Garden plan.md` | heading links, block id, nested numbered list |
 | `Watering log.md` | tables, alignment, a link with `|` in a cell |
 | `Quote of the week.md` | nested quote |
+| `Chores.md` | tasks with the signs of the Tasks plugin, with fields, in a quote, and one in code that is none |
+| `Summer board.md` | a board as the Kanban plugin writes it: a limit, a lane for what is done, an empty one, an archive |
+| `Diary/` | daily notes and a weekly one, for the calendar |
 | `Properties.md` | text, a date, yes and no, lists and a nested property with a comment |
 | `Every block.md` | every standard Markdown block |
 | `Callouts.md` | callout types, folding, nesting |
