@@ -1,0 +1,134 @@
+/// Starts Graphify, which works on this computer alone: no language model, no keys, no network.
+/// What it writes goes to the app's own folder, never into the vault.
+namespace graphify
+
+/// Where things are. `path` are the folders where programs lie, and `out` is the folder for the map.
+@derive(Eq, Show)
+pub struct Place { home: str = "", path: str = "", out: str = "" }
+
+pub struct Job { root: str, place: Place }
+
+pub enum News {
+    Done { map: Map }
+    /// It is not installed.
+    Missing
+    Trouble { why: str }
+}
+
+/// What the user can run to get it, or a newer one.
+pub const GET: str = "uv tool install graphifyy"
+pub const RENEW: str = "uv tool upgrade graphifyy"
+
+const MOST_MS: u64 = 180000
+const MOST_SAID: u64 = 10000
+
+/// Folders that a Mac app started from the Finder does not hear of.
+const USUAL: [str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+
+/// The program, or nothing. It is never fetched.
+pub fn find_program(p: Place) -> Option<str> needs { std.sys.Fs } {
+    let folders = p.path.split(":")
+    if !p.home.is_empty() { folders.push("${p.home}/.local/bin") }
+    for u in USUAL { folders.push(u.clone()) }
+    for f in folders {
+        if !f.starts_with("/") { continue }
+        let file = "$f/graphify"
+        if try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false } { return .Some(file) }
+    }
+    .None
+}
+
+/// Makes maps until the channel closes. When `ends` closes, the program is stopped at once.
+pub fn serve(jobs: std.sync.Channel<Job>, ends: std.sync.Channel<u64>, news: std.sync.Channel<News>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        // Of several wishes only the last one counts.
+        while jobs.try_recv() is .Ok(next) { job = move next }
+        if ends.is_closed() { return }
+        if news.send(make_map(job, ends)) is .Err(_) { return }
+    }
+}
+
+priv fn read_file(file: str, root: str, own: bool) -> Result<Map, str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(file, MOST_BYTES)? } catch { std.sys.IoError { .. } => return .Err("it could not be read") }
+    read_map(bytes.view_of(), root, own)
+}
+
+/// A map in the vault with ideas of a language model is better than one made here, and is only read.
+pub fn make_map(job: Job, ends: std.sync.Channel<u64>) -> News needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let own = read_file("${job.root}/graphify-out/graph.json", job.root, true)
+    if own is .Ok(m) && m.has_ideas() { return .Done { map: m.clone() } }
+    let program = match find_program(job.place) {
+        .Some(p) => p
+        .None => {
+            if own is .Ok(m) { return .Done { map: m.clone() } }
+            return .Missing
+        }
+    }
+    let file = "${job.place.out}/graph.json"
+    let version = said_version(match run(program, ["--version"], job, ends) { .Ok(t) => t, .Err(why) => return .Trouble { why } })
+    // Graphify leaves the map of another version as it is when no note changed.
+    let was = try { version_of(std.sys.Fs.read_regular_bounded(file, MOST_BYTES)?.view_of()) } catch { std.sys.IoError { .. } => version.clone() }
+    let args: Vec<str> = ["update", job.root.clone()]
+    if was != version && !(was.is_empty() && is_early(version)) { args.push("--force") }
+    if run(program, args, job, ends) is .Err(why) { return .Trouble { why } }
+    match read_file(file, job.root, false) {
+        .Ok(m) => {
+            if m.version.is_empty() { m.version = version }
+            .Done { map: m }
+        }
+        .Err(why) => .Trouble { why: "Graphify's map cannot be used: $why" }
+    }
+}
+
+/// The version in `graphify 0.9.17`, which may stand below a warning.
+fn said_version(text: str) -> str {
+    for l in text.lines() { if l.starts_with("graphify ") { return version_in(l["graphify ".len()..].trim()) } }
+    ""
+}
+
+/// Versions that do not write their number into the map: those before 0.9.100, and what does not say its version.
+fn is_early(version: str) -> bool {
+    let p = [try { std.num.parse_u64(x)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } for x in version.split(".")]
+    if p.len() < 3 { return true }
+    p[0] == 0 && (p[1] < 9 || (p[1] == 9 && p[2] < 100))
+}
+
+/// Runs it with these words, and gives back what it said.
+priv fn run(program: str, args: Vec<str>, job: Job, ends: std.sync.Channel<u64>) -> Result<str, str> needs { std.sys.Process, std.sys.Clock } {
+    let p = job.place
+    // Relative or inside the vault, it would write there.
+    if !p.out.starts_with("/") || p.out == job.root || p.out.starts_with("${job.root}/") || !job.root.starts_with("/") || job.root == "/" || job.root == p.home { return .Err("Graphify has no place to write to") }
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, "/")
+    // Nothing else is handed on, so that no key for a language model reaches it.
+    let folder = std.path.parent(program) ?? "/usr/bin"
+    c.env = .Some(["HOME=${p.home}", "PATH=$folder:/usr/bin:/bin", "GRAPHIFY_OUT=${p.out}"])
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(c, options)? } catch { std.sys.IoError { .. } => return .Err("Graphify could not be started") }
+    let until = std.sys.Clock.now() + MOST_MS * 1_000_000
+    let bytes = std.bytes.Bytes.new()
+    let said: str = ""
+    let end: Result<(), str> = .Ok(())
+    loop {
+        if ends.is_closed() { end = .Err("stopped"); break }
+        if std.sys.Clock.now() >= until { end = .Err("Graphify took too long"); break }
+        let exit = try { child.try_wait()? } catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        // What it says is always read, so that it can go on, and only the beginning is kept.
+        bytes.clear()
+        let a = try { child.read_stdout_within(mut bytes, if exit is .Some(_) { 0 } else { 40_000_000 })? } catch { std.sys.IoError { .. } => 0 }
+        let b = try { child.read_stderr_within(mut bytes, 0)? } catch { std.sys.IoError { .. } => 0 }
+        if a + b > 0 {
+            if said.len() < MOST_SAID { said.push(std.text.from_utf8_lossy(bytes.view_of())) }
+            continue
+        }
+        if exit is .Some(x) {
+            if !(x is .Code { code: 0 }) { end = .Err("Graphify did not work") }
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child.abort()
+    match end { .Ok(_) => .Ok(said), .Err(why) => .Err(why) }
+}

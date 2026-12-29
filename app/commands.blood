@@ -15,6 +15,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Tasks of all notes", "Ctrl+Shift+X", .Tasks { act: .Open })
         command("Find in this note", "Ctrl+F", .Here { act: .Open { replace: false } })
         command("Graph of all notes", "Ctrl+G", .Graph { act: .Open })
+        command("Graph with headings and ideas", "", .Graph { act: .All })
         command("Show or hide the sidebar", "Ctrl+\\", .Sidebar)
         command("Show or hide the calendar", "", .Calendar { act: .Toggle })
         command("Show or hide the sections", "Ctrl+Shift+O", .Sections)

@@ -84,7 +84,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 }
 
 /// Brings up a box for a picture.
-priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files } {
+priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
     match name {
         "props" => {
             let _ = update(mut s, .Props, ui.Cmds.new<Msg>())
@@ -111,14 +111,8 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, vault.Files }
             s.peek_for_picture()
             return
         }
-        "graph" | "near" => {
-            s.act_on_graph(.Open)
-            if name == "near" { s.act_on_graph(.Near) }
-            while s.run_graph() {}
-            let jobs: Vec<GraphJob> = []
-            std.mem.swap(mut jobs, mut s.graph.jobs)
-            for job in move jobs { s.hear_graph(place_job(job)) }
-            s.now += 1_000_000_000
+        "graph" | "near" | "graphify" | "headings" | "community" | "dot" | "no-graphify" => {
+            show_graph(mut s, name)
             return
         }
         "tasks" | "tasksdone" => {
@@ -317,6 +311,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let s = start(args, saved, mut sh)
     // The Mac draws its window buttons over the top left corner.
     s.buttons = on_mac() && args.off_screen == 0
+    s.graph.maps.place = graphify_place(args.root)
     s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
     let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     let done: std.sync.Channel<Decoded> = std.sync.Channel.unbounded<Decoded>()
@@ -330,6 +325,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let line = Workers {
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
+        maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
         clips: std.sync.Channel.unbounded<ClipAsk>(), clipped: std.sync.Channel.unbounded<ClipSaid>()
         gits: std.sync.Channel.unbounded<GitJob>(), said: std.sync.Channel.unbounded<GitSaid>()
     }
@@ -345,6 +341,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let player = fork { run_scripts(scripts, shown) }
         let hand = fork { runner.serve(line.runs, line.stops, line.news) }
         let mapper = fork { place_graphs(line.webs, line.placed) }
+        let guide = fork { graphify.serve(line.maps, line.map_ends, line.mapped) }
         let clerk = fork { serve_git(line.gits, line.said) }
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let ear = fork { hear_agents(socket, calls, replies) }
@@ -354,6 +351,9 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.gits.close()
         line.clips.close()
         line.webs.close()
+        line.map_ends.close()
+        line.maps.close()
+        guide.join_ok()
         mapper.join_ok()
         hand.join_ok()
         clerk.join_ok()
@@ -384,6 +384,9 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     line.gits.release()
     line.clips.release()
     line.clipped.release()
+    line.maps.release()
+    line.map_ends.release()
+    line.mapped.release()
     line.webs.release()
     line.placed.release()
     line.said.release()
@@ -397,6 +400,9 @@ priv struct Workers {
     runs: std.sync.Channel<runner.Job>
     stops: std.sync.Channel<u64>
     news: std.sync.Channel<runner.News>
+    maps: std.sync.Channel<graphify.Job>
+    map_ends: std.sync.Channel<u64>
+    mapped: std.sync.Channel<graphify.News>
     webs: std.sync.Channel<GraphJob>
     placed: std.sync.Channel<GraphDone>
     clips: std.sync.Channel<ClipAsk>
@@ -457,6 +463,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_graph(move d)
             w.invalidate()
         }
+        while line.mapped.try_recv() is .Ok(n) {
+            s.hear_map(move n)
+            w.invalidate()
+        }
         while line.clipped.try_recv() is .Ok(a) {
             s.hear_clip(move a)
             w.invalidate()
@@ -497,6 +507,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         let webs: Vec<GraphJob> = []
         std.mem.swap(mut webs, mut s.graph.jobs)
         for job in move webs { let _ = line.webs.send(move job) }
+        for job in std.mem.take(mut s.graph.maps.jobs) { let _ = line.maps.send(job.clone()) }
         let asks: Vec<GitJob> = []
         std.mem.swap(mut asks, mut s.git.jobs)
         for job in move asks { let _ = line.gits.send(move job) }
@@ -587,6 +598,12 @@ priv fn state_folder(root: str) -> Option<str> needs { std.sys.Env } {
     }
     let folder = "$base/bloodstone"
     if !root.is_empty() && (folder == root || folder.starts_with("$root/") || root == "/") { .None } else { .Some(folder) }
+}
+
+/// Where Graphify may write, and what it needs to be found. Nothing when it would write into the vault.
+fn graphify_place(root: str) -> Option<graphify.Place> needs { std.sys.Env } {
+    let folder = state_folder(root) ?? return .None
+    .Some(graphify.Place { home: std.sys.Env.var_non_empty("HOME") ?? return .None, path: std.sys.Env.var_non_empty("PATH") ?? "", out: "$folder/graphify/${state.name_for(root)}" })
 }
 
 /// The folder with the file for the look. Checks run without a window, and must not touch the user's own look.

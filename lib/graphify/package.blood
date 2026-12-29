@@ -1,0 +1,6 @@
+/// Lets the `graphify` program map a vault, and reads its map. Only the graph of `app/graph_map.blood` may start it.
+Package {
+    name: "graphify"
+    caps: [.Clock, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

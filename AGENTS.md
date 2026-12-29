@@ -26,7 +26,7 @@
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
 - **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`,
   `state`, `save`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
-  `motion_steps`); `app/` holds the window; `mcp/` is the program agents start.
+  `motion_steps`, `graphify`); `app/` holds the window; `mcp/` is the program agents start.
   Colours and sizes come from `lib/theme` only.
 - **Small windows:** below `space.slim` (640) `State.is_slim` lays the sidebar over the note (`State.drawer`, `--show drawer`), makes rows
   44 high and shows one tab. Look at 390x780 as well after changing how something is laid out.
@@ -46,6 +46,11 @@
   the clock for steps, `lib/draw/tween.blood` what lies between two pictures. `Pictures.still` turns everything off.
   Panels fade with `State.risen`, never with `fade_enter`: Blood gives no keyboard to what is not visible yet.
   `--show playing|played|steps` draws a moment of it; `app/motion_tests.blood` presses keys during every movement.
+- **Graphify:** `lib/graphify` alone starts the `graphify` program, on a thread of its own, when the graph opens and 2.5 s after notes
+  changed. It writes to `~/.local/state/bloodstone/graphify/`, never into the vault, and gets no keys. It is never fetched. A map in the
+  vault (`graphify-out/graph.json`) with ideas or supposed links is read instead. `app/graph_map.blood` adds the map to the app's own links and
+  never takes one away; `app/graph_ask.blood` asks, `app/graph_side.blood` draws what stands beside the graph, `lib/theme/groups.blood` has
+  the colours. `--show graphify|headings|community|dot|no-graphify` runs it at once; `graph` and `near` use only the app's links. A web page has none.
 - **Graph:** `lib/index/links.blood` finds the links, `lib/draw/graph_layout.blood` places the notes on a thread of its own, always
   the same way, and `app/graph.blood` draws them. `--show graph|near` draws it; `just open-all` times it.
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new

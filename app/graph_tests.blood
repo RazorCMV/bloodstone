@@ -8,8 +8,8 @@ priv fn settle_graph(mut s: State) needs { vault.Files } {
     for job in move jobs { s.hear_graph(place_job(job)) }
 }
 
-priv fn do_graph(mut s: State, act: GraphAct) needs { vault.Files } {
-    let _ = update(mut s, .Graph { act }, ui.Cmds.new<Msg>())
+priv fn do_graph(mut s: State, move act: GraphAct) needs { vault.Files } {
+    let _ = update(mut s, .Graph { act: move act }, ui.Cmds.new<Msg>())
     settle_graph(mut s)
 }
 

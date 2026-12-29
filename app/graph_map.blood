@@ -1,0 +1,168 @@
+/// What the graph shows: the app's own links together with what Graphify found, so that neither can lose anything.
+namespace bloodsidian
+
+/// What a dot stands for. `path` can be opened when it is a note of the vault. `group` is a place in `Chart.groups`.
+@derive(Eq, Show)
+pub struct Fact { title: str, kind: graphify.Kind = .Page, path: str = "", line: u64 = 0, group: Option<u64> = .None }
+
+/// How two dots hang together. Lines that are not sure come from a language model.
+@derive(Eq, Show)
+pub struct How { sure: bool = true, word: str = "linked" }
+
+/// Notes that belong together, the largest group first.
+@derive(Eq, Show)
+pub struct Group { name: str, count: u64 }
+
+/// `facts` go with `web.paths`, and `hows` with `web.ties`.
+@derive(Eq, Show)
+pub struct Chart { web: index.Web = index.Web {}, facts: Vec<Fact> = [], hows: Vec<How> = [], groups: Vec<Group> = [] }
+
+/// Only a graph with fewer dots also shows headings; more would cover each other and take long to place.
+const MOST_PARTS: u64 = 6000
+
+priv struct Maker { chart: Chart, known: std.Map<u64, u64> = std.Map.new(), raw: Vec<Option<u64>> = [] }
+
+/// Adds a line, or makes a line that is there surer.
+priv fn Maker.tie(mut m: Maker, a: u64, b: u64, sure: bool, word: str) {
+    if a == b { return }
+    let (from, to) = (std.num.min(a, b), std.num.max(a, b))
+    let key = from * 4294967296 + to
+    if m.known.get_cloned(key) is .Some(t) {
+        if sure && !m.chart.hows[t].sure { m.chart.hows[t] = How { sure, word: word.clone() } }
+        return
+    }
+    m.known.insert(key, m.chart.web.ties.len())
+    m.chart.web.ties.push(index.Tie { a: from, b: to, count: 1 })
+    m.chart.hows.push(How { sure, word: word.clone() })
+    m.chart.web.near[from].push(to)
+    m.chart.web.near[to].push(from)
+}
+
+/// Puts the app's links and the map together. With `all`, headings, ideas and files that are no notes are dots as well; without
+/// it, what they are tied to counts for their note.
+pub fn chart_of(move base: index.Web, map: Option<graphify.Map>, all: bool) -> Chart {
+    let m = Maker { chart: Chart { facts: [Fact { title: file_title(p), path: p.clone() } for p in base.paths], hows: [How {} for _ in base.ties] } }
+    let notes = base.paths.len()
+    for t in 0..base.ties.len() { m.known.insert(base.ties[t].a * 4294967296 + base.ties[t].b, t) }
+    m.raw = [.None for _ in base.paths]
+    let names: std.Map<u64, str> = std.Map.new()
+    m.chart.web = move base
+    match map {
+        .Some(g) => {
+            for (n, name) in g.names { names.insert(n, file_title(name)) }
+            m.add(g, notes, all)
+        }
+        // Without a map, notes in one folder of the vault belong together.
+        .None => {
+            let seen: std.Map<str, u64> = std.Map.new()
+            for i in 0..notes {
+                let path = m.chart.facts[i].path.clone()
+                let cut = path.find("/") ?? continue
+                let folder = path[0..cut].clone()
+                let n = seen.get_cloned(folder) ?? seen.len()
+                if n == seen.len() {
+                    names.insert(n, folder.clone())
+                    seen.insert(folder, n)
+                }
+                m.raw[i] = .Some(n)
+            }
+        }
+    }
+    if map is .Some(_) { m.join_lonely() }
+    m.sort_groups(names)
+    move m.chart
+}
+
+/// Older versions of Graphify miss links that the app knows, and leave notes in a group of their own. Such a note joins the group
+/// that most of its links lead to.
+priv fn Maker.join_lonely(mut m: Maker) {
+    let count: std.Map<u64, u64> = std.Map.new()
+    for r in m.raw { if r is .Some(g) { count.insert(g, (count.get_cloned(g) ?? 0) + 1) } }
+    let was = m.raw.clone()
+    for i in 0..was.len() {
+        if was[i] is .Some(g) && (count.get_cloned(g) ?? 0) > 1 { continue }
+        let votes: Vec<(u64, u64)> = []
+        for n in m.chart.web.near[i] {
+            let .Some(g) = was[n] else { continue }
+            if (count.get_cloned(g) ?? 0) < 2 { continue }
+            match votes.find_index({ v => v.0 == g }) { .Some(at) => { votes[at].1 += 1 }, .None => votes.push((g, 1)) }
+        }
+        let best: Option<(u64, u64)> = .None
+        for v in votes { if best is .Some(b) && b.1 >= v.1 { continue }; best = .Some(v) }
+        if best is .Some(b) { m.raw[i] = .Some(b.0) }
+    }
+}
+
+priv fn Maker.add(mut m: Maker, g: graphify.Map, notes: u64, all: bool) {
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..notes { at.insert(m.chart.facts[i].path.clone(), i) }
+    // The dot of the chart for each one of the map.
+    let place: Vec<Option<u64>> = []
+    let parts = all && g.dots.len() <= MOST_PARTS
+    for d in g.dots {
+        let note: Option<u64> = if d.path.is_empty() { .None } else { at.get_cloned(d.path) }
+        let own = d.kind is .Page
+        if note is .Some(n) && (own || m.raw[n] is .None) { m.raw[n] = d.group }
+        // The first heading mostly says the name of the note again.
+        let again = note is .Some(n) && d.kind is .Part && std.text.lower(d.title) == std.text.lower(m.chart.facts[n].title)
+        if !all || (own && note is .Some(_)) || again || (d.kind is .Part && !parts) {
+            place.push(note)
+            continue
+        }
+        let i = m.chart.facts.len()
+        place.push(.Some(i))
+        m.chart.facts.push(Fact { title: if own { std.path.file_name(d.path) ?? d.title } else { d.title.clone() }, kind: d.kind, path: if note is .Some(_) { d.path.clone() } else { "" }, line: d.line })
+        m.raw.push(d.group)
+        // No file can have this name, so a dot is always found again.
+        m.chart.web.paths.push("${d.path}\n${d.line}\n${d.title}")
+        m.chart.web.near.push([])
+    }
+    for t in g.ties {
+        let (Some(a), Some(b)) = (place[t.a], place[t.b]) else { continue }
+        m.tie(a, b, t.sure, t.how)
+    }
+    // An idea without a line still belongs to the note where it was found.
+    for i in notes..m.chart.facts.len() {
+        if m.chart.web.near[i].is_empty() && at.get_cloned(m.chart.facts[i].path) is .Some(n) { m.tie(n, i, true, "contains") }
+    }
+}
+
+/// Gives the groups their places, the largest first. One dot alone is no group.
+priv fn Maker.sort_groups(mut m: Maker, names: std.Map<u64, str>) {
+    let count: std.Map<u64, u64> = std.Map.new()
+    let order: Vec<u64> = []
+    for r in m.raw {
+        let .Some(g) = r else { continue }
+        let n = count.get_cloned(g) ?? 0
+        if n == 0 { order.push(g) }
+        count.insert(g, n + 1)
+    }
+    order.retain() { g => (count.get_cloned(g) ?? 0) > 1 }
+    order.sort_by() { a, b =>
+        let (x, y) = (count.get_cloned(a) ?? 0, count.get_cloned(b) ?? 0)
+        if x == y { std.Ord.cmp(a, b) } else { std.Ord.cmp(y, x) }
+    }
+    let rank: std.Map<u64, u64> = std.Map.new()
+    for i in 0..order.len() {
+        rank.insert(order[i], i)
+        let name = names.get_cloned(order[i]) ?? ""
+        m.chart.groups.push(Group { name: if name.is_empty() { "Group ${i + 1}" } else { name }, count: count.get_cloned(order[i]) ?? 0 })
+    }
+    for i in 0..m.raw.len() { m.chart.facts[i].group = if m.raw[i] is .Some(g) { rank.get_cloned(g) } else { .None } }
+}
+
+/// The part of the chart around one note. Groups keep their colours, and only those on show are counted.
+pub fn Chart.around(c: Chart, path: str, steps: u64) -> Chart {
+    let out = Chart { web: c.web.around(path, steps), groups: [Group { name: g.name.clone(), count: 0 } for g in c.groups] }
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..c.web.paths.len() { at.insert(c.web.paths[i].clone(), i) }
+    let was: std.Map<u64, u64> = std.Map.new()
+    for t in 0..c.web.ties.len() { was.insert(c.web.ties[t].a * 4294967296 + c.web.ties[t].b, t) }
+    let from = [at.get_cloned(p) ?? 0 for p in out.web.paths]
+    for i in from {
+        out.facts.push(c.facts[i].clone())
+        if c.facts[i].group is .Some(g) { out.groups[g].count += 1 }
+    }
+    for t in out.web.ties { out.hows.push(if was.get_cloned(from[t.a] * 4294967296 + from[t.b]) is .Some(n) { c.hows[n].clone() } else { How {} }) }
+    out
+}

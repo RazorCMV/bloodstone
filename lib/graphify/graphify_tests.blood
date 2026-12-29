@@ -1,0 +1,70 @@
+namespace graphify
+
+const SMALL: str = r#"{"graph": {"graphify_version": "0.9.137"}, "nodes": [
+ {"id": "a", "label": "One.md", "node_kind": "page", "_origin": "ast", "source_file": "Notes/One.md", "source_location": "L1", "community": 3, "community_name": "One.md"},
+ {"id": "h", "label": "Top", "_origin": "ast", "source_file": "/v/Notes/One.md", "source_location": "L7", "community": 3, "community_name": "One.md"},
+ {"id": "c", "label": "A big\nidea", "source_file": "../../etc/passwd", "community": null},
+ {"id": "a", "label": "again"}, {"label": "no name"}, 7],
+ "links": [{"source": "a", "target": "h", "relation": "contains", "confidence": "EXTRACTED"},
+ {"source": "c", "target": "a", "relation": "conceptually_related_to", "confidence": "INFERRED"}, {"source": "a", "target": "gone"}, {"source": 4, "target": "a"}]}"#
+
+test "a map is read, and what does not fit is left out" {
+    let m = match read_map(std.bytes.of_str(SMALL), "/v", false) { .Ok(m) => m, .Err(_) => Map {} }
+    assert m.version == "0.9.137" && m.dots.len() == 3 && m.names == [(3, "One.md")]
+    assert m.dots[0] == Dot { title: "One.md", kind: .Page, path: "Notes/One.md", line: 1, group: .Some(3) }
+    assert m.dots[1].kind is .Part && m.dots[1].path == "Notes/One.md" && m.dots[1].line == 7
+    assert m.dots[2] == Dot { title: "A big idea", kind: .Idea, path: "" }
+    assert m.ties == [Tie { a: 0, b: 1, how: "contains" }, Tie { a: 2, b: 0, sure: false, how: "conceptually related to" }]
+    assert m.has_ideas()
+}
+
+test "a version is read, also below a warning" {
+    assert said_version("  warning: old\ngraphify 0.9.17\n") == "0.9.17" && said_version("no").is_empty() && said_version("graphify $(rm)").is_empty()
+    assert is_early("0.9.17") && is_early("0.8.200") && is_early("") && !is_early("0.9.137") && !is_early("1.0.0") && !is_early("0.10.1")
+}
+
+test "damaged maps are refused" {
+    for text in ["", "{", "[]", "{\"nodes\": [{\"id\": \"a\"", "{\"links\": []}", "{\"nodes\": 5}"] { assert read_map(std.bytes.of_str(text), "/v", false) is .Err(_) }
+}
+
+test "paths stay in the vault" {
+    assert inside("/v", "/v/a/b.md") == .Some("a/b.md") && inside("/v", "./b.md") == .Some("b.md")
+    for bad in ["", "/etc/passwd", "../b.md", "a/../../b.md", ".obsidian/app.json", "a//b.md", "/vault/b.md", "a\\b.md"] { assert inside("/v", bad) is .None }
+}
+
+test "the program is found where a Mac app does not look, and never made up" {
+    provide { std.sys.MemFs } {
+        let p = Place { home: "/h", path: "bin:/x", out: "/o" }
+        assert find_program(p) is .None
+        std.sys.Fs.make_dir_all("/h/.local/bin")?
+        std.sys.Fs.write_atomic("/h/.local/bin/graphify", "")?
+        assert find_program(p) == .Some("/h/.local/bin/graphify")
+    }
+}
+
+/// A folder with a pretended Graphify that tells what it was given.
+priv fn try_it(name: str, script: str) -> (News, str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let top = "/tmp/bloodstone-graphify-$name-${std.perf.now_ns()}"
+    std.sys.Fs.make_dir_all("$top/bin")?
+    std.sys.Fs.make_dir_all("$top/v")?
+    std.sys.Fs.make_dir_all("$top/out")?
+    let c = std.sys.command("/bin/sh")
+    for a in ["-c", "printf '%s' \"$0\" > \"$1\"; chmod +x \"$1\"", "#!/bin/sh\n$script", "$top/bin/graphify"] { std.sys.arg(mut c, a) }
+    let _ = std.sys.run_bytes(c, 1000)?
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    let said = make_map(Job { root: "$top/v", place: Place { home: top.clone(), path: "$top/bin", out: "$top/out" } }, ends)
+    ends.release()
+    let told: Option<str> = try { .Some(std.sys.Fs.read_text("$top/out/told")?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+    std.sys.Fs.remove_tree(top)?
+    (move said, told ?? "")
+}
+
+test "it gets no keys, writes outside the vault, and its trouble is told" {
+    provide { std.sys.Host } {
+        let (said, told) = try_it("good", "[ \"$$1\" = --version ] && echo 'graphify 0.9.137' && exit; env > \"$$GRAPHIFY_OUT/told\"; echo \"$$*\" >> \"$$GRAPHIFY_OUT/told\"; echo '{\"nodes\": []}' > \"$$GRAPHIFY_OUT/graph.json\"")?
+        assert said is .Done { map } && map.dots.is_empty() && !map.own && map.version == "0.9.137" && map.old
+        assert told.contains("update /tmp/") && !told.contains("KEY") && !told.contains("USER=")
+        let (bad, _) = try_it("bad", "exit 3")?
+        assert bad is .Trouble { .. }
+    }
+}
