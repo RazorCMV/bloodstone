@@ -1,15 +1,15 @@
 namespace save
 
-priv fn made(at: Vec<(i64, u64)>) -> Vec<Version> { [Version { name: "${v.0}", seconds: v.0, bytes: v.1 } for v in at] }
+priv fn made(at: Vec<(i64, u64)>) -> Vec<Version> { [Version { name: "${v.0}", seconds: v.0, utc: v.0, bytes: v.1 } for v in at] }
 
 priv fn said(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } { [match version_text("/b", path, v.name) { .Ok(t) => t.clone(), .Err(why) => why.clone() } for v in versions("/b", path)] }
 
 test "names are times, and other names are not" {
-    assert time_of("19700101-000000-0.md", ".md") == .Some((0, 0))
-    assert time_of("20000229-000000-12.canvas", ".canvas") == .Some((951782400, 12))
-    assert time_of("20261225-143012-3.md", ".md") == .Some((1798209012, 3))
-    for t in [0i64, 951782399, 951868800, 1798209012, 4102444799] { assert time_of("${stamp_of(t)}-0.md", ".md") == .Some((t, 0)) }
-    for bad in ["newest.md", "", ".md", "20261225-143012.md", "20261325-143012-0.md", "20261225-243012-0.md", "2026122x-143012-0.md", "20261225-143012-0.canvas", "20261225-143012-.md", "ä0261225-143012-0.md", "äääääääääääää.md", "20261225-143012-0-1.md", "20261225-143012-99999999999999999999.md"] { assert time_of(bad, ".md") is .None }
+    assert time_of("19700101-000000-0.md", ".md") == .Some(Stamp { seconds: 0, n: 0, counted: false })
+    assert time_of("20000229-000000-12.canvas", ".canvas") == .Some(Stamp { seconds: 951782400, n: 12, counted: false })
+    assert time_of("20261225-143012Z-3.md", ".md") == .Some(Stamp { seconds: 1798209012, n: 3, counted: true })
+    for t in [0i64, 951782399, 951868800, 1798209012, 4102444799] { assert time_of("${stamp_of(t)}Z-1.md", ".md") == .Some(Stamp { seconds: t, n: 1, counted: true }) }
+    for bad in ["newest.md", "", ".md", "20261225-143012ZZ-1.md", "20261225-Z-1.md", "20261225-14301Z-1.md", "20261225-äZ-1.md", "20261225-143012.md", "20261325-143012-0.md", "20261225-243012-0.md", "2026122x-143012-0.md", "20261225-143012-0.canvas", "20261225-143012-.md", "ä0261225-143012-0.md", "äääääääääääää.md", "20261225-143012-0-1.md", "20261225-143012-99999999999999999999.md"] { assert time_of(bad, ".md") is .None }
 }
 
 test "thinning keeps the newest 40, and the last and largest of each stretch of time" {
@@ -126,5 +126,55 @@ test "many levels of folders end somewhere" {
         for _ in 0..200 { at.push("/d") }
         put("$at/n.md/20200101-000000-0.md", "x")?
         assert gone("/v", "/b").is_empty()
+    }
+}
+
+/// A clock that stands still at `at`, in a place where summer time ends at `SUMMER_ENDS`.
+priv layer RoomClock(at: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: at * 1_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { if t.ns / 1_000_000_000 < SUMMER_ENDS { 7200 } else { 3600 } }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+/// 25 October 2026, 01:00 UTC, when 02:59 is followed by 02:00.
+const SUMMER_ENDS: i64 = 1_792_890_000
+
+priv fn keep_at(at: i64, text: str) needs { std.sys.Fs } { provide { RoomClock(at) } { try { keep_text("/b", "n.md", text)? } catch { std.sys.IoError { .. } => assert false } } }
+priv fn all_said(at: i64) -> Vec<str> needs { std.sys.Fs } { provide { RoomClock(at) } { said("n.md") } }
+
+test "a clock that is put back lets go of nothing that was just kept" {
+    provide { std.sys.MemFs } {
+        // Some have names from before 0.4.
+        for i in 10..30 { put("/b/n.md/20270101-0000$i-0.md", "old $i")? }
+        for i in 0..30i64 { keep_at(SUMMER_ENDS + 90 * DAY + i * 600, "later $i") }
+        for i in 0..40i64 { keep_at(SUMMER_ENDS + 40 * DAY + i, "now $i") }
+        let left = all_said(SUMMER_ENDS + 40 * DAY + 60)
+        for i in 0..40 { assert left.contains("now $i") }
+        assert left.contains("later 29")
+    }
+}
+
+test "the hour that comes twice in autumn keeps its order and both its versions" {
+    provide { std.sys.MemFs } {
+        // 02:31 in summer time, and 02:32 an hour later.
+        keep_at(SUMMER_ENDS - 1740, "first")
+        keep_at(SUMMER_ENDS + 1920, "second")
+        keep_at(SUMMER_ENDS + 1980, "2nd, as long")
+        for i in 0..40i64 { keep_at(SUMMER_ENDS + 7200 + i * 400, "after $i") }
+        let left = all_said(SUMMER_ENDS + DAY)
+        assert left.len() == 42 && left[40] == "2nd, as long" && left[41] == "first"
+        provide { RoomClock(SUMMER_ENDS + DAY) } {
+            let all = versions("/b", "n.md")
+            assert all[41].seconds == SUMMER_ENDS + 5460 && all[40].seconds == SUMMER_ENDS + 5580
+        }
+    }
+}
+
+test "of two versions in the repeated hour, the later one comes first" {
+    provide { std.sys.MemFs } {
+        keep_at(SUMMER_ENDS - 600, "02:50")
+        keep_at(SUMMER_ENDS + 600, "02:10")
+        assert all_said(SUMMER_ENDS + DAY) == ["02:10", "02:50"]
     }
 }
