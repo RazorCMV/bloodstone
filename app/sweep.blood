@@ -227,7 +227,7 @@ priv fn change_text(src: str, e: index.Edit, room: u64) -> note.Text {
     note.Text { plain: "$before${a.words}$new${a.after}", marks }
 }
 
-priv fn as_edits(all: Vec<note.Patch>) -> Vec<index.Edit> { [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in all] }
+fn as_edits(all: Vec<note.Patch>) -> Vec<index.Edit> { [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in all] }
 
 /// All tags or properties of the vault, those in most notes first.
 priv fn State.count_names(mut s: State) {

@@ -101,6 +101,7 @@
   wrong table. `app/bases/` holds the rest: `sheet.blood` reads the notes and lays the lines out, `draw.blood` draws, `act.blood` clicks and changes
   cells through the note's draft. Of a `.base` only `order:` and `sort:` of a view ever change: `lib/base/change.blood` rewrites
   their lines, reads the result again, and refuses when anything else differs. `columns.blood` asks for it, through a `Draft` of the base. `--show columns`.
+  `app/losses_tests.blood` does everything to many odd boards and bases and looks for lost words, comments and bytes. Add new changes there.
   `--show cards|list|groups|sorted|cell` with
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the

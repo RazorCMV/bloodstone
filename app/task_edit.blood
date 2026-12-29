@@ -173,7 +173,7 @@ fn State.add_task(mut s: State, text: str) -> bool needs { save.Notes, vault.Fil
                 let nth = note.tasks_of(before).len()
                 if note.tasks_of(index.apply(before, [edit.clone()])).len() == nth + 1 {
                     s.drafts[i].change([edit])
-                    s.tasks.turned.push((path.clone(), before, s.drafts[i].doc.to_str()))
+                    s.tasks.turned.push((path.clone(), before, s.drafts[i].doc.to_str(), .None))
                     s.changed_draft(i)
                     s.find.check = true
                     s.tasks.follow = .Some((path.clone(), nth))

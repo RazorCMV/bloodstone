@@ -135,15 +135,25 @@ pub fn move_lane(src: str, lane: u64, to: u64) -> Vec<Patch> {
     [Patch { from: g.heads[low], to: g.lane(high).1, text: out }]
 }
 
-/// Everything in a lane below its name.
+/// Everything in a lane below its name, but not the sign that its cards are done.
 priv fn held_in(b: Board, src: str, g: Ground, lane: u64) -> str {
-    let from = std.num.min(next_line(src, b.lanes[lane].room), g.lane(lane).1)
-    while from < g.lane(lane).1 && blank_at(src, from) {
-        let next = next_line(src, from)
+    let (head, end) = g.lane(lane)
+    let below = std.num.min(next_line(src, head), end)
+    if below == head { return "" }
+    let body = src[below..end].clone()
+    if b.lanes[lane].complete {
+        // Words may stand above the sign as well.
+        let sign = line_around(src, b.lanes[lane].room).0
+        body = "${src[below..sign]}${src[std.num.min(next_line(src, sign), end)..end]}"
+        if next_line(src, sign) == sign { body = src[below..sign].clone() }
+    }
+    let from: u64 = 0
+    while from < body.len() && blank_at(body, from) {
+        let next = next_line(body, from)
         if next == from { break }
         from = next
     }
-    src[from..std.num.max(filled_to(src, from, g.lane(lane).1), from)].clone()
+    body[from..std.num.max(filled_to(body, from, body.len()), from)].clone()
 }
 
 /// Whether nothing is lost with a lane.
@@ -211,14 +221,29 @@ pub fn Card.words(c: Card, src: str) -> str {
     if all.is_empty() { c.text.clone() } else { "${c.text}\n${std.text.join(all, "\n")}" }
 }
 
-/// Gives a card other lines. Those that say the same keep every byte.
-pub fn Card.rewrite(c: Card, src: str, text: str) -> Vec<Patch> {
+/// The lines of a card as they were typed, without empty ones around them.
+priv fn typed_lines(text: str) -> Vec<str> {
     let new = [l.clone() for l in text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "").split("\n")]
     while !new.is_empty() && new[new.len() - 1].trim_view().is_empty() { new.truncate(new.len() - 1) }
     while !new.is_empty() && new[0].trim_view().is_empty() { new = new[1..].to_vec() }
+    [if l.trim_view().is_empty() { "" } else { l.clone() } for l in new]
+}
+
+/// A new card with all its lines. The others are moved in, so that none of them becomes a card, a lane or words beside it.
+pub fn card_of(text: str, done: bool, nl: str) -> str {
+    let lines = typed_lines(text)
+    if lines.is_empty() { return "" }
+    let out = "- [${if done { "x" } else { " " }}] ${lines[0].trim()}"
+    for l in lines[1..] { out.push(if l.is_empty() { nl.clone() } else { "$nl\t$l" }) }
+    out
+}
+
+/// Gives a card other lines. Those that say the same keep every byte.
+pub fn Card.rewrite(c: Card, src: str, text: str) -> Vec<Patch> {
+    let new = typed_lines(text)
     if new.is_empty() { return [] }
     let out = c.reword(src, new[0])
-    new = [if l.trim_view().is_empty() { "" } else { l.clone() } for l in new[1..]]
+    new = new[1..].to_vec()
     let (ends, old, lead) = below(c, src)
     let least = std.num.min(old.len(), new.len())
     let a: u64 = 0

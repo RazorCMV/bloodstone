@@ -335,6 +335,21 @@ test "a click on a task's box ticks it, and one on its words opens the note ther
 const AGAIN: str = "- [ ] a 🔁 every day 📅 2026-12-15\n- [ ] b\n- [ ] odd 🔁 sometimes 📅 2026-12-15\n"
 const AGAIN_DONE: str = "- [ ] a 🔁 every day 📅 2026-12-16\n- [x] a 🔁 every day 📅 2026-12-15 ✅ 2026-12-16\n- [ ] b\n- [ ] odd 🔁 sometimes 📅 2026-12-15\n"
 
+test "taking back a repeating task without a day leaves the next task in its group" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let src = "- [ ] Water 🔁 every day\n- [ ] late 📅 2026-12-15\n"
+            let s = desk(src)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Tasks { act: .Open })
+            assert listed(s) == ["Overdue 1", "- late", "No date 1", "- Water"]
+            day_step(mut s, .Tasks { act: .Turn { row: 3 } })
+            day_step(mut s, .Tasks { act: .Undo })
+            assert file("/e/n.md") == src && listed(s) == ["Overdue 1", "- late", "No date 1", "- Water"]
+        }
+    }
+}
+
 test "a repeating task makes its next one from the note, the list and a board, and one undo takes both back" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {

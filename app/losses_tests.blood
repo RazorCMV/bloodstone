@@ -1,0 +1,197 @@
+/// Many odd boards and bases, and everything that can be done to them: no word, unknown field or comment may go that was not
+/// meant to, and undo gives back every byte.
+namespace bloodsidian
+
+/// A simple rule for what comes next, always the same one.
+priv struct Dice { at: u64, words: u64 = 0 }
+
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.at = (d.at * 48271 + 11) % 2147483647
+    (d.at / 7) % n
+}
+
+/// A word that is nowhere else.
+priv fn Dice.word(mut d: Dice) -> str {
+    d.words += 1
+    "w${d.words}w"
+}
+
+/// Every word of `old` that is not one of `gone` must be in `new`. Says the first that is not.
+priv fn lost(old: str, new: str, gone: str) -> str {
+    for i in 1u64..200 {
+        let w = "w${i}w"
+        if old.contains(w) && !new.contains(w) && !gone.contains(w) { return w }
+    }
+    ""
+}
+
+/// Changes a draft in one step and takes it back. The text in between.
+priv fn there_and_back(path: str, src: str, edits: Vec<index.Edit>) -> str {
+    let d = Draft.new(path, src)
+    d.change(edits)
+    let out = d.doc.to_str()
+    d.undo()
+    assert d.doc.to_str() == src
+    out
+}
+
+
+priv fn some_board(mut d: Dice) -> str {
+    let out = "---\nkanban-plugin: board\nkey: ${d.word()}\n---\n"
+    let archive = false
+    for _ in 0..4 + d.below(14) {
+        let w = d.word()
+        let line = match d.below(16) {
+            0 | 1 | 2 => "## $w"
+            3 => "## $w (3)"
+            4 | 5 | 6 => "- [ ] $w ^${d.word()}"
+            7 => "- [x] $w 🔁 every day 📅 2026-12-15"
+            8 => "- [ ] $w é 🔁 every week"
+            9 => "\t$w"
+            10 => "    - [ ] $w"
+            11 => ""
+            12 => "$w"
+            13 => "**Complete**"
+            14 => "> $w"
+            _ => "  "
+        }
+        if d.below(40) == 0 && !archive {
+            archive = true
+            line = "***"
+        }
+        out.push("$line\n")
+    }
+    if d.below(2) == 0 { out.push("\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\",\"x\":\"${d.word()}\"}\n```\n%%") }
+    if d.below(4) == 0 { out = out.trim_end() }
+    if d.below(4) == 0 { out = out.replace("\n", "\r\n") }
+    out
+}
+
+test "nothing that is done to a board loses a word" {
+    let d = Dice { at: 5 }
+    let done: u64 = 0
+    for _ in 0..700 {
+        d.words = 0
+        let src = some_board(mut d)
+        let b = note.read_board(src)
+        let n = b.lanes.len()
+        // All of the settings stay as they are.
+        let tail = src[src.find("%% kanban:settings") ?? src.len()..].clone()
+        let all: Vec<(Vec<note.Patch>, str)> = [(note.add_lane(src, "New"), "")]
+        for l in 0..n {
+            let title = note.lane_title(src, l)
+            all.push((note.rename_lane(src, l, "Name"), title.clone()))
+            all.push((b.drop_lane(src, l), title))
+            // A lane that goes without a question holds nothing at all.
+            if b.is_bare(src, l) { assert b.lanes[l].cards.is_empty() && !b.drop_lane(src, l).any({ p => !p.text.is_empty() }) }
+            all.push((b.add(src, l, "one\ntwo\n## three"), ""))
+            for to in 0..n { all.push((note.move_lane(src, l, to), "")) }
+            for k in 0..b.lanes[l].cards.len() {
+                let c = b.lanes[l].cards[k]
+                all.push((c.rewrite(src, "${c.words(src)}\nmore\n## and more"), ""))
+                all.push((c.rewrite(src, "first ${c.words(src)}"), ""))
+                if note.task_at(src, c.start) is .Some(t) { all.push((t.turn(20803, note.break_of(src)), "")) }
+                for to in 0..n { all.push((b.shift(src, l, k, to, d.below(4), 20803), "")) }
+            }
+        }
+        for (patches, gone) in all {
+            if patches.is_empty() { continue }
+            let new = there_and_back("n.md", src, as_edits(patches))
+            assert lost(src, new, gone) == ""
+            assert new.ends_with(tail) && new.contains("\r\n") == src.contains("\r\n")
+            assert !src.contains("\r\n") || !new.replace("\r\n", "").contains("\n")
+            done += 1
+        }
+    }
+    assert done > 5000
+}
+
+priv fn some_base(mut d: Dice) -> str {
+    let out = "# ${d.word()}\nfilters: file.hasTag(\"${d.word()}\")\nviews:\n"
+    for n in 0..1 + d.below(3) {
+        out.push("  - type: table\n    name: V$n # ${d.word()}\n")
+        for part in 0..4 {
+            if d.below(5) == 0 { out.push("    # ${d.word()}\n") }
+            if d.below(4) == 0 { continue }
+            if part == 0 {
+                if d.below(4) == 0 {
+                    out.push("    order: [p0, \"p1\", file.name] # ${d.word()}\n")
+                    continue
+                }
+                out.push("    order:${if d.below(3) == 0 { " # ${d.word()}" } else { "" }}\n")
+                for i in 0..1 + d.below(4) {
+                    if d.below(4) == 0 { out.push("      # ${d.word()}\n") }
+                    out.push("      - ${if d.below(4) == 0 { "\"p$i\"" } else { "p$i" }}${if d.below(3) == 0 { " # ${d.word()}" } else { "" }}\n")
+                }
+            } else if part == 1 {
+                if d.below(4) == 0 {
+                    out.push("    sort: [{property: p0, direction: ASC, ${d.word()}: \"${d.word()}, ]\"}, p1, {\"direction\": 'desc', property: p2}] # ${d.word()}\n")
+                    continue
+                }
+                out.push("    sort:\n")
+                for i in 0..1 + d.below(3) {
+                    if d.below(4) == 0 { out.push("      # ${d.word()}\n") }
+                    match d.below(5) {
+                        0 => out.push("      - p$i # ${d.word()}\n")
+                        1 => out.push("      - {property: p$i, ${d.word()}: 1} # ${d.word()}\n")
+                        2 => out.push("      - \"direction\": 'DESC' # ${d.word()}\n        property: p$i\n        ${d.word()}: ${d.word()}\n")
+                        3 => out.push("      - property: p$i # ${d.word()}\n        # ${d.word()}\n        ${d.word()}:\n          direction: ASC\n")
+                        _ => out.push("      - property: p$i\n        direction: ASC\n")
+                    }
+                }
+            } else if part == 2 { out.push("    ${d.word()}: ${d.word()} # ${d.word()}\n") }
+            else { out.push("    columnSize:\n      p0: 120 # ${d.word()}\n") }
+        }
+        if d.below(3) == 0 { out.push("\n") }
+    }
+    if d.below(3) == 0 { out.push("# ${d.word()}\n") }
+    if d.below(4) == 0 { out = out.trim_end() }
+    if d.below(4) == 0 { out = out.replace("\n", "\r\n") }
+    out
+}
+
+test "nothing that is done to the columns of a base loses a word" {
+    let d = Dice { at: 77 }
+    let (done, refused) = (0u64, 0u64)
+    for _ in 0..500 {
+        d.words = 0
+        let src = some_base(mut d)
+        let b = match base.read_base(src) { .Ok(b) => b, .Err(t) => { assert t.text() == src; return } }
+        for v in 0..b.views.len() {
+            assert b.views[v].trouble is .None
+            let all: Vec<Result<str, str>> = []
+            let ids = [c.id.clone() for c in b.views[v].order]
+            let by = [(c.id.clone(), down) for (c, down) in b.views[v].sort]
+            let (wider, longer) = (ids.clone(), by.clone())
+            wider.push("note.new one")
+            wider.push("file.size")
+            longer.push(("note.new", true))
+            all.push(base.with_order(src, v, wider))
+            all.push(base.with_sort(src, v, longer))
+            for i in 0..ids.len() {
+                let fewer = [ids[k].clone() for k in 0..ids.len() if k != i]
+                if !fewer.is_empty() { all.push(base.with_order(src, v, fewer)) }
+                let moved = fewer.clone()
+                moved.push(ids[i].clone())
+                all.push(base.with_order(src, v, moved))
+            }
+            for i in 0..by.len() {
+                all.push(base.with_sort(src, v, [by[k].clone() for k in 0..by.len() if k != i]))
+                all.push(base.with_sort(src, v, [(by[k].0.clone(), if k == i { !by[k].1 } else { by[k].1 }) for k in 0..by.len()]))
+            }
+            all.push(base.with_sort(src, v, []))
+            for one in all {
+                let .Ok(new) = one else {
+                    refused += 1
+                    continue
+                }
+                let text = there_and_back("x.base", src, [only_change(src, new)])
+                assert text == new && lost(src, new, "") == ""
+                assert new.contains("\r\n") == src.contains("\r\n") && (!src.contains("\r\n") || !new.replace("\r\n", "").contains("\n"))
+                done += 1
+            }
+        }
+    }
+    // Most of it is done, and not refused.
+    assert done > 5000 && refused * 3 < done
+}

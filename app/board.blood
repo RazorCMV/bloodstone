@@ -427,7 +427,7 @@ priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { 
         let words = match job { .Word { text, .. } | .Add { text, .. } => text.trim(), _ => "" }
         if !b.lanes.is_empty() || words.is_empty() { return false }
         // The note is no board any more.
-        s.drafts[i].change([at_end(src, "- [ ] $words")])
+        s.drafts[i].change([at_end(src, note.card_of(words, false, "\n"))])
         s.notice = "The lanes of this board are gone, so your words are at the end of the note."
         s.changed_draft(i)
         return true

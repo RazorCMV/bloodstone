@@ -140,11 +140,11 @@ pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64, t
     if put.from <= from { [put, gone] } else { [gone, put] }
 }
 
-/// Adds a card at the end of a lane.
+/// Adds a card with all its lines at the end of a lane.
 pub fn Board.add(b: Board, src: str, lane: u64, text: str) -> Vec<Patch> {
-    let words = text.trim()
-    if lane >= b.lanes.len() || words.is_empty() { return [] }
-    [b.lanes[lane].insert(src, b.lanes[lane].cards.len(), "- [${if b.lanes[lane].complete { "x" } else { " " }}] $words")]
+    if lane >= b.lanes.len() { return [] }
+    let lines = card_of(text, b.lanes[lane].complete, break_of(src))
+    if lines.is_empty() { [] } else { [b.lanes[lane].insert(src, b.lanes[lane].cards.len(), lines)] }
 }
 
 /// Gives a card other words. Only what differs is replaced.

@@ -34,8 +34,9 @@ pub struct Tasks {
     stale: bool = true
     priv stays: Vec<Stay> = []
     jobs: Vec<Turning> = []
-    /// What was ticked, and what the note's text is numbered since: the last one can be taken back.
-    turned: Vec<(str, str, str)> = []
+    /// What was changed: the note, its text before and after, and the number of a task that was added in front of others.
+    /// The last one can be taken back.
+    turned: Vec<(str, str, str, Option<u64>)> = []
     undo: bool = false
     /// The words of a new task while they are typed, and the task whose day is picked.
     adding: bool = false
@@ -233,13 +234,11 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
     if s.tasks.undo {
         s.tasks.undo = false
         if s.tasks.turned.is_empty() { return false }
-        let (path, before, after) = s.tasks.turned[s.tasks.turned.len() - 1].clone()
+        let (path, before, after, added) = s.tasks.turned[s.tasks.turned.len() - 1].clone()
         s.tasks.turned.truncate(s.tasks.turned.len() - 1)
         if s.draft_at(path) is .Some(i) && s.drafts[i].doc.to_str() == after && !s.drafts[i].needs_care() {
             s.drafts[i].change([index.between(after, before)])
-            let (was, now) = (note.tasks_of(after), note.tasks_of(before))
-            // The first one that differs is the next one, which goes away.
-            if was.len() > now.len() { s.tasks.shift_stays(path, (was.find_index() { t => !now.any({ o => o.start == t.start && o.raw == t.raw }) }) ?? 0, false) }
+            if added is .Some(nth) { s.tasks.shift_stays(path, nth, false) }
             s.changed_draft(i)
         } else { s.notice = "${file_title(path)} was changed since, so its task was left alone." }
         return true
@@ -273,8 +272,9 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         }
         let after = s.drafts[i].doc.to_str()
         // The next one of a task that comes again stands above it, so all below it count one more.
-        if note.tasks_of(after).len() > note.tasks_of(before).len() { s.tasks.shift_stays(t.path, t.nth, true) }
-        s.tasks.turned.push((t.path.clone(), before, after))
+        let added: Option<u64> = if note.tasks_of(after).len() > note.tasks_of(before).len() { .Some(t.nth) } else { .None }
+        if added is .Some(nth) { s.tasks.shift_stays(t.path, nth, true) }
+        s.tasks.turned.push((t.path.clone(), before, after, added))
         if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
         s.changed_draft(i)
     }

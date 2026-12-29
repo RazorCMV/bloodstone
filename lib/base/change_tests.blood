@@ -13,7 +13,7 @@ test "columns are shown, hidden and moved in their own lines" {
     assert order_to(SEEDS, 0, ["note.kind", "file.name", "note.sow"]) == SEEDS.replace("      - file.name\n      # the kind of plant\n      - kind # short\n", "      # the kind of plant\n      - kind # short\n      - file.name\n")
     assert order_to(SEEDS, 0, ["file.name", "note.kind"]) == SEEDS.replace("      - note.sow\n", "")
     // What stands above a line that goes stays.
-    assert order_to(SEEDS, 0, ["file.name", "note.sow"]) == SEEDS.replace("      - kind # short\n", "")
+    assert order_to(SEEDS, 0, ["file.name", "note.sow"]) == SEEDS.replace("      - kind # short\n", "      # short\n")
     assert order_to(SEEDS, 0, ["file.name", "note.kind", "note.sow", "note.a: b", "file.size", "note.12", "note.file.x"]) == SEEDS.replace("- note.sow\n", "- note.sow\n      - \"a: b\"\n      - file.size\n      - \"12\"\n      - note.file.x\n")
     // A view without a list gets one.
     assert order_to(SEEDS, 1, ["file.name", "note.kind"]) == SEEDS.replace("    name: Two\n", "    name: Two\n    order:\n      - file.name\n      - kind\n")
@@ -34,6 +34,18 @@ test "the sorting of a view is changed in its own lines" {
     let short = "views:\n- type: table\n  sort:\n  - sow\n  - kind\n  order:\n  - kind\n"
     assert sort_to(short, 0, [("note.sow", true), ("note.kind", false)]) == "views:\n- type: table\n  sort:\n  - property: sow\n    direction: DESC\n  - kind\n  order:\n  - kind\n"
     assert order_to(short, 0, ["note.sow", "note.kind"]) == "views:\n- type: table\n  sort:\n  - sow\n  - kind\n  order:\n  - sow\n  - kind\n"
+}
+
+test "turning a sorting round changes one word, and keeps what is not known" {
+    let quoted = "views:\n  - type: table\n    sort:\n      - property: file.name\n        \"direction\": ASC # explanation\n        custom: keep-me\n"
+    assert sort_to(quoted, 0, [("file.name", true)]) == quoted.replace("ASC", "DESC")
+    let flow = "views:\n  - type: table\n    sort: [{property: a, custom: \"x, ]\", 'direction': \"asc\"}, b, {property: c, k: [1, 2]}] # why\n"
+    assert sort_to(flow, 0, [("note.a", true), ("note.b", true), ("note.c", true)]) == flow.replace("asc", "DESC").replace(" b,", " {property: b, direction: DESC},").replace("2]}", "2], direction: DESC}")
+    let items = "views:\n  - type: table\n    sort:\n      - {custom: 1, property: a, direction: ASC} # why\n      - b # note\n      - property: c # direction: none\n        more:\n          direction: ASC\n"
+    assert sort_to(items, 0, [("note.a", true), ("note.b", true), ("note.c", true)]) == items.replace("a, direction: ASC", "a, direction: DESC").replace("- b # note\n", "- property: b # note\n        direction: DESC\n").replace("          direction: ASC\n", "          direction: ASC\n        direction: DESC\n")
+    // Taking such a sorting away would lose what is not known. A comment stays without its item.
+    assert sort_to(quoted, 0, []).starts_with("no: ") && sort_to(flow, 0, [("note.b", false)]).starts_with("no: ")
+    assert sort_to(items, 0, [("note.a", false), ("note.c", false)]) == items.replace("- b # note", "# note")
 }
 
 test "bases in other shapes are changed rightly or left alone" {

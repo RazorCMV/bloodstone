@@ -134,6 +134,36 @@ priv fn items_in(lines: Vec<str>, p: Place) -> (Vec<Item>, u64) {
     (out, deep ?? p.deep + 2)
 }
 
+/// Where a comment starts in a line. A `#` in quotes or within a word is none.
+priv fn comment_in(line: str) -> Option<u64> {
+    let quote: Option<u8> = .None
+    let before: u8 = ' '
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if quote is .Some(q) {
+            if c == '\\' && q == '"' { i += 1 } else if c == q { quote = .None }
+        } else if c == '#' && (i == 0 || line.byte(i - 1) == ' ') { return .Some(i) }
+        else if is_quote(c) && (before == ' ' || before == ':' || before == '-' || before == '[' || before == '{' || before == ',') { quote = .Some(c) }
+        if c != ' ' { before = c }
+        i += 1
+    }
+    .None
+}
+
+/// Whether every comment of `old` is still in `new`, as often as before.
+priv fn keeps_comments(old: str, new: str) -> bool {
+    let count: std.Map<str, i64> = std.Map.new()
+    for l in new.split("\n") { if comment_in(l) is .Some(c) { count.insert(l[c..].trim(), (count.get_cloned(l[c..].trim()) ?? 0) + 1) } }
+    for l in old.split("\n") {
+        let c = comment_in(l) ?? continue
+        let left = (count.get_cloned(l[c..].trim()) ?? 0) - 1
+        if left < 0 { return false }
+        count.insert(l[c..].trim(), left)
+    }
+    true
+}
+
 /// The lines of a list again: `own[i]` is the old item that comes next, or new lines. Comments above an item that is gone stay.
 priv struct Next { old: Option<u64>, own: Vec<str> }
 
@@ -145,6 +175,7 @@ priv fn relist(old: Vec<Item>, all: Vec<Next>) -> Vec<str> {
     for k in 0..old.len() {
         if !used[k] {
             for l in old[k].lead { homeless.push(l.clone()) }
+            for l in old[k].own { if comment_in(l) is .Some(c) { homeless.push(moved_in(lead_of(old[k].own[0]), l[c..])) } }
             continue
         }
         if !homeless.is_empty() {
@@ -162,8 +193,8 @@ priv fn relist(old: Vec<Item>, all: Vec<Next>) -> Vec<str> {
     out
 }
 
-/// Puts the setting `key` of a view into the text: `flow` for one that stands in brackets, `list` for one with lines of its own.
-priv struct Setting { key: str, flow: str, fresh: Vec<Vec<str>> }
+/// What the setting `key` of a view becomes: each part in brackets, and in lines of its own.
+priv struct Setting { key: str, flow: Vec<str>, fresh: Vec<Vec<str>> }
 
 priv fn moved_in(deep: u64, text: str) -> str { "${" ".repeat(deep)}$text" }
 
@@ -198,7 +229,17 @@ priv fn put_setting(src: str, view: u64, set: Setting, pick: Vec<Option<u64>>, t
         let rest = line[at..].clone()
         if rest.starts_with("[") {
             let end = match read_flow(rest, 0, 0, 0) { .Ok((_, end)) => end, .Err(_) => return cannot }
-            news = ["${line[0..at]}[${set.flow}]${rest[end..]}"]
+            let old = parts_in(rest) ?? return cannot
+            let all: Vec<str> = []
+            for i in 0..pick.len() {
+                let k = pick[i] ?? {
+                    all.push(set.flow[i].clone())
+                    continue
+                }
+                if k >= old.len() { return cannot }
+                all.push(if turn[i] is .Some(down) { turned_part(old[k], down) ?? return cannot } else { old[k].clone() })
+            }
+            news = ["${line[0..at]}[${std.text.join(all, ", ")}]${rest[end..]}"]
         } else if !rest.is_empty() && !rest.starts_with("#") { return cannot } else {
             let (old, deep) = items_in(lines, p)
             let all: Vec<Next> = []
@@ -209,7 +250,7 @@ priv fn put_setting(src: str, view: u64, set: Setting, pick: Vec<Option<u64>>, t
                     continue
                 }
                 if k >= old.len() { return cannot }
-                if turn[i] is .Some(down) { own = turned(old[k].own, down) ?? own } else { own = old[k].own.clone() }
+                if turn[i] is .Some(down) { own = turned(old[k].own, down) ?? return cannot } else { own = old[k].own.clone() }
                 all.push(Next { old: .Some(k), own })
             }
             let below = relist(old, all)
@@ -233,25 +274,98 @@ priv fn put_setting(src: str, view: u64, set: Setting, pick: Vec<Option<u64>>, t
     let text = std.text.join(out, if returns { "\r\n" } else { "\n" })
     // Nothing else may have changed.
     let after = match read_yaml(text) { .Ok(n) => n, .Err(_) => return cannot }
-    if without(after, view, set.key) != without(top, view, set.key) { return cannot }
+    if without(after, view, set.key) != without(top, view, set.key) || !keeps_comments(src, text) { return cannot }
     .Ok(text)
 }
 
-/// The lines of an item of `sort:` with the other direction, or nothing when it has none.
-priv fn turned(own: Vec<str>, down: bool) -> Option<Vec<str>> {
-    let out = own.clone()
-    for i in 0..own.len() {
-        let line = own[i]
-        let at = (line.find("direction:") ?? continue) + 10
-        while at < line.len() && (line.byte(at) == ' ' || is_quote(line.byte(at))) { at += 1 }
-        let end = at
-        while end < line.len() && std.text.is_ascii_alnum(line.byte(end)) { end += 1 }
-        if end == at { return .None }
-        out[i] = "${line[0..at]}${if down { "DESC" } else { "ASC" }}${line[end..]}"
-        return .Some(out)
+/// The parts of `[a, b]` or `{a: b}` as they are written.
+priv fn parts_in(s: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let i: u64 = 1
+    let from = i
+    let deep: u64 = 0
+    let quote: Option<u8> = .None
+    // A quote opens only at the start of a word.
+    let fresh = true
+    while i < s.len() {
+        let c = s.byte(i)
+        if quote is .Some(q) {
+            if c == '\\' && q == '"' { i += 1 } else if c == q { quote = .None }
+        } else if is_quote(c) && fresh { quote = .Some(c) }
+        else if c == '[' || c == '{' { deep += 1 }
+        else if (c == ']' || c == '}') && deep > 0 { deep -= 1 }
+        else if deep == 0 && (c == ',' || c == ']' || c == '}') {
+            let part = s[from..i].trim()
+            if !part.is_empty() { out.push(part) }
+            if c != ',' { return .Some(out) }
+            from = i + 1
+        }
+        fresh = c == ',' || c == '[' || c == '{' || c == ':' || (c == ' ' && fresh)
+        i += 1
     }
     .None
 }
+
+/// Writes the direction into its value, which starts at `at` and may stand in quotes.
+priv fn put_way(line: str, at: u64, down: bool) -> Option<str> {
+    let from = at
+    if from < line.len() && is_quote(line.byte(from)) { from += 1 }
+    let end = from
+    while end < line.len() && std.text.is_ascii_alnum(line.byte(end)) { end += 1 }
+    if end == from { return .None }
+    .Some("${line[0..from]}${if down { "DESC" } else { "ASC" }}${line[end..]}")
+}
+
+/// A part of a sorting in brackets with the other direction.
+priv fn turned_part(part: str, down: bool) -> Option<str> {
+    if !part.starts_with("{") { return .Some("{property: $part, direction: ${if down { "DESC" } else { "ASC" }}}") }
+    let all = parts_in(part) ?? return .None
+    for i in 0..all.len() {
+        let key = match key_of(all[i], 0) { .Ok(.Some((name, _))) => name, _ => return .None }
+        if key != "direction" { continue }
+        all[i] = put_way(all[i], value_at(all[i], 0, key), down) ?? return .None
+        return .Some("{${std.text.join(all, ", ")}}")
+    }
+    all.push("direction: ${if down { "DESC" } else { "ASC" }}")
+    .Some("{${std.text.join(all, ", ")}}")
+}
+
+/// The lines of an item of `sort:` with the other direction, and all else in it as it was. Nothing when that is not sure.
+priv fn turned(own: Vec<str>, down: bool) -> Option<Vec<str>> {
+    let out = own.clone()
+    let way: str = if down { "DESC" } else { "ASC" }
+    let deep = lead_of(own[0]) + 1
+    while deep < own[0].len() && own[0].byte(deep) == ' ' { deep += 1 }
+    let first = own[0][deep..].clone()
+    if first.starts_with("{") {
+        let (_, end) = match read_flow(first, 0, 0, 0) { .Ok(p) => p, .Err(_) => return .None }
+        out[0] = "${own[0][0..deep]}${turned_part(first[0..end].clone(), down) ?? return .None}${first[end..]}"
+        return .Some(out)
+    }
+    let named = false
+    for i in 0..own.len() {
+        // The dash alone in its line.
+        if !says(own[i]) || (i == 0 && first.is_empty()) { continue }
+        if i > 0 && first.is_empty() && !named { deep = lead_of(own[i]) }
+        if i > 0 && lead_of(own[i]) != deep { continue }
+        let key = match key_of(own[i][deep..].trim(), 0) { .Ok(.Some((name, _))) => name, .Ok(.None) => "", .Err(_) => return .None }
+        if key == "direction" {
+            out[i] = put_way(own[i], value_at(own[i], deep, key), down) ?? return .None
+            return .Some(out)
+        }
+        named = named || !key.is_empty()
+    }
+    // Only a name, or a property that says nothing of its direction.
+    if !named {
+        if own.len() > 1 { return .None }
+        out[0] = "${own[0][0..deep]}property: $first"
+    }
+    out.push(moved_in(deep, "direction: $way"))
+    .Some(out)
+}
+
+/// What an item of `sort:` says besides its property and direction.
+priv fn others_in(n: Node) -> Vec<str> { if n.shape is .Table { keys, .. } { [k.clone() for k in keys if k != "property" && k != "column" && k != "direction"] } else { [] } }
 
 /// Shows these properties in a view, in this order. They are named in full, as in `Column.id`.
 pub fn with_order(src: str, view: u64, ids: Vec<str>) -> Result<str, str> {
@@ -269,7 +383,7 @@ pub fn with_order(src: str, view: u64, ids: Vec<str>) -> Result<str, str> {
         if k is .Some(i) { used.push(i) }
         pick.push(k)
     }
-    let set = Setting { key: "order", flow: std.text.join(words, ", "), fresh: [["- $w"] for w in words] }
+    let set = Setting { key: "order", flow: words.clone(), fresh: [["- $w"] for w in words] }
     let out = match put_setting(src, view, set, pick, [Option<bool>.None for _ in 0..ids.len()]) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let now = match read_base(out) { .Ok(b) => b, .Err(_) => return .Err(CANNOT) }
     if view >= now.views.len() || [c.id.clone() for c in now.views[view].order] != ids { return .Err(CANNOT) }
@@ -298,18 +412,30 @@ pub fn with_sort(src: str, view: u64, by: Vec<(str, bool)>) -> Result<str, str> 
         turn.push(if k is .Some(i) && v.sort[i].1 != down { .Some(down) } else { .None })
         pick.push(k)
     }
-    let set = Setting { key: "sort", flow: std.text.join(flow, ", "), fresh }
+    let old = nodes_of(src, view, "sort")
+    // What this app does not know in an item must not go with it.
+    for i in 0..old.len() { if !used.contains(i) && !others_in(old[i]).is_empty() { return .Err("This sorting has settings that are not known here (${std.text.join(others_in(old[i]), ", ")}). Take it away in the file.") } }
+    let set = Setting { key: "sort", flow, fresh }
     let out = match put_setting(src, view, set, pick, turn) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let now = match read_base(out) { .Ok(b) => b, .Err(_) => return .Err(CANNOT) }
     if view >= now.views.len() || [(c.id.clone(), down) for (c, down) in now.views[view].sort] != by { return .Err(CANNOT) }
+    let after = nodes_of(out, view, "sort")
+    for i in 0..pick.len() {
+        let k = pick[i] ?? continue
+        if i >= after.len() || k >= old.len() || others_in(after[i]) != others_in(old[k]) { return .Err(CANNOT) }
+        for name in others_in(old[k]) { if after[i].at(name) is .Some(a) && old[k].at(name) is .Some(o) && unlined(a) != unlined(o) { return .Err(CANNOT) } }
+    }
     .Ok(out)
 }
 
-/// Whether a setting is there with something in it. Without it a view has values that stand nowhere.
-priv fn has_list(src: str, view: u64, key: str) -> bool {
-    let .Ok(top) = read_yaml(src) else { return false }
-    if top.at("views") is .Some(n) && n.shape is .Items { all } && view < all.len() && all[view].at(key) is .Some(l) && l.shape is .Items { all: each } { !each.is_empty() } else { false }
+/// The items of a list in a view, as they were read.
+priv fn nodes_of(src: str, view: u64, key: str) -> Vec<Node> {
+    let .Ok(top) = read_yaml(src) else { return [] }
+    if top.at("views") is .Some(n) && n.shape is .Items { all } && view < all.len() && all[view].at(key) is .Some(l) && l.shape is .Items { all: each } { each.clone() } else { [] }
 }
+
+/// Whether a setting is there with something in it. Without it a view has values that stand nowhere.
+priv fn has_list(src: str, view: u64, key: str) -> bool { !nodes_of(src, view, key).is_empty() }
 
 /// What a view can show: its own columns first, then every property of the notes, the formulas, and what is known of files.
 pub fn Base.choices(b: Base, v: View, props: Vec<str>) -> Vec<(str, str)> {

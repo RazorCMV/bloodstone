@@ -40,6 +40,25 @@ test "what a lane holds goes to the archive" {
     assert with_all(last, read_board(last).drop_lane(last, 0)) == "---\nkanban-plugin: board\n---\n\n***\n\n## Archive\n\n- [ ] a\n"
 }
 
+test "words above the sign of what is done are not lost with their lane" {
+    let src = "---\nkanban-plugin: board\n---\n## A\n- [ ] a\n## Done\n\nKeep this.\n\n**Complete**\n- [x] old\n"
+    assert !read_board(src).is_bare(src, 1)
+    let gone = with_all(src, read_board(src).drop_lane(src, 1))
+    assert gone.contains("## Archive\n\nKeep this.\n\n- [x] old\n") && !gone.contains("Complete")
+    let last = "---\nkanban-plugin: board\n---\n## Done\nKeep this.\n**Complete**"
+    assert !read_board(last).is_bare(last, 0) && with_all(last, read_board(last).drop_lane(last, 0)).contains("Keep this.")
+    let bare = last.replace("Keep this.\n", "")
+    assert read_board(bare).is_bare(bare, 0)
+}
+
+test "a new card keeps all its lines" {
+    let src = "---\nkanban-plugin: board\n---\n## A\n- [ ] a\n\n\n## B\n"
+    let new = with_all(src, read_board(src).add(src, 0, "\n one\r\ntwo\n\n## Other\n- [ ] three\n"))
+    assert new == src.replace("- [ ] a\n", "- [ ] a\n- [ ] one\n\ttwo\n\n\t## Other\n\t- [ ] three\n") && titles(new) == "A:2 B:0"
+    let windows = src.replace("\n", "\r\n")
+    assert with_all(windows, read_board(windows).add(windows, 0, "one\ntwo")) == windows.replace("- [ ] a\r\n", "- [ ] a\r\n- [ ] one\r\n\ttwo\r\n")
+}
+
 test "all lines of a card are written, and those that stay keep their bytes" {
     let src = "---\nkanban-plugin: board\n---\n## A\n- [ ] one ^id\n    - [ ] sub\n      deep\n  \n    end  \n- [ ] two\n"
     let c = read_board(src).lanes[0].cards[0].clone()
@@ -90,6 +109,8 @@ test "no odd board loses a word" {
             assert weight(moved) == weight(src) && read_board(moved).lanes.len() == b.lanes.len()
             let less = with_all(src, b.drop_lane(src, l))
             assert read_board(less).lanes.len() == b.lanes.len() - 1
+            let more = with_all(src, b.add(src, l, "new\n## line\n- [ ] x"))
+            assert read_board(more).lanes.len() == b.lanes.len() && read_board(more).lanes[l].cards.len() == b.lanes[l].cards.len() + 1
             for c in b.lanes[l].cards {
                 assert less.contains(src[c.start..c.end].clone()) && c.rewrite(src, c.words(src)).is_empty()
                 let new = with_all(src, c.rewrite(src, "new\n\nline"))
