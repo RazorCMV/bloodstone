@@ -7,9 +7,9 @@ pub enum EntryKind { Folder, Note }
 @derive(Eq, Show)
 pub struct Entry { path: str, name: str, kind: EntryKind, depth: u64 = 0, error: str = "" }
 
-/// What a vault holds: the tree's rows, and the paths of the pictures.
+/// What a vault holds: the tree's rows, and the paths of the pictures and of all other files.
 @derive(Eq, Show)
-pub struct Listing { entries: Vec<Entry> = [], pictures: Vec<str> = [] }
+pub struct Listing { entries: Vec<Entry> = [], pictures: Vec<str> = [], others: Vec<str> = [] }
 
 /// Why a note cannot be shown.
 @derive(Eq, Show)
@@ -76,7 +76,10 @@ priv fn add_folder(root: str, dir: str, depth: u64, mut all: Listing) needs { Fi
         }
         let kind = match e.kind {
             .Dir => EntryKind.Folder
-            .File => if is_note(e.name) { EntryKind.Note } else { continue }
+            .File => if is_note(e.name) { EntryKind.Note } else {
+                all.others.push(path)
+                continue
+            }
             // Linked folders are left out: they could lead round in a circle.
             .Symlink => if is_note(e.name) && stays_inside(root, path) { EntryKind.Note } else { continue }
             .Other => continue

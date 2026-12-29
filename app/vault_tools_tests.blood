@@ -1,0 +1,162 @@
+/// Lines for today's note, unique notes, the order of the tree, unused files and merging, with real saving on a vault in memory.
+namespace bloodsidian
+
+/// Today's note, whatever day the clock of the test has.
+priv fn today() -> str needs { std.sys.Clock } { "/e/${note.date_text(local_seconds(), "YYYY-MM-DD")}.md" }
+
+priv fn capture_line(mut s: State, text: str, kind: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    ask_and_wait(mut s, .Ask { question: .Capture })
+    ask_and_wait(mut s, .AskType { text: text.clone() })
+    ask_and_wait(mut s, .AskPick { at: kind })
+    ask_and_wait(mut s, .AskEnter)
+}
+
+test "lines go to the end of today's note while another note stays open, and can be taken back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            settle_all(mut s)
+            ask_and_wait(mut s, .Begin)
+            ask_and_wait(mut s, .Edit { op: .Type { text: "Mine " } })
+            capture_line(mut s, "Käse kaufen", 0)
+            assert s.path() == "n.md" && s.pane.editing && s.ask.on is .None
+            assert on_disk(today()) is .Some(t) && t == "- Käse kaufen\n"
+            capture_line(mut s, "call\n  Ana ", 1)
+            assert s.tools.capture == 1
+            assert on_disk(today()) is .Some(t) && t == "- Käse kaufen\n- [ ] call Ana\n"
+            // Only the last line goes, and what was typed before stays.
+            ask_and_wait(mut s, .Edit { op: .Undo })
+            assert on_disk(today()) is .Some(t) && t == "- Käse kaufen\n"
+            assert draft_text(s) == "Mine One"
+            // Nothing typed, nothing written.
+            capture_line(mut s, "  ", 0)
+            assert on_disk(today()) is .Some(t) && t == "- Käse kaufen\n"
+            // The note may be open with text that is not saved yet, and have other line endings.
+            put(today(), "a\r\nb")
+            s.heard([""])
+            s.refresh(vault.list_all("/e"))
+            ask_and_wait(mut s, .Diary { week: false })
+            ask_and_wait(mut s, .Begin)
+            let _ = update(mut s, .Edit { op: .Type { text: "new " } }, ui.Cmds.new<Msg>())
+            capture_line(mut s, "last", 0)
+            assert on_disk(today()) is .Some(t) && t == "new a\r\nb\r\n- last\r\n"
+        }
+    }
+}
+
+test "a line that cannot be written stays in the box" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("One")
+        provide { save.Notes.ReadOnly } {
+            settle_all(mut s)
+            capture_line(mut s, "do not lose this", 3)
+            assert s.ask.on is .Some(.Capture) && s.ask.text == "do not lose this" && s.ask.kind == 3 && !s.ask.trouble.is_empty()
+        }
+    }
+}
+
+test "a name counts only when it is not the end of a longer one" {
+    assert names_file("x a.png", "a.png") && names_file("b/a.png", "a.png") && !names_file("ba.png", "a.png") && names_file("ba.png a.png", "a.png")
+    assert name_parts("p/Two Words.PNG") == ["two words.png"] && name_parts("Bild\u{e4}x.png") == ["bil", "x.png"] && name_parts("\u{56fe}.png").len() == 1
+}
+
+test "how a captured line looks" {
+    assert captured(" a ", 0, "09:05") == "- a" && captured("a", 1, "09:05") == "- [ ] a"
+    assert captured("a\r\n\r\nb", 2, "09:05") == "- 09:05 a b" && captured("a", 3, "09:05") == "- [ ] 09:05 a"
+    assert index.apply("---\na: 1\n---", [at_end("---\na: 1\n---", "- x")]) == "---\na: 1\n---\n- x\n"
+}
+
+test "unique notes never take the place of another one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            settle_all(mut s)
+            ask_and_wait(mut s, .Vault { act: .Unique })
+            let first = s.path()
+            assert first.len() == 15 && s.pane.editing
+            ask_and_wait(mut s, .Edit { op: .Type { text: "words" } })
+            ask_and_wait(mut s, .Vault { act: .Unique })
+            assert s.path() != first && s.path().len() == 15
+            assert on_disk("/e/$first") is .Some(t) && t == "words"
+        }
+    }
+}
+
+test "the order of the tree is remembered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            settle_all(mut s)
+            ask_and_wait(mut s, .Vault { act: .Sort { order: .NameBack } })
+            assert [e.name.clone() for e in s.tree.entries] == ["other", "n"] && s.path() == "n.md"
+            let saved = s.to_save()
+            assert saved.order == "name-back"
+            let again = desk("One")
+            again.restore(saved)
+            settle_all(mut again)
+            assert again.tree.entries[0].name == "other"
+        }
+    }
+}
+
+test "only what nothing uses is listed, and only what is ticked goes to .trash" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for p in ["a one.png", "b.png", "c.PDF", "d.mp3", "e.png", "Bild\u{e4}.png", "lone.png", "gone.pdf", "tool.sh"] { put("/e/files/$p", p) }
+            put("/e/links.md", "![[a one.png]] <img src=\"files/B.png\"> [x](files/c.PDF) [[other]] Bilda\u{308}.png")
+            put("/e/cover.md", "---\ncover: files/d.mp3\n---\nno links")
+            put("/e/plan.canvas", "{\"nodes\":[{\"file\":\"files/e.png\"},{\"file\":\"drawn.md\"}]}")
+            put("/e/drawn.md", "on a canvas")
+            let s = desk("Alone")
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            ask_and_wait(mut s, .Vault { act: .Unused { act: .Open } })
+            assert s.tools.unused.files == ["files/gone.pdf", "files/lone.png"] || s.tools.unused.files == ["files/lone.png", "files/gone.pdf"]
+            assert s.tools.unused.notes == ["cover.md", "n.md"] && s.tools.unused.odd.is_empty()
+            // Row 0 is the heading, which ticks all attachments.
+            ask_and_wait(mut s, unused(.Tick { row: 0 }))
+            assert s.tools.unused.ticks().len() == 2
+            // In the meantime one of them gets a link.
+            put("/e/other.md", "![[lone.png]]")
+            ask_and_wait(mut s, unused(.Throw))
+            assert s.ask.on is .Some(_) && on_disk("/e/files/gone.pdf") is .Some(_)
+            s.heard([""])
+            ask_and_wait(mut s, .AskEnter)
+            assert on_disk("/e/files/gone.pdf") is .None && on_disk("/e/.trash/gone.pdf") is .Some(_)
+            assert on_disk("/e/files/lone.png") is .Some(_) && s.notice.contains("lone")
+            assert s.tools.unused.files.is_empty() && on_disk("/e/n.md") is .Some(_)
+        }
+    }
+}
+
+test "two notes become one, with all links, and one step makes them two again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/deep/to.md", "First\r\n")
+            put("/e/links.md", "[[n]] [[n#Part|p]] `[[n]]`")
+            let s = desk("---\ntags: x\n---\n\n# Part\nSee [o](other.md)\n\n")
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            ask_and_wait(mut s, .Begin)
+            ask_and_wait(mut s, .Edit { op: .Go { way: .Down, extend: false, word: false } })
+            ask_and_wait(mut s, .Vault { act: .Merge })
+            assert s.quick.on && !s.quick.hits.contains("n.md") || s.tools.merge == "n.md"
+            ask_and_wait(mut s, .QuickType { text: "to" })
+            let at = s.quick.hits.find_index() { h => h == "deep/to.md" } ?? 99
+            ask_and_wait(mut s, .QuickPick { hit: at })
+            assert s.ask.on is .Some(_) && on_disk("/e/n.md") is .Some(_)
+            ask_and_wait(mut s, .AskEnter)
+            assert on_disk("/e/n.md") is .None && on_disk("/e/.trash/n.md") is .Some(_)
+            assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
+            assert on_disk("/e/links.md") is .Some(t) && t == "[[to]] [[to#Part|p]] `[[n]]`"
+            assert s.path() == "deep/to.md" && s.tree.find("n.md") is .None
+            ask_and_wait(mut s, .Unrename)
+            assert on_disk("/e/n.md") is .Some(t) && t == "---\ntags: x\n---\n\n# Part\nSee [o](other.md)\n\n"
+            assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n"
+            assert on_disk("/e/links.md") is .Some(t) && t == "[[n]] [[n#Part|p]] `[[n]]`"
+            // Quick open opens notes again.
+            ask_and_wait(mut s, .QuickOpen)
+            assert s.tools.merge.is_empty()
+        }
+    }
+}

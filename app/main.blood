@@ -86,6 +86,14 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
     match name {
+        "replace" | "tag" | "tagnames" | "key" => {
+            show_sweep(mut s, name)
+            return
+        }
+        "unused" | "throw" | "capture" | "merge" => {
+            show_tool(mut s, name)
+            return
+        }
         "props" => {
             let _ = update(mut s, .Props, ui.Cmds.new<Msg>())
             return
@@ -561,13 +569,24 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     }
     // Keys that came together with the wish to close.
     let _ = ready(mut s, sh)
-    if args.torture { std.sys.Stdio.eprintln("typed ${typist.typed} words, settled ${typist.settled} conflicts, renamed ${typist.renamed} times, pasted ${typist.pasted} pictures") }
+    // A change in many notes is not left half done, and no line for today's note is lost.
+    for _ in 0..500 {
+        if s.jobs.is_empty() { break }
+        save_rest(mut s, saves, saved_ones)
+        let _ = s.run_jobs()
+    }
+    if args.torture { std.sys.Stdio.eprintln("typed ${typist.typed} words, settled ${typist.settled} conflicts, renamed ${typist.renamed} times, pasted ${typist.pasted} pictures, changed many notes ${typist.swept} times") }
     if args.off_screen > 0 { std.sys.Stdio.eprintln("first frame after ${first / 1000000} ms, $frames frames, $refreshes refreshes, ${s.lib.notes} notes, ${s.pics.items.len()} pictures") }
     if !state.save(name, s.to_save()) { std.sys.Stdio.eprintln("bloodstone: could not save where you stopped reading") }
 }
 
 /// Saves everything before the app closes, and tells what could not be saved in its place.
 priv fn finish_saving(mut s: State, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>) needs { std.sys.Stdio, save.Notes } {
+    save_rest(mut s, saves, saved_ones)
+    for line in s.rescue() { std.sys.Stdio.eprintln("bloodstone: $line") }
+}
+
+priv fn save_rest(mut s: State, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>) {
     // Twice, because text may have been typed while the last save was on its way.
     for _ in 0..2 {
         for job in s.take_saves(true) { let _ = saves.send(job.clone()) }
@@ -576,7 +595,6 @@ priv fn finish_saving(mut s: State, saves: std.sync.Channel<SaveJob>, saved_ones
             s.save_done(a.job, a.outcome)
         }
     }
-    for line in s.rescue() { std.sys.Stdio.eprintln("bloodstone: $line") }
 }
 
 priv fn run_errands(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Browser } {

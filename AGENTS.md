@@ -83,6 +83,12 @@
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
   the draft of a note that is open or through `lib/save`, and takes them back. `just torture` renames as well.
+- **Changes in many notes:** `app/sweep.blood` plans, does and takes back every one of them (replacing, tags, properties, merging, a line for
+  today's note), and `app/sweep_panel.blood` draws the preview. `State.change_note` changes a note only while it says what it said when the
+  change was planned. `State.may_go_back` keeps the way back; `index.carry` keeps what was typed since. `lib/index/swaps.blood` and
+  `lib/note/tags.blood` find the places. `--show replace|tags|tag|key` draws it.
+- **The vault itself:** `app/vault_tools.blood` has the order of the tree, today's lines, unique notes and merging; `app/unused.blood` finds
+  files that nothing uses. When it is not sure, a file counts as used. `--show unused|throw|capture|merge` draws them.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).

@@ -44,14 +44,14 @@ priv fn way_to(path: str, home: str) -> str {
 }
 
 /// An address with `%20` for a space, and so on.
-priv fn encode(path: str) -> str {
+fn encode(path: str) -> str {
     let out = path.replace("%", "%25")
     for (sign, code) in [(" ", "%20"), ("(", "%28"), (")", "%29"), ("<", "%3C"), (">", "%3E")] { out = out.replace(sign, code) }
     out
 }
 
 /// The shortest name that leads from the note `home` to file `want`.
-priv fn Move.name_for(m: Move, want: u64, home: str, l: LinkAt) -> str {
+fn Move.name_for(m: Move, want: u64, home: str, l: LinkAt) -> str {
     let path = m.new.paths[want].clone()
     let bare = !(l.how is .Wiki) && !std.text.lower(l.name).ends_with(".md")
     let names: Vec<str> = if l.how is .Wiki { [without_md(last_part(path)), without_md(path)] } else { [way_to(path, home), path.clone()] }
@@ -77,7 +77,7 @@ pub fn Move.edits(m: Move, home: str, text: str) -> Vec<Edit> {
 }
 
 /// Whether byte `at` is in a property that is written in `'…'`, where the sign itself is written twice.
-priv fn in_single_quotes(text: str, at: u64) -> bool {
+fn in_single_quotes(text: str, at: u64) -> bool {
     let front: u64 = text.find("\n---") ?? 0
     if !text.starts_with("---") || at >= front { return false }
     let from = at

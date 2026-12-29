@@ -87,11 +87,7 @@ priv fn Tasks.step(mut t: Tasks, down: bool, shown: u64) {
 fn State.act_on_tasks(mut s: State, act: TasksAct) -> bool {
     match act {
         .Open => {
-            s.quick.on = false
-            s.find.on = false
-            s.git.on = false
-            s.looks.on = false
-            s.graph.on = false
+            s.close_panels()
             s.stop_writing()
             s.tasks.on = true
             s.tasks.rev = .None

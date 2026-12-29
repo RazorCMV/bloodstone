@@ -152,10 +152,7 @@ priv fn State.zoom_graph(mut s: State, x: f32, y: f32, by: f32) {
 fn State.act_on_graph(mut s: State, act: GraphAct) {
     match act {
         .Open => {
-            s.quick.on = false
-            s.find.on = false
-            s.git.on = false
-            s.looks.on = false
+            s.close_panels()
             s.graph.on = true
             s.graph.fit = true
             s.graph.over = .None

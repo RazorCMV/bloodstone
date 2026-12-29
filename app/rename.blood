@@ -1,7 +1,7 @@
 /// Renaming a note together with all links that would break, and taking that back.
 namespace bloodsidian
 
-/// The last renaming, until something else is changed.
+/// The last renaming, until something else is changed. Without names, the last change in many notes.
 pub struct Renamed { from: str, to: str, notes: Vec<Followed> }
 
 /// A note whose links were changed: its path before, what it says since, and the changes that bring its old text back.
@@ -138,6 +138,8 @@ fn State.undo_rename(mut s: State) -> bool {
     let taken: Option<Renamed> = .None
     std.mem.swap(mut taken, mut s.renamed)
     let .Some(r) = move taken else { return false }
+    // Another kind of change in many notes was the last one.
+    if r.from.is_empty() { return s.undo_sweep() }
     s.jobs.push(.Rename { from: r.to.clone(), to: r.from.clone(), undo: if r.notes.is_empty() { [Followed { path: r.to.clone(), after: "", back: [] }] } else { r.notes.clone() } })
     true
 }

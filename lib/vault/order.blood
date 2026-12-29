@@ -1,0 +1,56 @@
+/// The order of the notes in the tree.
+namespace vault
+
+/// Folders always come first, by name. `Newest` has the note on top that was changed last.
+@derive(Copy, Eq, Show)
+pub enum Order { Name, NameBack, Newest, Oldest }
+
+const ORDERS: [(Order, str); 4] = [(.Name, "name"), (.NameBack, "name-back"), (.Newest, "newest"), (.Oldest, "oldest")]
+
+/// The word that stands for it in a file.
+pub fn Order.word(o: Order) -> str {
+    for (order, word) in ORDERS { if order == o { return word.clone() } }
+    "name"
+}
+
+pub fn order_from(word: str) -> Order {
+    for (order, name) in ORDERS { if name == word { return order } }
+    .Name
+}
+
+/// A row with all that lies in it.
+priv struct Block { rows: Vec<Entry>, time: i64 }
+
+/// Puts the rows of a listing in another order. Notes that were changed at the same time stay in the order of their names.
+pub fn in_order(root: str, move entries: Vec<Entry>, order: Order) -> Vec<Entry> needs { Files } {
+    if order is .Name { return entries }
+    let all = [e.clone() for e in entries]
+    all.reverse()
+    sort_level(root, mut all, 0, order)
+}
+
+/// Takes the rows at `depth` and below from the end of `rest`, which is in reverse.
+priv fn sort_level(root: str, mut rest: Vec<Entry>, depth: u64, order: Order) -> Vec<Entry> needs { Files } {
+    let (folders, notes): (Vec<Block>, Vec<Block>) = ([], [])
+    while !rest.is_empty() && rest[rest.len() - 1].depth >= depth {
+        let e = rest.pop() ?? break
+        if e.kind is .Folder {
+            let rows: Vec<Entry> = [move e]
+            rows.append_move(sort_level(root, mut rest, depth + 1, order))
+            folders.push(Block { rows: move rows, time: 0 })
+        } else {
+            let time = if order is .NameBack { 0 } else { try { Files.changed("$root/${e.path}")? } catch { std.sys.IoError { .. } => 0 } }
+            notes.push(Block { rows: [move e], time })
+        }
+    }
+    if order is .NameBack {
+        folders.reverse()
+        notes.reverse()
+    } else {
+        notes.sort_by { a, b => if order is .Newest { std.Ord.cmp(b.time, a.time) } else { std.Ord.cmp(a.time, b.time) } }
+    }
+    let out: Vec<Entry> = []
+    for b in move folders { out.append_move(move b.rows) }
+    for b in move notes { out.append_move(move b.rows) }
+    out
+}

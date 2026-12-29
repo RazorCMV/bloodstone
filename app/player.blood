@@ -116,6 +116,19 @@ pub fn State.is_moving(s: State) -> bool {
 /// Whether a panel is open that lies over the notes.
 fn State.has_panel(s: State) -> bool { s.quick.on || s.find.on || s.tasks.on || s.git.on || s.looks.on || s.graph.on || s.large is .Some(_) || s.ask.on is .Some(_) }
 
+/// Closes every panel, so that only one is ever open. A new panel belongs here and in `has_panel`.
+fn State.close_panels(mut s: State) {
+    s.quick.on = false
+    s.find.on = false
+    s.sweep.on = false
+    s.tools.unused.on = false
+    s.tasks.on = false
+    s.git.on = false
+    s.looks.on = false
+    s.graph.on = false
+    s.around.over = false
+}
+
 /// How clear the open panel is. It never begins at nothing: Blood gives the keyboard only to what can be seen, and
 /// letters typed right after Ctrl+O must arrive.
 fn State.risen(s: State) -> f32 { 0.1 + 0.9 * settled(s.rose, s.now, s.look, s.pics.still) }

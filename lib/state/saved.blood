@@ -30,6 +30,8 @@ pub struct Saved {
     right: bool = false
     share: f32 = 0.5
     folders: Vec<str> = []
+    /// How the tree is sorted, or empty for the order of names.
+    order: str = ""
     /// Notes in the order they were last open, newest first.
     recent: Vec<str> = []
     readings: Vec<Reading> = []

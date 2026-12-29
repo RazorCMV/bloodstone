@@ -3,7 +3,7 @@
 namespace bloodsidian
 
 @derive(Copy)
-pub struct Typist { seed: u64 = 20261225, typed: u64 = 0, renamed: u64 = 0, pasted: u64 = 0, next: u64 = 0, burst: u64 = 0, settled: u64 = 0 }
+pub struct Typist { seed: u64 = 20261225, typed: u64 = 0, renamed: u64 = 0, pasted: u64 = 0, next: u64 = 0, burst: u64 = 0, settled: u64 = 0, swept: u64 = 0 }
 
 priv fn Typist.roll(mut t: Typist, sides: u64) -> u64 {
     t.seed = t.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
@@ -23,6 +23,31 @@ pub fn Typist.act(mut t: Typist, mut s: State, now: u64) {
         t.settled += 1
         // The files are changed before the next act.
         t.next = now + 50_000_000
+        return
+    }
+    if s.sweep.on {
+        // The preview is there: do it. What the other program changed since then must be left alone.
+        if s.sweep.stale || s.find.stale || !s.find.unread.is_empty() { return }
+        if s.may_sweep() { t.swept += 1 }
+        let _ = update(mut s, .Sweep { act: .Go }, ui.Cmds.new<Msg>())
+        if s.sweep.on { let _ = update(mut s, .Sweep { act: .Search }, ui.Cmds.new<Msg>()) }
+        let _ = update(mut s, .FindClose, ui.Cmds.new<Msg>())
+        return
+    }
+    if t.roll(50) == 0 {
+        // Puts one more space in front of every word that was typed, in all of these notes, or takes one away.
+        let more = t.roll(2) == 0
+        let _ = update(mut s, .Sweep { act: .Open { kind: .Words } }, ui.Cmds.new<Msg>())
+        let _ = update(mut s, .Sweep { act: .Type { text: if more { "path:play \" qa\"" } else { "path:play \"  qa\"" } } }, ui.Cmds.new<Msg>())
+        let _ = update(mut s, .Sweep { act: .With { text: if more { "  qa" } else { " qa" } } }, ui.Cmds.new<Msg>())
+        return
+    }
+    if t.roll(60) == 0 {
+        // A line for today's note, while another one is open.
+        t.typed += 1
+        let _ = update(mut s, .Ask { question: .Capture }, ui.Cmds.new<Msg>())
+        let _ = update(mut s, .AskType { text: "qa${t.typed}z" }, ui.Cmds.new<Msg>())
+        let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
         return
     }
     if s.path().is_empty() || t.roll(25) == 0 {

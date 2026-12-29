@@ -32,7 +32,7 @@ pub fn find_field() -> ui.Id { ui.key("root").child("find").child("box").child("
 
 /// How many rows of results fit into the window.
 fn State.find_rows(s: State) -> u64 {
-    let room = s.height * 0.8 - s.look.text.field.line - s.look.text.small.line - 2.0 * s.look.space.quick_pad
+    let room = s.height * 0.8 - s.look.text.field.line - s.look.text.small.line - (if s.may_edit { s.look.text.hit.line } else { 0.0 }) - 2.0 * s.look.space.quick_pad
     std.num.max((std.num.max(room, 0.0) / s.look.text.found.line).to_u64(), 3)
 }
 
@@ -95,6 +95,8 @@ fn State.read_books(mut s: State) -> bool needs { vault.Files } {
 /// True when another frame is needed.
 pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
     if !s.find.on { return false }
+    if s.tools.unused.on { return s.run_unused() }
+    if s.sweep.on { return s.run_sweep() }
     let more = s.read_books()
     if s.find.stale {
         s.find.stale = false
@@ -191,6 +193,14 @@ fn State.mark_found(mut s: State) needs { Ruler } {
 }
 
 pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
+    if s.tools.unused.on {
+        draw_unused(s, mut v)
+        return
+    }
+    if s.sweep.on {
+        draw_sweep(s, mut v)
+        return
+    }
     let look = s.look
     let c = look.color
     let sp = look.space
@@ -207,6 +217,7 @@ pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
             enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
         })
         v.col("box", ui.Box { w: .Fixed(w), style: box }) { mut v =>
+            if s.may_edit { draw_find_parts(s, inner, mut v) }
             let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 12.0, right: 12.0 } })
             let size = look.text.field
             let h = size.size * 1.5
