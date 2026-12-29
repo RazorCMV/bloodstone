@@ -1,0 +1,109 @@
+/// What a keyboard does that needs several keys for one letter: accents, Option on a Mac, Japanese, Chinese and others. Until
+/// the letter is done it is only drawn at the cursor, and is not in the note.
+namespace bloodsidian
+
+/// Whether letters go to a note, and not to a field of the window.
+fn State.takes_letters(s: State) -> bool {
+    s.may_edit && s.pane.editing && !s.has_panel() && !s.here.on && !s.drawer && !s.around.over && s.pane.reader.caret is .Some(_)
+}
+
+/// Where the cursor is in the window.
+fn State.caret_place(s: State) -> Option<ui.Rect> {
+    let .Some(m) = s.pane.reader.caret else { return .None }
+    let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
+    let (left, down): (f32, f32) = match s.card_text() { .Some(at) => (at.x, at.y), .None => (s.note_side(s.right), 0.0) }
+    .Some(ui.Rect { x: m.at.x + s.pane_box(s.right).0 + left, y: top + s.look.space.tabs + down, w: m.at.w, h: m.at.h })
+}
+
+/// Tells the Mac where the cursor is. Only then does it put accents together, let Option write its signs, and show its list of
+/// words in the right place. Blood does this for its own fields, and leaves the window alone while none of them is used.
+fn State.tell_keyboard(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    if s.takes_letters() && s.caret_place() is .Some(r) {
+        if s.told_caret == .Some(r) { return }
+        if sh.set_ime_cursor(ui.ImeCursor.at(r, 0u32, 0u32)) { s.told_caret = .Some(r) }
+        return
+    }
+    s.pane.composing = ""
+    if s.told_caret is .None { return }
+    s.told_caret = .None
+    // A field of the window has told its own place by now.
+    if !(s.has_panel() || s.here.on) { let _ = sh.set_ime_cursor(ui.ImeCursor.inactive()) }
+}
+
+/// The unfinished letters, with a line under them, over what stands behind the cursor.
+fn draw_composing(s: State, mut v: ui.View<Msg>) {
+    if s.pane.composing.is_empty() || !s.takes_letters() { return }
+    let r = s.caret_place() ?? return
+    let c = s.look.color
+    let size = r.h * 0.62
+    let w = s.kind.kit.width(s.pane.composing, size, .Body) + 6.0
+    v.stack("composing", around(ui.Rect { w, ..r })) { mut v =>
+        v.stack("letters", ui.Box { w: .Fixed(w), h: .Fixed(r.h) }) { mut v =>
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h: r.h }, fill: rgb(c.ground) })
+            let _ = v.paint_text(s.pane.composing, mark_at(1.0, w + 40.0, theme.TextSize { size, line: r.h }, rgb(c.text), .Body))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: r.h - 3.0, w: w - 2.0, h: 1.0 }, fill: rgb(c.muted) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: w - 2.0, y: 0.0, w: r.w, h: r.h }, fill: rgb(c.blue) })
+        }
+    }
+}
+
+/// The Control keys that every text field on a Mac has.
+fn control_op(key: ui.KeyIn, extend: bool) -> Option<Op> {
+    let .Char { ch } = key else { return .None }
+    match std.text.lower(std.text.from_scalar(ch)) {
+        "a" => .Some(.Go { way: .LineStart, extend, word: false })
+        "e" => .Some(.Go { way: .LineEnd, extend, word: false })
+        "b" => .Some(.Go { way: .Left, extend, word: false })
+        "f" => .Some(.Go { way: .Right, extend, word: false })
+        "p" => .Some(.Go { way: .Up, extend, word: false })
+        "n" => .Some(.Go { way: .Down, extend, word: false })
+        "h" => .Some(.Erase { back: true, word: false })
+        "d" => .Some(.Erase { back: false, word: false })
+        "k" => .Some(.Kill)
+        _ => .None
+    }
+}
+
+/// The start or the end of the line in the file, behind its signs.
+fn Draft.line_edge(d: Draft, end: bool) -> u64 {
+    let src = d.doc.text()
+    let (from, to) = note.line_around(src, d.sel.caret)
+    if end { return to }
+    let first = if d.live(from) is .None { from } else { d.note.stop_near(src, from, false, from) }
+    if first > to { from } else { first }
+}
+
+/// Erases to the end of the line, or at its end the line break.
+fn Draft.kill(mut d: Draft) {
+    let at = d.sel.caret
+    let end = d.line_edge(true)
+    if d.has_selection() || at >= end {
+        d.erase(false, .Letter)
+        return
+    }
+    d.begin(.Nothing)
+    d.put(at, end, "")
+}
+
+/// What one, two or three clicks at `at` choose: a place, a word or a line.
+fn Draft.unit_at(d: Draft, at: u64, clicks: u32) -> (u64, u64) {
+    if clicks < 2 { return (at, at) }
+    if clicks == 2 { return d.word_at(at) }
+    let src = d.doc.text()
+    let (from, to) = note.line_around(src, at)
+    if d.live(at) is .None { return (from, to) }
+    let first = d.note.stop_near(src, from, false, from)
+    (if first > to { from } else { first }, to)
+}
+
+/// The pointer was pressed on `held` and is now at `at`: whole words or lines are chosen when it began with one.
+fn Draft.choose_from(mut d: Draft, held: (u64, u64), at: u64, clicks: u32) {
+    let (from, to) = d.unit_at(at, clicks)
+    if at < held.0 {
+        d.go(held.1, false)
+        d.go(from, true)
+    } else {
+        d.go(held.0, false)
+        d.go(std.num.max(to, held.1), true)
+    }
+}

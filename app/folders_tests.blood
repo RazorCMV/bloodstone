@@ -1,0 +1,144 @@
+/// Folders in the tree: made, renamed, dragged and thrown away, with the real way of saving on a vault in memory.
+namespace bloodsidian
+
+priv fn boat_shelf() -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/Home.md", "See [[Boat/Plan]] and [p](Boat/Plan.md).")
+    put("/e/Boat/Plan.md", "Up: [[Home]], [[Sail]]")
+    put("/e/Boat/Sail.md", "sail")
+    put("/e/Map.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"file\",\"file\":\"Boat/Plan.md\",\"x\":0,\"y\":0,\"width\":100,\"height\":80}],\"edges\":[]}")
+    put("/e/Den/x.md", "x")
+    let s = desk("One")
+    s.refresh(vault.list_all("/e"))
+    turn(mut s)
+    s
+}
+
+priv fn answer_with(mut s: State, q: Question, text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    tell(mut s, .Ask { question: q.clone() })
+    if !q.is_still() { tell(mut s, .AskType { text: text.clone() }) }
+    tell(mut s, .AskEnter)
+}
+
+test "a new folder is made and shown, also when it is empty, and new notes go there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            tell(mut s, .Ask { question: .Folder { ask: .New { at: "Den" } } })
+            assert s.ask.text == "Den/"
+            tell(mut s, .AskType { text: "Den/2026/May/" })
+            tell(mut s, .AskEnter)
+            assert s.is_folder("Den/2026/May") && s.tree.row_of(s.tree.find("Den/2026/May") ?? 0) is .Some(_)
+            tell(mut s, .Ask { question: .New })
+            assert s.ask.text == "Den/2026/May/"
+            tell(mut s, .AskClose)
+            for (text, why) in [("den", "already"), ("../x", "cannot"), ("a:b", ":"), ("  ", "Type"), ("/", "Type"), (".git", "cannot")] {
+                answer_with(mut s, .Folder { ask: .New { at: "" } }, text)
+                assert s.ask.trouble.contains(why)
+            }
+            tell(mut s, .AskClose)
+            // Another note was opened: its folder counts.
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            tell(mut s, .Ask { question: .New })
+            assert s.ask.text == "Boat/"
+            tell(mut s, .AskClose)
+            // Obsidian's own setting wins over that.
+            put("/e/.obsidian/app.json", "{\"newFileLocation\":\"root\"}")
+            s.refresh(vault.list_all("/e"))
+            assert s.new_place() == ""
+        }
+    }
+}
+
+test "a renamed folder takes along its notes, tabs and links, and undo brings all back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            s.open("Boat/Plan.md", "", false)
+            turn(mut s)
+            tell(mut s, .Begin)
+            type_in(mut s, "My ")
+            let map = on_disk("/e/Map.canvas") ?? ""
+            answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, "Boat/in")
+            assert s.ask.trouble.contains("itself")
+            answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, "Yard/Big boat")
+            assert s.path() == "Yard/Big boat/Plan.md" && !s.is_folder("Boat") && s.is_folder("Yard/Big boat")
+            assert on_disk("/e/Yard/Big boat/Plan.md") is .Some(t) && t.starts_with("My Up:")
+            assert on_disk("/e/Home.md") is .Some(t) && t == "See [[Plan]] and [p](Yard/Big%20boat/Plan.md)."
+            assert on_disk("/e/Map.canvas") is .Some(t) && t == map.replace("Boat/Plan.md", "Yard/Big boat/Plan.md")
+            tell(mut s, .Edit { op: .Undo })
+            assert s.path() == "Boat/Plan.md" && on_disk("/e/Home.md") is .Some(t) && t == "See [[Boat/Plan]] and [p](Boat/Plan.md)."
+            assert on_disk("/e/Map.canvas") is .Some(t) && t == map
+        }
+    }
+}
+
+test "a folder is thrown away only after a yes, and its tabs close" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            s.open("Boat/Plan.md", "", true)
+            turn(mut s)
+            tell(mut s, .Begin)
+            type_in(mut s, "Last words. ")
+            tell(mut s, .Ask { question: .Folder { ask: .Delete { path: "Boat" } } })
+            assert s.folder_words(.Delete { path: "Boat" }).1.contains("2 files")
+            tell(mut s, .AskClose)
+            assert s.is_folder("Boat")
+            answer_with(mut s, .Folder { ask: .Delete { path: "Boat" } }, "")
+            tell(mut s, .Noted)
+            assert !s.is_folder("Boat") && s.path() == "n.md" && on_disk("/e/Boat/Plan.md") is .None
+            assert on_disk("/e/.trash/Boat/Plan.md") is .Some(t) && t.starts_with("Last words. ")
+        }
+    }
+}
+
+test "the menu and dragging work with the real pointer" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let top = s.look.space.sidebar_pad + s.look.text.vault.line + s.look.space.vault_gap
+            let line = s.tree_row()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            // Rows: Boat, Den, then the notes.
+            let right = ui.InputEvent { kind: .Down { button: .Right, clicks: 1 }, x: 5.0, y: 5.0, rect: ui.Rect { x: 10.0, y: 90.0, w: 200.0, h: 30.0 }, mods: ui.Mods {}, time_ns: 0 }
+            assert tree_input(s, 0, "Boat", right) is .Send(.Folder { act: .Open { path: "Boat", .. } })
+            // The button at the end of the row comes with the pointer.
+            let end = s.look.space.sidebar - s.look.space.sidebar_pad - 12.0
+            w.input_with(mut s, .Move { x: end, y: top + 0.5 * line }, draw, update)
+            assert s.tidying.over == "Boat"
+            w.input_with(mut s, .Down { x: end, y: top + 0.5 * line }, draw, update)
+            w.input_with(mut s, .Up { x: end, y: top + 0.5 * line }, draw, update)
+            assert s.tidying.menu is .Some(m) && m.path == "Boat" && m.folder
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key: .Down }, draw, update)
+            w.input_with(mut s, .Key { key: .Down }, draw, update)
+            w.input_with(mut s, .Key { key: .Enter }, draw, update)
+            assert s.ask.on == .Some(.Folder { ask: .New { at: "Boat" } }) && s.ask.text == "Boat/"
+            tell(mut s, .AskClose)
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            // Boat is dragged onto Den.
+            w.input_with(mut s, .Down { x: 60.0, y: top + 0.5 * line }, draw, update)
+            w.input_with(mut s, .Move { x: 64.0, y: top + 1.5 * line }, draw, update)
+            assert s.tidying.held is .Some(h) && h.into == .Some("Den")
+            w.input_with(mut s, .Move { x: 900.0, y: top + 1.5 * line }, draw, update)
+            assert s.tidying.held is .Some(h) && h.into is .None
+            w.input_with(mut s, .Move { x: 64.0, y: top + 1.4 * line }, draw, update)
+            w.input_with(mut s, .Up { x: 64.0, y: top + 1.4 * line }, draw, update)
+            tell(mut s, .Noted)
+            assert s.tidying.held is .None && s.is_folder("Den/Boat") && on_disk("/e/Den/Boat/Plan.md") is .Some(_)
+            // A click still opens and closes a folder.
+            w.invalidate()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let open = s.tree.open_folders().len()
+            w.input_with(mut s, .Down { x: 60.0, y: top + 0.5 * line }, draw, update)
+            w.input_with(mut s, .Up { x: 60.0, y: top + 0.5 * line }, draw, update)
+            assert s.tree.open_folders().len() != open
+        }
+    }
+}

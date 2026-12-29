@@ -92,7 +92,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) || s.show_folders(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
@@ -624,6 +624,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         let kind = w.step_host_with(s, mut sh, draw)
         if !(kind is .Idle) {
             let _ = if args.off_screen > 0 { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame() || s.is_moving()) }
+            s.tell_keyboard(mut sh)
             frames += 1
             active = now
             trimmed = false

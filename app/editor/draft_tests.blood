@@ -25,12 +25,13 @@ priv fn after_enter(text: str) -> str {
 
 test "Enter goes on with lists, tasks, numbers and quotes, and ends them on an empty item" {
     assert after_enter("- a|") == "- a\n- |"
-    assert after_enter("- a\n- |") == "- a\n|"
+    assert after_enter("- a\n- |") == "- a\n\n|"
+    assert after_enter("- a\n    - |") == "- a\n- |"
     assert after_enter("  - [x] a|b") == "  - [x] a\n  - [ ] |b"
     assert after_enter("9. a|") == "9. a\n10. |"
     assert after_enter("> q|") == "> q\n> |"
     assert after_enter("> - q\n> - |") == "> - q\n> |"
-    assert after_enter("> q\n> |") == "> q\n|"
+    assert after_enter("> q\n> |") == "> q\n\n|"
     assert after_enter("word|") == "word\n|"
     assert after_enter("|- a") == "\n|- a"
     assert after_enter("a|b\r\nc") == "a\r\n|b\r\nc"
@@ -55,6 +56,14 @@ test "Backspace and Delete join paragraphs, and never damage a table or code" {
     assert after_erase("a\r\n|b", true) == "a|b"
     assert after_erase("|a", true) == "|a" && after_erase("a|", false) == "a|"
     assert after_erase("a |b c| d", true) == "a | d"
+    // In front of an item's words, first the step in goes, then the sign.
+    assert after_erase("- a\n    - |b", true) == "- a\n- |b"
+    assert after_erase("- a\n- |b", true) == "- a\n|b"
+    assert after_erase("- a\n- [ ] |b", true) == "- a\n|b"
+    assert after_erase("> |b", true) == "|b"
+    assert after_erase("- a\n  |b", true) == "- a|b"
+    assert after_erase("- a|\n- b", false) == "- a|b"
+    assert after_erase("> a|\n> b", false) == "> a|b" && after_erase("a|\nb", false) == "a|b"
     let d = at_bar("one two|")
     d.erase(true, .Word)
     assert bars(d) == "one |"
@@ -233,4 +242,62 @@ test "chosen words become a link" {
     let f = at_bar("---\nx: 1\n---|")
     f.link()
     assert f.text() == "---\nx: 1\n---"
+}
+
+priv fn word(text: str) -> str {
+    let d = at_bar(text)
+    let (a, b) = d.word_at(d.sel.caret)
+    d.doc.to_str()[a..b].clone()
+}
+
+test "words are chosen and jumped over as a Mac does it" {
+    assert word("I do|n't know") == "don't" && word("I don’|t know") == "don’t" && word("'quo|ted' x") == "quoted"
+    assert word("a |  b") == "   " && word("one |(two)") == "(" && word("caf|é au") == "café" && word("stop|.") == "stop"
+    assert word("here—th|ere") == "there" && word("|") == "" && word("a.|\nb") == "."
+    let d = at_bar("- one two|\n- x")
+    assert d.unit_at(4, 3) == (2, 9)
+    d.choose_from((2, 5), 7, 2)
+    assert bars(d) == "- |one two|\n- x"
+    d.choose_from((6, 9), 3, 2)
+    assert bars(d) == "- |one two|\n- x" && d.sel.caret == 2
+}
+
+test "Control+K erases to the end of the line, and then the line break" {
+    let d = at_bar("- one| two\n- x")
+    d.kill()
+    assert bars(d) == "- one|\n- x"
+    d.kill()
+    assert bars(d) == "- one|x"
+    assert at_bar("- one| two").line_edge(false) == 2 && at_bar("- one| two").line_edge(true) == 9
+}
+
+test "whatever the text, erasing and moving stay whole and never trap" (seed: u64) {
+    let signs = ["- ", "    ", "> ", "\n", "\n\n", "word ", "**b**", "[[x]]", "- [ ] ", "1. ", "é", "👩‍🌾", "# ", "\t", "```\n", "|a|b|\n|-|-|\n", " ", "*", "\r\n"]
+    let n = seed * 7919 + 13
+    for _ in 0..60 {
+        let text = ""
+        for _ in 0..12 {
+            n = (n * 1103515245 + 12345) % 2147483648
+            text.push(signs[n / 65536 % signs.len()])
+        }
+        let d = Draft.new("n.md", text)
+        for _ in 0..12 {
+            n = (n * 1103515245 + 12345) % 2147483648
+            let roll = n / 65536
+            d.go(ui.doc.boundary(d.doc.text(), roll % (d.doc.len() + 1), .Before), false)
+            d.settle()
+            match roll % 7 {
+                0 => d.erase(true, .Letter)
+                1 => d.erase(false, .Letter)
+                2 => d.erase(true, .Word)
+                3 => d.enter()
+                4 => d.indent(true)
+                5 => d.kill()
+                _ => d.type_text("- ")
+            }
+            assert d.sel.caret <= d.doc.len() && d.doc.text().is_char_boundary(d.sel.caret) && d.note == note.read(d.doc.to_str())
+        }
+        while d.may_undo() { d.undo() }
+        assert d.doc.to_str() == text
+    }
 }

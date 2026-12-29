@@ -1,0 +1,392 @@
+/// Folders: made, renamed, moved with all links, and thrown away. Also the menu in the tree, and dragging a note or folder there.
+namespace bloodsidian
+
+/// What the box asks about a folder. For the disk, `New` has the path to make.
+@derive(Eq, Show)
+pub enum FolderAsk { New { at: str }, Rename { path: str }, Delete { path: str } }
+
+@derive(Eq, Show)
+pub enum FolderAct {
+    /// Opens the menu of what is at `path`, or of the vault when that is empty.
+    Open { path: str, x: f32, y: f32 }
+    Close
+    Step { down: bool }
+    Enter
+    Pick { at: u64 }
+    /// The pointer is over a row of the tree, or over none.
+    Over { path: str }
+    Hold { path: str, x: f32, y: f32 }
+    /// `top` is where the tree begins, and `from` to `to` how wide it is.
+    Drag { x: f32, y: f32, top: f32, from: f32, to: f32 }
+    Drop
+    LetGo
+}
+
+@derive(Eq, Show)
+enum MenuPick { NewNote, NewFolder, NewCanvas, Tab, Rename, Delete }
+
+pub struct TreeMenu { path: str, folder: bool, x: f32, y: f32, chosen: Option<u64> = .None }
+
+/// What the pointer holds. `into` is the folder it would go to, and empty for the vault itself.
+pub struct Carried { path: str, x: f32, y: f32, moves: bool = false, into: Option<str> = .None }
+
+pub struct Folders {
+    menu: Option<TreeMenu> = .None
+    held: Option<Carried> = .None
+    over: str = ""
+    /// The folder that was clicked last, and the note that was open then. New notes go there until another note is opened.
+    chosen: Option<(str, str)> = .None
+    /// The folder that a question from the menu is about.
+    asked: Option<str> = .None
+}
+
+const TREE_MENU_WIDE: f32 = 190.0
+const TREE_MENU_LINE: f32 = 30.0
+const TREE_MENU_PAD: f32 = 6.0
+/// The room of the button at the end of a row.
+const DOTS: f32 = 30.0
+
+fn TreeMenu.rows(m: TreeMenu) -> Vec<(str, MenuPick)> {
+    if m.path.is_empty() { return [("New note", .NewNote), ("New folder", .NewFolder), ("New canvas", .NewCanvas)] }
+    if m.folder { return [("New note here", .NewNote), ("New folder here", .NewFolder), ("Rename or move", .Rename), ("Delete", .Delete)] }
+    [("Open in a new tab", .Tab), ("Rename or move", .Rename), ("Delete", .Delete)]
+}
+
+fn State.is_folder(s: State, path: str) -> bool { s.tree.find(path) is .Some(e) && s.tree.entries[e].kind is .Folder }
+
+/// Whether `path` lies in `folder`, or is it.
+fn lies_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+/// The folder in which a new note starts: the one that was just chosen in the tree, the one that Obsidian is set to, or
+/// that of the open note.
+fn State.new_place(s: State) -> str {
+    if s.tidying.asked is .Some(f) { return f.clone() }
+    if s.tidying.chosen is .Some((f, open)) && open == s.path() && s.is_folder(f) { return f.clone() }
+    if !s.vault.fresh.is_empty() { return s.vault.fresh.clone() }
+    if s.vault.fresh_top { "" } else { std.path.parent(s.path()) ?? "" }
+}
+
+/// The row with the cursor was clicked, or reached with a key.
+fn State.choose_folder(mut s: State) {
+    let i = s.tree.rows.get_cloned(s.tree.cursor) ?? return
+    let e = s.tree.entries[i].clone()
+    s.tidying.chosen = if e.kind is .Folder { .Some((e.path, s.path())) } else { .None }
+}
+
+/// Returns what has to happen next, such as a question.
+fn State.act_on_folder(mut s: State, act: FolderAct) -> Option<Msg> {
+    match act {
+        .Open { path, x, y } => {
+            s.tidying.held = .None
+            if !s.may_edit { return .None }
+            s.quick.on = false
+            s.find.on = false
+            s.tidying.menu = .Some(TreeMenu { path: path.clone(), folder: path.is_empty() || s.is_folder(path), x, y })
+        }
+        .Close => { s.tidying.menu = .None }
+        .Step { down } => {
+            if s.tidying.menu is .Some(m) {
+                let n = m.rows().len()
+                let next = match m.chosen { .None => if down { 0 } else { n - 1 }, .Some(i) => (i + if down { 1 } else { n - 1 }) % n }
+                s.tidying.menu = .Some(TreeMenu { chosen: .Some(next), path: m.path.clone(), folder: m.folder, x: m.x, y: m.y })
+            }
+        }
+        .Enter => { if s.tidying.menu is .Some(m) && m.chosen is .Some(at) { return s.act_on_folder(.Pick { at }) } }
+        .Pick { at } => {
+            let .Some(m) = std.mem.take(mut s.tidying.menu) else { return .None }
+            let (_, pick) = m.rows().get_cloned(at) ?? return .None
+            return match pick {
+                .NewNote | .NewCanvas => {
+                    s.tidying.asked = .Some(m.path.clone())
+                    .Some(.Ask { question: if pick is .NewNote { .New } else { .NewCanvas } })
+                }
+                .NewFolder => .Some(.Ask { question: .Folder { ask: .New { at: m.path.clone() } } })
+                .Rename => .Some(.Ask { question: if m.folder { .Folder { ask: .Rename { path: m.path.clone() } } } else { .Rename { path: m.path.clone() } } })
+                .Delete => .Some(.Ask { question: if m.folder { .Folder { ask: .Delete { path: m.path.clone() } } } else { .Delete { path: m.path.clone() } } })
+                .Tab => {
+                    s.stop_writing()
+                    s.open(m.path, "", true)
+                    s.drawer = false
+                    .None
+                }
+            }
+        }
+        .Over { path } => { s.tidying.over = path.clone() }
+        .Hold { path, x, y } => { s.tidying.held = .Some(Carried { path: path.clone(), x, y }) }
+        .Drag { x, y, top, from, to } => {
+            let .Some(h) = std.mem.take(mut s.tidying.held) else { return .None }
+            let moves = h.moves || std.f32.abs(x - h.x) > 6.0 || std.f32.abs(y - h.y) > 6.0
+            // Bases keep their names, and so their places.
+            if s.is_folder(h.path) || save.is_plain(h.path) { h.moves = moves && s.may_edit }
+            if h.moves {
+                h.x = x
+                h.y = y
+                h.into = if x < from || x > to { .None } else { s.folder_under(h.path, y - top) }
+            }
+            s.tidying.held = .Some(move h)
+        }
+        .Drop => {
+            let .Some(h) = std.mem.take(mut s.tidying.held) else { return .None }
+            let .Some(into) = h.into.clone() else { return .None }
+            let name = std.path.file_name(h.path) ?? return .None
+            let to = if into.is_empty() { name.clone() } else { "$into/$name" }
+            if s.taken(to, h.path) {
+                s.notice = "There is already something called $name in ${if into.is_empty() { s.title.clone() } else { into }}."
+                return .None
+            }
+            s.jobs.push(.Rename { from: h.path.clone(), to, undo: [] })
+        }
+        .LetGo => { s.tidying.held = .None }
+    }
+    .None
+}
+
+/// Whether another file or folder has this name. Capitals do not count, because most disks of a Mac do not see them.
+fn State.taken(s: State, to: str, but: str) -> bool {
+    let low = std.text.lower(to)
+    s.tree.entries.any({ e => e.path != but && std.text.lower(e.path) == low })
+}
+
+/// The folder at a height of the tree, for something that is held. Nothing when it would stay where it is.
+priv fn State.folder_under(s: State, held: str, y: f32) -> Option<str> {
+    if y > s.tree_view() { return .None }
+    let row = (y + ui.engine.points(s.tree.list.offset())) / s.tree_row()
+    let into = if y < 0.0 || row < 0.0 || row.to_u64() >= s.tree.rows.len() { "" } else {
+        let e = s.tree.entries[s.tree.rows[row.to_u64()]].clone()
+        if e.kind is .Folder { e.path.clone() } else { std.path.parent(e.path) ?? "" }
+    }
+    if into == (std.path.parent(held) ?? "") || lies_in(into, held) { .None } else { .Some(into) }
+}
+
+/// What the pointer does on a row of the tree.
+fn tree_input(s: State, row: u64, path: str, e: ui.InputEvent) -> ui.Reply<Msg> {
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    let moving = s.tidying.held is .Some(h) && h.moves
+    match e.kind {
+        .Down { button: .Left, .. } => .Send(.Folder { act: .Hold { path: path.clone(), x, y } })
+        .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: path.clone(), x, y } })
+        .Move => if s.tidying.held is .Some(_) {
+            let top = e.rect.y - row.to_f32() * e.rect.h + ui.engine.points(s.tree.list.offset())
+            .Send(.Folder { act: .Drag { x, y, top, from: e.rect.x, to: e.rect.x + e.rect.w } })
+        } else if s.tidying.over != path { .Send(.Folder { act: .Over { path: path.clone() } }) } else { .Pass }
+        .Leave => if s.tidying.over == path { .Send(.Folder { act: .Over { path: "" } }) } else { .Pass }
+        .Up { button: .Left } => if moving { .Send(.Folder { act: .Drop }) }
+            else if !is_inside(e.x, e.y, e.rect) { .Send(.Folder { act: .LetGo }) }
+            else if s.shows_dots(path) && e.x >= e.rect.w - DOTS { .Send(.Folder { act: .Open { path: path.clone(), x, y } }) }
+            else { .Send(.Row { row, tab: e.mods.cmd }) }
+        .Cancel => .Send(.Folder { act: .LetGo })
+        .Wheel { dy, .. } => .Send(.ScrollTree { dy })
+        _ => .Pass
+    }
+}
+
+/// Whether the row of a folder shows its button: under the pointer, and always where there may be none.
+fn State.shows_dots(s: State, path: str) -> bool { s.may_edit && (s.tidying.over == path || s.is_slim()) && !(s.tidying.held is .Some(h) && h.moves) && s.is_folder(path) }
+
+/// The button at the end of a row.
+fn draw_dots(width: f32, line: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+    for i in 0..3 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: width - DOTS / 2.0 - 6.0 + i.to_f32() * 5.0, y: line / 2.0 - 1.25, w: 2.5, h: 2.5 }, fill: rgb(look.color.muted), radius: 1.25 }) }
+}
+
+/// The button beside the vault's name, for a new note or folder.
+fn draw_plus(s: State, high: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let style = v.style(ui.Style { radius: s.look.space.row_corner, hover_bg: .Some(rgb(c.panel)) })
+    v.stack("plus", ui.Box { w: .Fixed(PLUS_WIDE), h: .Fixed(high), style }) { mut v =>
+        let (x, y) = (PLUS_WIDE / 2.0, high / 2.0)
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 6.0, y: y - 0.75, w: 12.0, h: 1.5 }, fill: rgb(c.muted) })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - 0.75, y: y - 6.0, w: 1.5, h: 12.0 }, fill: rgb(c.muted) })
+    }
+    v.on_input() { move e => match e.kind {
+        .Down { .. } => .Take
+        .Up { .. } => if is_inside(e.x, e.y, e.rect) { .Send(.Folder { act: .Open { path: "", x: e.rect.x, y: e.rect.y + e.rect.h + 4.0 } }) } else { .Take }
+        _ => .Pass
+    } }
+}
+
+const PLUS_WIDE: f32 = 28.0
+
+/// The menu, and what is being carried.
+fn draw_folders(s: State, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let size = theme.TextSize { size: look.text.section.size, line: TREE_MENU_LINE }
+    if s.tidying.held is .Some(h) && h.moves {
+        let name = file_title(h.path)
+        let where = match h.into { .Some(f) => if f.is_empty() { "to ${s.title}" } else { "to $f" }, .None => "" }
+        let w = std.num.min(s.kind.kit.width(name, size.size, .Bold) + (if where.is_empty() { 0.0 } else { s.kind.kit.width(where, size.size, .Body) + 8.0 }) + 28.0, s.width * 0.8)
+        let at = ui.Rect { x: std.num.min(h.x + 10.0, s.width - w - 4.0), y: std.num.min(h.y + 6.0, s.height - TREE_MENU_LINE), w, h: TREE_MENU_LINE }
+        v.stack("carried", around(at)) { mut v =>
+            v.stack("name", within(at, ui.StyleId.none())) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w, h: TREE_MENU_LINE }, fill: rgb(c.panel), radius: look.space.row_corner, border_w: look.space.rule, border_color: rgb(c.strong_rule) })
+                let long = s.kind.kit.width(name, size.size, .Bold)
+                let _ = v.paint_text(name, mark_at(10.0, w - 14.0, size, rgb(c.text), .Bold))
+                if !where.is_empty() { let _ = v.paint_text(where, mark_at(18.0 + long, std.num.max(w - long - 20.0, 1.0), size, rgb(c.muted), .Body)) }
+            }
+        }
+    }
+    let .Some(m) = s.tidying.menu else { return }
+    let rows = m.rows()
+    let h = rows.len().to_f32() * TREE_MENU_LINE + 2.0 * TREE_MENU_PAD
+    let at = ui.Rect { x: std.num.max(std.num.min(m.x, s.width - TREE_MENU_WIDE - 4.0), 4.0), y: std.num.max(std.num.min(m.y, s.height - h - 4.0), 4.0), w: TREE_MENU_WIDE, h }
+    let veil = v.style(ui.Style { overlay: true })
+    v.stack("tree-menu", ui.Box { h: .Fill, pad: ui.Insets { left: at.x, top: at.y }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let style = v.style(ui.Style { pad: ui.Insets.all(TREE_MENU_PAD), radius: look.space.corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.strong_rule)) })
+        v.col("box", within(at, style)) { mut v =>
+            for i in 0..rows.len() {
+                let row = v.style(ui.Style { radius: look.space.row_corner, bg: if m.chosen == .Some(i) { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+                v.stack("m$i", ui.Box { h: .Fixed(TREE_MENU_LINE), style: row }) { mut v =>
+                    let _ = v.paint_text(rows[i].0, mark_at(10.0, TREE_MENU_WIDE - 30.0, size, rgb(if rows[i].1 is .Delete { c.removed } else { c.text }), .Body))
+                    v.on_click(.Folder { act: .Pick { at: i } })
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.Folder { act: .Close }), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+/// The keys of the menu.
+fn folder_keys(mut v: ui.View<Msg>) {
+    let plain = ui.Mods {}
+    v.key(.Escape, plain, .Folder { act: .Close })
+    v.key(.Up, plain, .Folder { act: .Step { down: false } })
+    v.key(.Down, plain, .Folder { act: .Step { down: true } })
+    v.key(.Enter, plain, .Folder { act: .Enter })
+}
+
+/// Their rows in the palette.
+fn State.folder_commands(s: State) -> Vec<Command> {
+    let out = [command("New folder", "", .Ask { question: .Folder { ask: .New { at: s.new_place() } } })]
+    if s.tidying.chosen is .Some((f, _)) && s.is_folder(f) {
+        out.push(command("Rename or move the folder ${file_title(f)}", "", .Ask { question: .Folder { ask: .Rename { path: f.clone() } } }))
+        out.push(command("Delete the folder ${file_title(f)}", "", .Ask { question: .Folder { ask: .Delete { path: f.clone() } } }))
+    }
+    out
+}
+
+fn FolderAsk.first_text(a: FolderAsk) -> str {
+    match a {
+        .New { at } => if at.is_empty() { "" } else { "$at/" }
+        .Rename { path } => path.clone()
+        .Delete { .. } => ""
+    }
+}
+
+/// The title of the box and what stands below.
+fn State.folder_words(s: State, a: FolderAsk) -> (str, str) {
+    match a {
+        .New { .. } => ("New folder", "Enter makes it. With names in front, such as Projects/Boat, it goes there.")
+        .Rename { .. } => ("Rename or move this folder", s.rename_hint("folder"))
+        .Delete { path } => {
+            let n = s.lib.index.paths.filter({ p => lies_in(p, path) }).len()
+            ("Delete the folder ${file_title(path)}?", if n == 0 { "It has no notes. Enter moves it to .trash in the vault." } else { "Enter moves it to .trash in the vault, with the ${count_of(n, "file")} in it." })
+        }
+    }
+}
+
+/// What was typed as the path of a folder, or why it cannot be one.
+fn folder_from(text: str) -> Result<str, str> {
+    let name = text.trim()
+    while name.ends_with("/") { name = name[0..name.len() - 1].clone() }
+    if name.is_empty() { return .Err("Type a name.") }
+    match path_from("$name/n") { .Ok(p) => .Ok(p[0..p.len() - 5].clone()), .Err(why) => .Err(why) }
+}
+
+/// The box was answered. True when it may close.
+fn State.answer_folder(mut s: State, a: FolderAsk) -> bool {
+    if a is .Delete { .. } {
+        s.jobs.push(.Folder { ask: a.clone() })
+        return true
+    }
+    let was = match a { .Rename { path } => path.clone(), _ => "" }
+    let to = match folder_from(s.ask.text) {
+        .Ok(p) => p
+        .Err(why) => {
+            s.ask.trouble = why
+            return false
+        }
+    }
+    if to == was { return true }
+    if s.taken(to, was) {
+        s.ask.trouble = "There is already a folder or file with this name."
+        return false
+    }
+    if !was.is_empty() && lies_in(to, was) {
+        s.ask.trouble = "A folder cannot go into itself."
+        return false
+    }
+    s.jobs.push(if was.is_empty() { .Folder { ask: .New { at: to } } } else { .Rename { from: was, to, undo: [] } })
+    true
+}
+
+/// Up to so many notes of a folder that is thrown away can be brought back one by one. The trash has them all.
+const KEPT_OF_FOLDER: u64 = 200
+
+/// Makes a folder or throws one away. True when files changed.
+fn State.run_folder(mut s: State, a: FolderAsk) -> bool needs { save.Notes, vault.Files } {
+    if a is .New { at } {
+        let outcome = save.Notes.folder(at)
+        if !(outcome is .Done) {
+            s.say_failed("Cannot make this folder", outcome)
+            return false
+        }
+        s.refresh(vault.list_all(s.lib.root))
+        if s.tree.find(at) is .Some(e) {
+            s.tree.reveal(e)
+            s.follow_tree()
+            s.tidying.chosen = .Some((at.clone(), s.path()))
+        }
+        s.touched = true
+        return true
+    }
+    let .Delete { path } = a else { return false }
+    let open = s.open_in(path)
+    let waits = false
+    for p in open { if s.waits_for(p) { waits = true } }
+    if waits {
+        s.jobs.push(.Folder { ask: a.clone() })
+        return false
+    }
+    for p in open {
+        if s.is_settled(p) { continue }
+        s.notice = "${file_title(p)} has changes that are not saved yet, so the folder was not deleted."
+        return false
+    }
+    let kept: u64 = 0
+    for p in s.notes() {
+        if !lies_in(p, path) || kept >= KEPT_OF_FOLDER { continue }
+        kept += 1
+        if vault.read_note(s.lib.root, p) is .Ok(text) { let _ = save.Notes.keep(p, text) }
+    }
+    let outcome = save.Notes.trash_folder(path)
+    if !(outcome is .Done) {
+        s.say_failed("Cannot delete this folder", outcome)
+        return false
+    }
+    for p in open { s.forget(p) }
+    s.tidying.chosen = .None
+    s.refresh(vault.list_all(s.lib.root))
+    s.notice = "${file_title(path)} is in the folder .trash now."
+    true
+}
+
+/// The files in `folder` that have a tab or a draft.
+fn State.open_in(s: State, folder: str) -> Vec<str> {
+    let out: Vec<str> = [d.path.clone() for d in s.drafts if d.card is .None && lies_in(d.path, folder)]
+    for t in s.pane.tabs { if lies_in(t.path, folder) && !out.contains(t.path) { out.push(t.path.clone()) } }
+    if s.other is .Some(o) { for t in o.tabs { if lies_in(t.path, folder) && !out.contains(t.path) { out.push(t.path.clone()) } } }
+    out
+}
+
+/// Brings up a moment for a picture.
+fn State.show_folders(mut s: State, name: str) -> bool {
+    match name {
+        "newfolder" => s.ask(.Folder { ask: .New { at: "Projects" } })
+        "deletefolder" => s.ask(.Folder { ask: .Delete { path: "Projects" } })
+        "treemenu" => { let _ = s.act_on_folder(.Open { path: "Projects", x: 90.0, y: 90.0 }) }
+        _ => return false
+    }
+    true
+}

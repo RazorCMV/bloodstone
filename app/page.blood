@@ -25,7 +25,10 @@ pub fn Library.path_for(lib: Library, name: str, from: str) -> Option<str> {
 /// A group of blocks that came from the note at `path`.
 priv struct Source { group: u64, path: str }
 
-pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = [] }
+pub struct Page { path: str = "", note: note.Note = note.Note {}, sources: Vec<Source> = [], asks: Vec<Asked> = [], ticks: Vec<TickSpot> = []
+    /// The block with the cursor, and where each byte of its text stands in the file.
+    live: Option<(u64, Vec<u64>)> = .None
+}
 
 /// The note a block was written in.
 pub fn Page.path_of(p: Page, block: u64) -> str {
@@ -194,7 +197,7 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>) -> Page needs { vault.Files } {
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None) -> Page needs { vault.Files } {
     let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front } }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
@@ -224,6 +227,24 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
         if i == n.blocks.len() { break }
         if raw is .Some(_) && i >= from && i < to { continue }
         let b = n.blocks[i].clone()
+        if live is .Some(l) && l.block == i {
+            if l.above is .Some(text) {
+                let first = b.clone()
+                first.kind = .Para
+                first.text = text.clone()
+                check_links(mut first.text, path, lib)
+                page.note.blocks.push(move first)
+                b.depth += 1
+                b.tight = true
+            }
+            b.kind = l.kind
+            b.marker = l.marker
+            b.text = l.text.clone()
+            check_links(mut b.text, path, lib)
+            page.live = .Some((page.note.blocks.len(), l.places.clone()))
+            page.note.blocks.push(move b)
+            continue
+        }
         check_links(mut b.text, path, lib)
         for c in mut b.cells { check_links(mut c, path, lib) }
         if is_query(b) {

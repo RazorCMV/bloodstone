@@ -40,6 +40,7 @@ fn State.extract(mut s: State, path: str, to: str, embed: bool) -> bool needs { 
     if s.path() != path || s.pane.reader.page.path != path { return false }
     let i = s.open_draft() ?? return false
     let end = s.drafts[i].line_break()
+    let _ = save.Notes.folder(std.path.parent(to) ?? "")
     let outcome = save.Notes.create(to, "${text.trim()}$end")
     if !(outcome is .Done) {
         s.say_failed("Cannot make this note", outcome)

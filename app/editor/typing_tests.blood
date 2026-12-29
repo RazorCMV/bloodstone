@@ -25,44 +25,45 @@ fn turn(mut s: State) needs { vault.Files, Ruler, Board } {
     s.prepare()
 }
 
-priv fn act(mut s: State, op: Op) needs { vault.Files, Ruler, Board } {
+fn act(mut s: State, op: Op) needs { vault.Files, Ruler, Board } {
     let _ = update(mut s, .Edit { op: op.clone() }, ui.Cmds.new<Msg>())
     turn(mut s)
 }
 
-priv fn draft_text(s: State) -> str { s.drafts[s.open_draft() ?? 0].doc.to_str() }
+fn draft_text(s: State) -> str { s.drafts[s.open_draft() ?? 0].doc.to_str() }
 
-priv fn caret(s: State) -> u64 { s.drafts[s.open_draft() ?? 0].sel.caret }
+fn caret(s: State) -> u64 { s.drafts[s.open_draft() ?? 0].sel.caret }
 
 /// What stands in the file from the cursor on.
-priv fn ahead(s: State, n: u64) -> str {
+fn ahead(s: State, n: u64) -> str {
     let t = draft_text(s)
     t[caret(s)..std.num.min(caret(s) + n, t.len())].clone()
 }
 
 /// The point on the note's view where `words` start.
-priv fn spot_of(mut s: State, words: str) -> (f32, f32) needs { Ruler } {
+fn spot_of(mut s: State, words: str) -> (f32, f32) needs { Ruler } {
     let t = draft_text(s)
     let at = try { t.find_from(words, 0)? } catch { std.NotFound { .. } => 0 }
     let p = s.pane.reader.point_of(at, t, s.pics, s.kind, s.look) ?? Point { row: 0, field: 0, line: 0, x: 0.0, y: 0.0, h: 0.0 }
     (p.x, ui.engine.points(s.pane.reader.list.rows.top(p.row) - s.pane.reader.list.offset()) + p.y + p.h / 2.0)
 }
 
-priv fn tap(mut s: State, words: str, clicks: u32) needs { vault.Files, Ruler, Board } {
+fn tap(mut s: State, words: str, clicks: u32) needs { vault.Files, Ruler, Board } {
     let (x, y) = spot_of(mut s, words)
     act(mut s, .Press { x: x + 1.0, y, clicks, extend: false })
     act(mut s, .Release)
 }
 
-test "a click puts the cursor at the clicked letter, and only that block turns raw" {
+test "a click puts the cursor at the clicked letter, and only that block opens" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let s = desk(NOTE)
         turn(mut s)
         for words in ["Title", "bold", "paragraph.", "of two", "task", "item", "x1", "y1", "code()", "last"] {
             tap(mut s, words, 1)
             assert ahead(s, words.len()) == words
-            assert s.pane.reader.page.note.blocks.filter() { b => b.kind is .Raw { .. } }.len() == 1
-            // The same click again, now on raw text, changes nothing.
+            let raw = s.pane.reader.page.note.blocks.filter() { b => b.kind is .Raw { .. } }.len()
+            assert raw == (if words == "x1" || words == "y1" { 1 } else { 0 }) && (raw == 1) != (s.pane.reader.page.live is .Some(_))
+            // The same click again, now with its signs on show, changes nothing.
             tap(mut s, words, 1)
             assert ahead(s, words.len()) == words
             assert s.pane.reader.caret is .Some(_)
@@ -166,8 +167,8 @@ test "text can be chosen across blocks, and is copied as Markdown" {
         act(mut s, .Release)
         let i = s.open_draft() ?? 9
         assert s.drafts[i].selected() == "first **bold** paragraph.\n\nSecond paragraph\nof two lines.\n\n- [ ] task\n- "
-        // One box each for the raw paragraph, the formatted one, which fits on a line, and the task.
-        assert [s.pane.reader.page.note.blocks[s.pane.reader.rows[m.row].block].text.plain.clone() for m in s.pane.reader.glow] == ["The first **bold** paragraph.", "Second paragraph of two lines.", "task"]
+        // One box for each line that is on show.
+        assert [s.pane.reader.page.note.blocks[s.pane.reader.rows[m.row].block].text.plain.clone() for m in s.pane.reader.glow] == ["The first bold paragraph.", "Second paragraph\nof two lines.", "Second paragraph\nof two lines.", "task"]
         act(mut s, .Paste)
         assert draft_text(s).starts_with("# Title\n\nThe pasted\ntextitem\n")
         act(mut s, .Undo)
@@ -301,10 +302,10 @@ test "a click in the tree gives the note its formatted look back" {
         let s = desk("**One**")
         turn(mut s)
         act(mut s, .Begin)
-        assert s.pane.reader.page.note.blocks[0].kind is .Raw { .. }
+        assert s.pane.reader.page.note.blocks[0].text.plain == "**One**"
         let _ = update(mut s, .Row { row: 0, tab: false }, ui.Cmds.new<Msg>())
         turn(mut s)
-        assert !s.pane.editing && s.pane.reader.page.note.blocks[0].kind is .Para && s.tree.open_folders() == ["sub"]
+        assert !s.pane.editing && s.pane.reader.page.note.blocks[0].text.plain == "One" && s.tree.open_folders() == ["sub"]
     }
 }
 
