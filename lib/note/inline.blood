@@ -55,7 +55,8 @@ priv fn Builder.take(mut b: Builder, x: md.Inline) {
         .Close { tag } => match tag { .Strong => { b.bold -= 1 }, .Em => { b.italic -= 1 }, .Del => { b.strike -= 1 } }
         .Link { dest, .. } | .Image { dest, .. } => { b.link = .Web { url: std.text.from_utf8_lossy(dest) } }
         .EndLink | .EndImage => { b.link = .None }
-        .Break { kind } => b.out.push_byte(if kind is .Hard { '\n' } else { ' ' })
+        // As in Obsidian, a new line in the file is a new line on the page.
+        .Break { .. } => b.out.push_byte('\n')
     }
 }
 

@@ -258,6 +258,11 @@ pub fn Placed.point_of(p: Placed, text: str, at: u64, width: |str, f32, Face| ->
         if p.runs[i].start.to_u64() > at { break }
         found = .Some(i)
     }
+    // An empty line has no run of its own.
+    let (from, on) = if found is .Some(i) { (p.runs[i].end.to_u64(), p.runs[i].line.to_u64()) } else { (0u64, 0u64) }
+    let down: u64 = 0
+    for i in from..std.num.min(at, text.len()) { if text.byte(i) == '\n' { down += 1 } }
+    if down > 0 && on + down < p.lines { return (0.0, on + down) }
     let .Some(i) = found else { return (0.0, 0) }
     let r = p.runs[i]
     let to = std.num.min(at, r.end.to_u64())
@@ -270,7 +275,15 @@ pub fn Placed.point_of(p: Placed, text: str, at: u64, width: |str, f32, Face| ->
 /// The byte of `text` that is nearest to `x` on a line.
 pub fn Placed.byte_near(p: Placed, text: str, x: f32, line: u64, width: |str, f32, Face| -> f32 from { width }) -> u64 {
     let (from, to) = p.runs_between(line, line + 1)
-    if from == to { return p.byte_at(line) }
+    if from == to {
+        // An empty line: its place is behind the line breaks above it.
+        let (at, on) = if from > 0 { (p.runs[from - 1].end.to_u64(), p.runs[from - 1].line.to_u64()) } else { (0u64, 0u64) }
+        while on < line && at < text.len() {
+            if text.byte(at) == '\n' { on += 1 }
+            at += 1
+        }
+        return at
+    }
     let i = from
     while i + 1 < to && x >= p.runs[i].x + p.runs[i].w { i += 1 }
     let r = p.runs[i]
