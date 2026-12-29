@@ -85,6 +85,7 @@ pub enum Msg {
     FindClose
     /// Changes in many notes at once.
     Sweep { act: SweepAct }
+    Vault { act: VaultAct }
     /// Shows or hides the properties of notes.
     Props
     /// Something done to the text. It waits until the next frame, because it may need to know where letters are.
@@ -151,6 +152,7 @@ pub struct State {
     quick: Quick = Quick {}
     find: Find = Find {}
     sweep: Sweep = Sweep {}
+    tools: Tools = Tools {}
     /// The picture that fills the window.
     large: Option<draw.Drawing> = .None
     /// The text of all notes, once something was searched.
@@ -466,7 +468,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.find.check = true
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
-    s.tree = Tree.new(move all.entries)
+    s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
     s.fit_tree()
@@ -530,7 +532,7 @@ pub fn State.to_save(mut s: State) -> state.Saved {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
     }
     state.Saved {
-        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, props: s.props, still: s.pics.still
+        width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, props: s.props, still: s.pics.still, order: s.tools.order.word()
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
@@ -552,6 +554,8 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.sections = saved.sections
     s.props = saved.props
     s.pics.still = saved.still
+    s.tools.order = vault.order_from(saved.order)
+    if s.tools.order != .Name { s.jobs.push(.Vault { job: .Sort }) }
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
@@ -596,7 +600,7 @@ priv fn State.show_props(mut s: State) {
 
 priv fn State.pick(mut s: State, hit: u64) {
     s.quick.on = false
-    if s.quick.hits.get_cloned(hit) is .Some(p) { s.open(p, "", s.quick.tab) }
+    if s.quick.hits.get_cloned(hit) is .Some(p) { if s.tools.merge.is_empty() { s.open(p, "", s.quick.tab) } else { s.pick_merge(p) } }
 }
 
 pub fn update(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -781,13 +785,17 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.looks.on = false
             s.quick.commands = false
             s.quick.tab = false
+            s.tools.merge = ""
             s.search("")
             cmds.focus(quick_field())
         }
         .QuickType { text } => { if s.quick.commands { s.search_commands(text) } else { s.search(text) } }
         .QuickStep { down } => s.quick.step(down)
         .QuickPick { hit } => {
-            if !s.quick.commands { s.pick(hit) } else if s.command_for(hit) is .Some(what) {
+            if !s.quick.commands {
+                s.pick(hit)
+                if s.ask.on is .Some(_) { cmds.focus(ui.Id.none()) }
+            } else if s.command_for(hit) is .Some(what) {
                 s.quick.on = false
                 if s.pane.editing { cmds.focus(s.note_field()) }
                 return take(mut s, what.clone(), move cmds)
@@ -803,6 +811,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.graph.on = false
             s.looks.on = false
             s.sweep.on = false
+            s.tools.unused.on = false
             s.find.on = true
             s.find.check = true
             cmds.focus(find_field())
@@ -820,6 +829,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.find.scroll(dy, n)
         }
         .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
+        .Vault { act } => { if s.act_on_vault(act) is .Some(id) { cmds.focus(id) } }
         .FindPick { row } => s.pick_found(row)
         .FindEnter => {
             let row = s.find.chosen
@@ -856,7 +866,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             if s.may_edit {
                 s.quick.on = false
                 s.find.on = false
-                let typed = !(question is .Delete { .. })
+                let typed = !question.is_still()
                 s.ask(question)
                 cmds.focus(if typed { ask_field() } else { ui.Id.none() })
             }
@@ -933,6 +943,16 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'h' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
         v.key(.Char { ch: 'H' }, ctrl_shift, .Sweep { act: .Open { kind: .Words } })
     }
+    // A box that asks may lie over this panel, and then the keys are its own.
+    if s.find.on && s.tools.unused.on && s.ask.on is .None {
+        v.key(.Escape, plain, .FindClose)
+        v.key(.Up, plain, unused(.Step { down: false }))
+        v.key(.Down, plain, unused(.Step { down: true }))
+        v.key(.Space, plain, unused(.TickHere))
+        v.key(.Enter, plain, unused(.ShowHere))
+        v.key(.Delete, plain, unused(.Throw))
+        return
+    }
     if s.find.on && s.sweep.on {
         v.key(.Escape, plain, .FindClose)
         return
@@ -995,6 +1015,8 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })
+        v.key(.Char { ch: 'n' }, ctrl_shift, .Ask { question: .Capture })
+        v.key(.Char { ch: 'N' }, ctrl_shift, .Ask { question: .Capture })
         let here = s.path()
         if !here.is_empty() && s.pane.reader.page.path == here {
             v.key(.Char { ch: ';' }, ctrl, .Ask { question: .NewProperty })

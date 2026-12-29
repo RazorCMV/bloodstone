@@ -89,6 +89,7 @@ pub fn State.keep_step(mut s: State) needs { vault.Files } {
 /// The pictures on both sides.
 pub fn State.pictures(s: State) -> Vec<str> {
     let out = s.pane.reader.pictures()
+    if s.peek() is .Some(p) { out.push(p) }
     if s.other is .Some(o) { for p in o.reader.pictures() { if !out.contains(p) { out.push(p.clone()) } } }
     out
 }

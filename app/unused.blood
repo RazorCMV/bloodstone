@@ -1,0 +1,427 @@
+/// Attachments that nothing uses, and notes that have no links. They can be moved to the vault's `.trash`.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum UnusedRow { Files, File { at: u64 }, Notes, Note { at: u64 } }
+
+@derive(Eq, Show)
+pub enum UnusedAct { Open, Tick { row: u64 }, TickHere, Step { down: bool }, Scroll { dy: f32 }, Show { row: u64 }, ShowHere, Throw }
+
+/// The search for them, a part of it for each frame.
+pub struct Hunt {
+    index: index.Index = index.Index {}
+    notes: u64 = 0
+    /// Attachments, by their place in `index`, and the names a text may have for them.
+    files: Vec<(u64, Vec<str>)> = []
+    /// What has a link, by the same places.
+    linked: std.Map<u64, bool> = std.Map.new()
+    /// Canvases and the like, which are read as text.
+    boards: Vec<str> = []
+    at: u64 = 0
+    odd: Vec<str> = []
+}
+
+pub struct Unused {
+    on: bool = false
+    hunt: Option<Hunt> = .None
+    /// The state of the notes this was found for.
+    rev: Option<u64> = .None
+    files: Vec<str> = []
+    notes: Vec<str> = []
+    rows: Vec<UnusedRow> = []
+    ticked: std.Map<str, bool> = std.Map.new()
+    /// What cannot be read, so that nobody knows what it uses.
+    odd: Vec<str> = []
+    chosen: u64 = 0
+    top: u64 = 0
+}
+
+/// The largest canvas that is looked through.
+const BOARD_BYTES: u64 = 16 * 1024 * 1024
+/// How much text is compared between two frames.
+const HUNT_AT_ONCE: u64 = 24 * 1024 * 1024
+
+/// The parts of a file's name that must stand in a text which uses it. A Mac may write an accent as a letter of its own, and a note
+/// not, so only what is the same in both counts: too few parts at worst hide an unused file, and never the other way round.
+fn name_parts(path: str) -> Vec<str> {
+    let name = std.text.ascii_lower_str(std.path.file_name(path) ?? path)
+    let accents = false
+    // Signs from these ranges are never written in two ways: Chinese characters and emoji.
+    for i in 0..name.len() { let c = name.byte(i); if c >= 0xc0 && !(c >= 0xe4 && c <= 0xe9) && c < 0xf0 { accents = true } }
+    if !accents { return [name] }
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..=name.len() {
+        if i < name.len() && name.byte(i) < 128 { continue }
+        // The letter in front may carry the accent.
+        let end = if i < name.len() && i > from { i - 1 } else { i }
+        if end > from { out.push(name[from..end].clone()) }
+        from = i + 1
+        while from < name.len() && name.byte(from) >= 128 { from += 1 }
+    }
+    out
+}
+
+/// Whether `name` stands in `text`, and not only as the end of a longer name.
+fn names_file(text: str, name: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let i = try { text.find_from(name, at)? } catch { std.NotFound { .. } => return false }
+        if i == 0 || !(std.text.is_ascii_alnum(text.byte(i - 1)) || text.byte(i - 1) >= 128 || text.byte(i - 1) == '_' || text.byte(i - 1) == '-') { return true }
+        at = i + name.len()
+    }
+    false
+}
+
+priv fn mentions(low: str, spaced: str, parts: Vec<str>) -> bool {
+    if parts.len() == 1 { return names_file(low, parts[0]) || (!spaced.is_empty() && names_file(spaced, parts[0])) }
+    for p in parts { if !low.contains(p) && !spaced.contains(p) { return false } }
+    true
+}
+
+fn Hunt.new(all: vault.Listing) -> Hunt {
+    let paths = [e.path.clone() for e in all.entries if e.kind is .Note]
+    let h = Hunt { notes: paths.len() }
+    for p in all.pictures { paths.push(p.clone()) }
+    for p in all.others { paths.push(p.clone()) }
+    for i in h.notes..paths.len() {
+        let low = std.text.lower(paths[i])
+        if low.ends_with(".canvas") || low.ends_with(".base") || low.ends_with(".excalidraw") || low.ends_with(".html") || low.ends_with(".css") { h.boards.push(paths[i].clone()) }
+        if save.is_attachment(paths[i]) { h.files.push((i, name_parts(paths[i]))) }
+    }
+    h.index = index.Index.new(paths)
+    h
+}
+
+/// Takes in what one text uses.
+priv fn Hunt.look(mut h: Hunt, path: str, low: str, links: Vec<str>) {
+    for l in links {
+        let to = h.index.find(l, path) ?? continue
+        if h.index.paths[to] == path { continue }
+        h.linked.insert(to, true)
+        if to < h.notes && h.index.find(path, "") is .Some(me) && h.index.paths[me] == path { h.linked.insert(me, true) }
+    }
+    let spaced = if low.contains("%20") { low.replace("%20", " ") } else { "" }
+    for i in 0..h.files.len() { if !h.linked.contains(h.files[i].0) && mentions(low, spaced, h.files[i].1) { h.linked.insert(h.files[i].0, true) } }
+}
+
+/// Goes on looking. True when there is more to do. The books must be up to date.
+priv fn State.hunt_on(mut s: State, mut h: Hunt) -> bool needs { vault.Files } {
+    let work: u64 = 0
+    while work < HUNT_AT_ONCE {
+        if h.at < s.books.docs.len() {
+            let path = s.books.docs[h.at].path.clone()
+            let low = s.books.docs[h.at].low.clone()
+            // A note that is no text is in the books as an empty one.
+            if low.is_empty() && vault.read_note(s.lib.root, path) is .Err(_) {
+                h.odd.push(path.clone())
+                if h.index.find(path, "") is .Some(me) { h.linked.insert(me, true) }
+            }
+            let links = s.books.docs[h.at].links.clone()
+            h.look(path, low, links)
+            work += (low.len() + 200) * (h.files.len() + 1)
+        } else if h.at < s.books.docs.len() + h.boards.len() {
+            let path = h.boards[h.at - s.books.docs.len()].clone()
+            match read_board(s.lib.root, path) {
+                .Some(text) => {
+                    h.look("", std.text.ascii_lower_str(text), index.links_in(text))
+                    // A canvas names a note by its path.
+                    for i in 0..h.notes { if !h.linked.contains(i) && names_file(text, std.path.file_name(h.index.paths[i]) ?? "\n") { h.linked.insert(i, true) } }
+                    work += (text.len() + 200) * (h.files.len() + h.notes + 1)
+                }
+                .None => h.odd.push(path)
+            }
+        } else { return false }
+        h.at += 1
+    }
+    true
+}
+
+priv fn read_board(root: str, path: str) -> Option<str> needs { vault.Files } {
+    try { .Some(std.text.from_utf8(vault.Files.read_small("$root/$path", BOARD_BYTES)?.view_of().to_vec())?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+/// Looks for them, before a frame. True when there is more to do.
+fn State.run_unused(mut s: State) -> bool needs { vault.Files } {
+    if s.read_books() { return true }
+    s.sync_books()
+    if s.tools.unused.rev == .Some(s.books.rev) { return false }
+    let taken: Option<Hunt> = .None
+    std.mem.swap(mut taken, mut s.tools.unused.hunt)
+    let h = match move taken { .Some(h) => move h, .None => Hunt.new(vault.list_all(s.lib.root)) }
+    if s.hunt_on(mut h) {
+        s.tools.unused.hunt = .Some(move h)
+        return true
+    }
+    s.tools.unused.rev = .Some(s.books.rev)
+    s.end_hunt(move h)
+    false
+}
+
+priv fn State.end_hunt(mut s: State, move h: Hunt) {
+    s.tools.unused.files = [h.index.paths[f.0].clone() for f in h.files if !h.linked.contains(f.0)]
+    s.tools.unused.odd = h.odd.clone()
+    // Templates have no links and are used all the same.
+    let homes = [s.vault.day.template.clone(), s.vault.week.template.clone(), s.vault.unique.template.clone()]
+    let notes: Vec<str> = []
+    for i in 0..h.notes {
+        let p = h.index.paths[i].clone()
+        let form = (!s.vault.templates.is_empty() && p.starts_with("${s.vault.templates}/")) || homes.any({ t => p == t || p == "$t.md" })
+        if !form && !h.linked.contains(i) { notes.push(p) }
+    }
+    s.tools.unused.notes = move notes
+    let rows: Vec<UnusedRow> = []
+    if !s.tools.unused.files.is_empty() {
+        rows.push(.Files)
+        for i in 0..s.tools.unused.files.len() { rows.push(.File { at: i }) }
+    }
+    if !s.tools.unused.notes.is_empty() {
+        rows.push(.Notes)
+        for i in 0..s.tools.unused.notes.len() { rows.push(.Note { at: i }) }
+    }
+    s.tools.unused.rows = move rows
+    s.tools.unused.chosen = std.num.min(s.tools.unused.chosen, std.num.max(s.tools.unused.rows.len(), 1) - 1)
+    s.tools.unused.top = std.num.min(s.tools.unused.top, s.tools.unused.chosen)
+    if s.tools.unused.chosen == 0 && s.tools.unused.rows.len() > 1 { s.tools.unused.chosen = 1 }
+    s.want_peek()
+}
+
+/// The file a row stands for.
+priv fn Unused.path_at(u: Unused, row: u64) -> Option<str> {
+    match u.rows.get_cloned(row) ?? return .None {
+        .File { at } => u.files.get_cloned(at)
+        .Note { at } => u.notes.get_cloned(at)
+        _ => .None
+    }
+}
+
+/// All that is ticked and still in the list.
+fn Unused.ticks(u: Unused) -> Vec<str> {
+    let out = [p.clone() for p in u.files if u.ticked.contains(p)]
+    for p in u.notes { if u.ticked.contains(p) { out.push(p.clone()) } }
+    out
+}
+
+/// The picture of the chosen row, which is shown beside the list.
+fn State.peek(s: State) -> Option<str> {
+    if !(s.find.on && s.tools.unused.on) { return .None }
+    let p = s.tools.unused.path_at(s.tools.unused.chosen) ?? return .None
+    if vault.is_picture(p) { .Some(p) } else { .None }
+}
+
+priv fn State.want_peek(mut s: State) { if s.peek() is .Some(p) { s.pics.want(p) } }
+
+fn State.unused_rows(s: State) -> u64 {
+    std.num.max((std.num.max(s.height * 0.8 - 2.0 * s.look.text.hit.line - 2.0 * s.look.space.quick_pad, 0.0) / s.look.text.found.line).to_u64(), 3)
+}
+
+fn State.act_on_unused(mut s: State, act: UnusedAct) -> Option<ui.Id> {
+    let shown = s.unused_rows()
+    let n = s.tools.unused.rows.len()
+    match act {
+        .Open => {
+            if !s.may_edit { return .None }
+            s.quick.on = false
+            s.graph.on = false
+            s.looks.on = false
+            s.git.on = false
+            s.sweep.on = false
+            // Files may have come or gone without a change in the notes.
+            s.tools.unused = Unused { on: true }
+            s.find.on = true
+            s.find.check = true
+            return .Some(ui.Id.none())
+        }
+        .Tick { row } => {
+            s.tools.unused.chosen = row
+            s.tick_unused(row)
+        }
+        .TickHere => s.tick_unused(s.tools.unused.chosen)
+        .Step { down } => {
+            if n == 0 { return .None }
+            let c = s.tools.unused.chosen
+            s.tools.unused.chosen = if down { std.num.min(c + 1, n - 1) } else { c - std.num.min(c, 1) }
+            if s.tools.unused.chosen < s.tools.unused.top { s.tools.unused.top = s.tools.unused.chosen }
+            if s.tools.unused.chosen >= s.tools.unused.top + shown { s.tools.unused.top = s.tools.unused.chosen + 1 - shown }
+        }
+        .Scroll { dy } => {
+            let by = std.num.max((std.f32.abs(dy) / 30.0).to_u64(), 1)
+            s.tools.unused.top = if dy > 0.0 { std.num.min(s.tools.unused.top + by, n - std.num.min(shown, n)) } else { s.tools.unused.top - std.num.min(by, s.tools.unused.top) }
+        }
+        .Show { row } => {
+            s.tools.unused.chosen = row
+            if s.tools.unused.rows.get_cloned(row) is .Some(.Note { at }) {
+                let path = s.tools.unused.notes[at].clone()
+                s.find.on = false
+                s.stop_writing()
+                s.open(path, "", false)
+            } else if s.tools.unused.rows.get_cloned(row) is .Some(.Files) || s.tools.unused.rows.get_cloned(row) is .Some(.Notes) { s.tick_unused(row) }
+        }
+        .ShowHere => return s.act_on_unused(.Show { row: s.tools.unused.chosen })
+        .Throw => {
+            let paths = s.tools.unused.ticks()
+            if !paths.is_empty() { s.ask(.Throw { paths }) }
+        }
+    }
+    s.want_peek()
+    .None
+}
+
+/// Ticks a row or takes the tick away; a heading does it for all below it.
+priv fn State.tick_unused(mut s: State, row: u64) {
+    let r = s.tools.unused.rows.get_cloned(row) ?? return
+    let all: Vec<str> = match r {
+        .Files => s.tools.unused.files.clone()
+        .Notes => s.tools.unused.notes.clone()
+        _ => match s.tools.unused.path_at(row) { .Some(p) => [p], .None => [] }
+    }
+    let on = !all.all({ p => s.tools.unused.ticked.contains(p) })
+    for p in all { if on { s.tools.unused.ticked.insert(p.clone(), true) } else { let _ = s.tools.unused.ticked.remove(p) } }
+}
+
+/// Moves files to `.trash`, but none that got a link since the list was made.
+fn State.throw_away(mut s: State, paths: Vec<str>) -> bool needs { save.Notes, vault.Files } {
+    let waits = false
+    for p in paths { if s.waits_for(p) { waits = true } }
+    if waits {
+        s.jobs.push(.Vault { job: .Throw { paths: paths.clone() } })
+        return false
+    }
+    s.find.used = s.now
+    s.find.check = true
+    s.tools.unused.rev = .None
+    s.tools.unused.hunt = .None
+    while s.run_unused() {}
+    let (gone, kept): (Vec<str>, Vec<str>) = ([], [])
+    let why = ""
+    for p in paths {
+        if !(s.tools.unused.files.contains(p) || s.tools.unused.notes.contains(p)) || !s.is_settled(p) {
+            kept.push(p.clone())
+            continue
+        }
+        match save.Notes.trash(p) {
+            .Done => gone.push(p.clone())
+            .Failed { why: w } => {
+                why = " (${w})"
+                kept.push(p.clone())
+            }
+            _ => kept.push(p.clone())
+        }
+    }
+    for p in gone {
+        let _ = s.tools.unused.ticked.remove(p)
+        if !save.is_attachment(p) { s.forget(p) }
+    }
+    s.heard(gone)
+    s.tools.unused.rev = .None
+    s.refresh(vault.list_all(s.lib.root))
+    let told = "Moved ${count_of(gone.len(), "file")} to the folder .trash in the vault."
+    s.notice = if kept.is_empty() { told } else { "$told Left where they are, because something uses them now or they cannot be moved$why: ${some_names(kept)}." }
+    !gone.is_empty()
+}
+
+fn draw_unused(s: State, mut v: ui.View<Msg>) {
+    let u = s.tools.unused
+    let look = s.look
+    let c = look.color
+    let sp = look.space
+    let wide = s.find_width()
+    let inner = wide - 2.0 * sp.quick_pad
+    let line = look.text.hit.line
+    let peek = if inner > 620.0 && u.rows.len() > 0 && !u.files.is_empty() { 260.0 } else { 0.0 }
+    let veil = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(c.ground, 0.62)), opacity: s.risen(), transition: .Curve(gentle(look)), animate: true })
+    v.col("unused", ui.Box { h: .Fill, pad: ui.Insets { left: (s.width - wide) / 2.0, top: s.height * 0.08 }, style: veil }) { mut v =>
+        draw_keys(s, mut v)
+        let box = v.style(ui.Style {
+            pad: ui.Insets.all(sp.quick_pad), radius: sp.quick_corner, bg: .Some(rgb(c.panel)), border_w: sp.rule, border: .Some(rgb(c.strong_rule))
+            enter_dy: -sp.quick_drop, transition: .Curve(gentle(look)), animate: true
+        })
+        v.col("box", ui.Box { w: .Fixed(wide), style: box }) { mut v =>
+            v.stack("title", ui.Box { h: .Fixed(line) }) { mut v => let _ = v.paint_text(if inner > 460.0 { "Unused attachments and notes without links" } else { "Unused files and lone notes" }, mark_at(12.0, inner - 24.0, look.text.hit, rgb(c.text), .Bold)) }
+            let end = std.num.min(u.top + s.unused_rows(), u.rows.len())
+            // High enough for the picture, also beside a short list.
+            let least = if peek > 0.0 { 8u64 } else { 0u64 }
+            let h = std.num.max(end - u.top, least).to_f32() * look.text.found.line
+            v.row("middle", ui.Box { h: .Fixed(h) }) { mut v =>
+                v.col("list", ui.Box { w: .Fixed(inner - peek), h: .Fill }) { mut v => for i in u.top..end { draw_unused_row(s, i, inner - peek, mut v) } }
+                if peek > 0.0 { draw_peek(s, peek, h, mut v) }
+            }
+            v.stack("foot", ui.Box { h: .Fixed(line) }) { mut v =>
+                let n = u.ticks().len()
+                let (told, bad) = if u.rev is .None { ("Looking through the notes…", false) } else if !u.odd.is_empty() { ("${some_names(u.odd)} cannot be read, so what is used there is not known.", true) } else if u.rows.is_empty() { ("Everything is used, and every note has a link.", false) } else { ("Space ticks, Enter opens a note.", false) }
+                let button: f32 = 124.0
+                let _ = v.paint_text(s.kind.kit.cut(told, look.text.small.size, .Body, inner - button - 32.0), mark_at(12.0, inner - button - 28.0, theme.TextSize { size: look.text.small.size, line }, rgb(if bad { c.removed } else { c.muted }), .Body))
+                let at = ui.Rect { x: inner - button - 4.0, y: 4.0, w: button, h: line - 8.0 }
+                let style = v.style(ui.Style { radius: sp.row_corner, bg: .Some(rgb(if n > 0 { c.blue } else { c.chosen })), transition: .Curve(gentle(look)), animate: true })
+                v.stack("go", around(at)) { mut v =>
+                    v.stack("on", within(at, style)) { mut v =>
+                        let _ = v.paint_text(if n > 0 { "Move $n to trash" } else { "Move to trash" }, mark_to(0.0, at.w, theme.TextSize { size: look.text.small.size, line: at.h }, rgb(if n > 0 { c.on_blue } else { c.muted }), .Bold, .Center))
+                        v.on_click(.Vault { act: .Unused { act: .Throw } })
+                    }
+                }
+            }
+        }
+        v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.Vault { act: .Unused { act: .Scroll { dy } } }), _ => .Pass } }
+    }
+    v.on_input() { move e => match e.kind { .Down { .. } => .Send(.FindClose), .Wheel { .. } => .Take, _ => .Pass } }
+}
+
+priv fn draw_unused_row(s: State, i: u64, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let u = s.tools.unused
+    let size = look.text.found
+    let row = u.rows[i]
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: if i == u.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
+    let small = theme.TextSize { size: look.text.small.size, line: size.line }
+    let side: f32 = 14.0
+    let y = (size.line - side) / 2.0
+    v.stack("r$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
+        let left: f32 = 38.0
+        if u.path_at(i) is .Some(path) {
+            draw_tick(ui.Rect { x: left, y, w: side, h: side }, u.ticked.contains(path), false, look, mut v)
+            let name = if row is .Note { .. } { file_title(path) } else { std.path.file_name(path) ?? path.clone() }
+            let _ = v.paint_text(s.kind.kit.cut(name, size.size, .Body, w * 0.66 - 80.0), mark_at(SWEEP_LEFT, w * 0.66 - 66.0, size, rgb(c.text), .Body))
+            let _ = v.paint_text(std.path.parent(path) ?? "", mark_to(w * 0.68, w * 0.32 - 12.0, small, rgb(c.muted), .Body, .Right))
+        } else {
+            left = 12.0
+            let all = if row is .Files { u.files } else { u.notes }
+            let on: u64 = 0
+            for p in all { if u.ticked.contains(p) { on += 1 } }
+            draw_tick(ui.Rect { x: left, y, w: side, h: side }, on == all.len(), on > 0, look, mut v)
+            let _ = v.paint_text(if row is .Files { "Attachments that nothing uses" } else { "Notes without links" }, mark_at(36.0, w - 100.0, size, rgb(c.link), .Bold))
+            let _ = v.paint_text("${all.len()}", mark_to(w - 72.0, 60.0, small, rgb(c.muted), .Body, .Right))
+        }
+        v.on_click(.Vault { act: .Unused { act: .Show { row: i } } })
+        // The box is a little larger than it looks.
+        let hit = ui.Rect { x: 0.0, y: 0.0, w: left + side + 8.0, h: size.line }
+        v.stack("box", around(hit)) { mut v => v.stack("on", within(hit, ui.StyleId.none())) { mut v => v.on_click(.Vault { act: .Unused { act: .Tick { row: i } } }) } }
+    }
+}
+
+/// The chosen picture, so that nobody throws away what they cannot see.
+priv fn draw_peek(s: State, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    v.stack("peek", ui.Box { w: .Fixed(w), h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 8.0, y: 0.0, w: w - 8.0, h }, fill: rgb(c.ground), radius: look.space.corner })
+        let path = s.peek()
+        let said = if path is .None { "Pictures are shown here" } else { "" }
+        if path is .Some(p) {
+            match s.pics.items.get_view(p) {
+                .Some(.Ready { id, w: pw, h: ph }) => {
+                    let (rw, rh) = (w - 32.0, h - 24.0)
+                    let by = std.num.min(std.num.min(rw / pw, rh / ph), 1.0)
+                    let spot = ui.Rect { x: 8.0 + (w - 8.0 - pw * by) / 2.0, y: (h - ph * by) / 2.0, w: pw * by, h: ph * by }
+                    let picture = id
+                    v.stack("picture", around(spot)) { mut v => v.stack("on", within(spot, ui.StyleId.none())) { mut v => v.image("i", ui.Size { w: spot.w, h: spot.h }, picture) } }
+                }
+                .Some(.Bad { .. }) => { said = "It cannot be shown" }
+                _ => { said = "Loading…" }
+            }
+        }
+        if !said.is_empty() { let _ = v.paint_text(said, mark_to(8.0, w - 8.0, theme.TextSize { size: look.text.small.size, line: h }, rgb(c.muted), .Body, .Center)) }
+    }
+}
+
+fn unused(act: UnusedAct) -> Msg { .Vault { act: .Unused { act: act.clone() } } }

@@ -67,7 +67,7 @@ fn State.sweep_says(s: State) -> (str, bool) {
     let told = "${count_of(on, "place")} in ${count_of(notes, "note")}."
     if !odd.is_empty() { return ("$told$odd", true) }
     if linked > 0 { return ("$told ${count_of(linked, "place")} in the names of links ${if linked == 1 { "is" } else { "are" }} not ticked: the links would break.", false) }
-    ("$told Click a line to leave it out.", false)
+    (if s.is_slim() { told } else { "$told Click a line to leave it out." }, false)
 }
 
 fn draw_sweep(s: State, mut v: ui.View<Msg>) {

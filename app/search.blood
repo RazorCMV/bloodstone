@@ -94,6 +94,7 @@ fn State.read_books(mut s: State) -> bool needs { vault.Files } {
 /// True when another frame is needed.
 pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
     if !s.find.on { return false }
+    if s.tools.unused.on { return s.run_unused() }
     if s.sweep.on { return s.run_sweep() }
     let more = s.read_books()
     if s.find.stale {
@@ -191,6 +192,10 @@ fn State.mark_found(mut s: State) needs { Ruler } {
 }
 
 pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
+    if s.tools.unused.on {
+        draw_unused(s, mut v)
+        return
+    }
     if s.sweep.on {
         draw_sweep(s, mut v)
         return

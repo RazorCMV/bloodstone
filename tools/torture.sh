@@ -62,10 +62,11 @@ pictures = list((tmp / "vault/attachments").glob("Pasted image*.png"))
 square = (samples / "attachments/square.png").read_bytes()
 if any(p.read_bytes() != square for p in pictures) or len(pictures) > pasted or len(pictures) < pasted - 2:
     bad.append(f"{len(pictures)} pictures of {pasted}")
-print(f"renamed {renamed} times, {len(pictures)} of {pasted} pictures saved; broken: {bad}")
+swept = int(re.search(r"changed many notes (\d+) times", (tmp / "app").read_text())[1])
+print(f"changed many notes {swept} times; renamed {renamed} times, {len(pictures)} of {pasted} pictures saved; broken: {bad}")
 print(f"the app typed {typed} words and settled {settled} conflicts; the script wrote {other['written']} words")
 print(f"lost: {len(lost)} {lost[:20]}; other notes changed: {changed}; temporary files left: {left}")
-sys.exit(1 if bad or renamed < 3 or lost or changed or left or typed < 20 or other["written"] < 5 else 0)
+sys.exit(1 if bad or renamed < 3 or swept < 2 or lost or changed or left or typed < 20 or other["written"] < 5 else 0)
 PY
 rm -rf "$tmp"
 echo "ok: nothing was lost in $seconds s"

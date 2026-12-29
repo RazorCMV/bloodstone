@@ -14,7 +14,15 @@ pub enum Question {
     Number { path: str, nth: u64, name: str }
     /// Whether to run a code block.
     Run { wanted: Wanted }
+    /// A line for today's note.
+    Capture
+    /// Whether to add one note to another, and whether to throw files away.
+    MergeInto { from: str, to: str }
+    Throw { paths: Vec<str> }
 }
+
+/// Whether the question has no field, only yes and no.
+fn Question.is_still(q: Question) -> bool { q is .Delete { .. } || q is .Run { .. } || q is .MergeInto { .. } || q is .Throw { .. } }
 
 /// The box that asks. `trouble` says why the last answer did not work.
 pub struct Ask {
@@ -38,6 +46,7 @@ pub enum FileJob {
     Rename { from: str, to: str, undo: Vec<Followed> }
     /// Goes on with a change in many notes.
     Sweep
+    Vault { job: VaultJob }
     /// Opens the note of this day or week, and makes it if there is none.
     Diary { week: bool }
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
@@ -54,16 +63,16 @@ pub fn ask_field() -> ui.Id { ui.key("root").child("ask").child("box").child("in
 
 fn State.ask(mut s: State, q: Question) {
     let folder = std.path.parent(s.path()) ?? ""
-    let kinds: Vec<str> = if q is .New { s.templates() } else { [] }
+    let kinds: Vec<str> = if q is .New { s.templates() } else if q is .Capture { [k.clone() for k in CAPTURES] } else { [] }
     s.ask = Ask {
         // A plain note is what most new notes are.
-        kind: kinds.find_index() { k => std.text.lower(file_title(k)) == "note" } ?? 0
+        kind: if q is .Capture { s.tools.capture } else { kinds.find_index() { k => std.text.lower(file_title(k)) == "note" } ?? 0 }
         kinds: move kinds
         text: match q {
             .New => if folder.is_empty() { "" } else { "$folder/" }
             .Rename { path } => path[0..path.len() - 3].clone()
             .Delete { .. } | .NewProperty => ""
-            .Number { .. } | .Run { .. } => ""
+            .Number { .. } | .Run { .. } | .Capture | .MergeInto { .. } | .Throw { .. } => ""
             .Property { at, .. } => match s.pane.reader.props.get_view(at) { .Some(p) => p.value.shown(), .None => "" }
         }
         on: .Some(q.clone())
@@ -100,6 +109,20 @@ fn State.answer(mut s: State) -> bool {
     let .Some(q) = s.ask.on.clone() else { return true }
     if q is .Delete { path } {
         s.jobs.push(.Trash { path: path.clone() })
+        return true
+    }
+    if q is .MergeInto { from, to } {
+        s.jobs.push(.Vault { job: .Merge { from: from.clone(), to: to.clone() } })
+        return true
+    }
+    if q is .Throw { paths } {
+        s.jobs.push(.Vault { job: .Throw { paths: paths.clone() } })
+        return true
+    }
+    if q is .Capture {
+        if s.ask.text.trim_view().is_empty() { return true }
+        s.tools.capture = s.ask.kind
+        s.jobs.push(.Vault { job: .Capture { text: s.ask.text.clone(), kind: s.ask.kind } })
         return true
     }
     if q is .Property { at, name } {
@@ -154,14 +177,14 @@ fn State.answer(mut s: State) -> bool {
 }
 
 /// The time on the clock in the room, in seconds since 1970.
-priv fn local_seconds() -> i64 needs { std.sys.Clock } {
+fn local_seconds() -> i64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let shift = try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 }
     t.ns / 1_000_000_000 + shift
 }
 
 /// The text of a new note at `path`.
-priv fn State.text_from(mut s: State, template: str, path: str) -> str needs { vault.Files, std.sys.Clock } {
+fn State.text_from(mut s: State, template: str, path: str) -> str needs { vault.Files, std.sys.Clock } {
     if template.is_empty() { return "" }
     let from = if std.text.lower(template).ends_with(".md") { template.clone() } else { "$template.md" }
     match vault.read_note(s.lib.root, from) {
@@ -173,30 +196,39 @@ priv fn State.text_from(mut s: State, template: str, path: str) -> str needs { v
     }
 }
 
-/// Opens the note of this day or week. True when it was made.
-priv fn State.open_diary(mut s: State, week: bool) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+/// The path of the note of this day or week, which is made when there is none. True when it was made.
+fn State.make_diary(mut s: State, week: bool) -> Result<(str, bool), str> needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = if week { s.vault.week.clone() } else { s.vault.day.clone() }
     let name = "${note.date_text(local_seconds(), d.format)}.md"
     let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
     if s.tree.find(path) is .Some(_) {
-        s.open(path, "", false)
-        return false
+        return .Ok((path, false))
     }
-    if !s.may_edit {
-        s.notice = "There is no note ${file_title(path)} yet, and this vault is open for reading only."
-        return false
-    }
+    if !s.may_edit { return .Err("There is no note ${file_title(path)} yet, and this vault is open for reading only.") }
     let _ = save.Notes.folder(std.path.parent(path) ?? "")
     let outcome = save.Notes.create(path, s.text_from(d.template, path))
     // Another program may have made it just now.
     let there = outcome is .Failed { why } && why.contains("exists")
     if !(outcome is .Done) && !there {
         s.say_failed("Cannot make this note", outcome)
-        return false
+        return .Err(s.notice.clone())
     }
     s.refresh(vault.list_all(s.lib.root))
-    s.open(path, "", false)
-    true
+    .Ok((path, true))
+}
+
+/// Opens the note of this day or week. True when it was made.
+priv fn State.open_diary(mut s: State, week: bool) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    match s.make_diary(week) {
+        .Ok((path, made)) => {
+            s.open(path, "", false)
+            made
+        }
+        .Err(why) => {
+            s.notice = why
+            false
+        }
+    }
 }
 
 /// Saves a pasted picture as a new file and shows it at the cursor. True when it was saved.
@@ -244,6 +276,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
             .Sweep => { if s.run_work() { changed = true } }
+            .Vault { job } => { if s.run_vault_job(job) { changed = true } }
             .Diary { week } => { if s.open_diary(week) { changed = true } }
             .Picture { path, right, bytes } => { if s.add_picture(path, right, bytes) { changed = true } }
             .Trash { path } => {
@@ -445,8 +478,8 @@ priv fn draw_kinds(s: State, room: f32, mut v: ui.View<Msg>) {
         let on = i == s.ask.kind
         let style = v.style(ui.Style { radius: look.space.row_corner, bg: if on { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
         v.stack("k$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
-            let name = if i == 0 { "No template" } else { file_title(s.ask.kinds[i]) }
-            let _ = v.paint_text(name, mark_at(12.0, room, size, rgb(if i == 0 { c.muted } else { c.text }), .Body))
+            let name = if s.ask.on is .Some(.Capture) { s.ask.kinds[i].clone() } else if i == 0 { "No template" } else { file_title(s.ask.kinds[i]) }
+            let _ = v.paint_text(name, mark_at(12.0, room, size, rgb(if i == 0 && s.ask.on is .Some(.New) { c.muted } else { c.text }), .Body))
             v.on_click(.AskPick { at: i })
         }
     }
@@ -469,6 +502,9 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .NewProperty => ("Add a property", "A name, a colon and a value, such as status: seed. Enter adds it.")
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")
         .Property { at, name } => ("Change $name", s.prop_hint(at))
+        .Capture => ("Add to today's note", "Enter adds it at the end. The arrow keys choose what it is.")
+        .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", "Enter adds its text at the end and points the links there.")
+        .Throw { paths } => ("Move ${count_of(paths.len(), "file")} to the trash?", "Enter does it. The folder .trash in the vault keeps what goes there.")
         .Run { .. } => ("Run this code?", "Enter runs it, Escape does not. This note asks again only for new or changed code.")
         .Number { name, .. } => (name.clone(), "Enter takes the number. It is not written into the note.")
     }
@@ -482,14 +518,14 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
             v.stack("title", ui.Box { h: .Fixed(look.text.hit.line) }) { mut v =>
                 let _ = v.paint_text(title, mark_at(12.0, room, look.text.hit, rgb(c.text), .Bold))
             }
-            let still = q is .Delete { .. } || q is .Run { .. }
+            let still = q.is_still()
             if q is .Run { wanted } { draw_wanted(wanted, room, s.kind, look, mut v) }
             let ink = v.style(ui.Style { bg: .Some(rgb(c.panel)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 12.0, right: 12.0 } })
             let size = look.text.field
             let h = size.size * 1.5
             v.stack("input", ui.Box { h: .Fixed(if still { 0.0 } else { size.line }), pad: ui.Insets { top: if still { 0.0 } else { (size.line - h) / 2.0 } } }) { mut v =>
                 if !still {
-                    v.field("field", "Name", s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
+                    v.field("field", if q is .Capture { "What is it?" } else { "Name" }, s.ask.text, ui.FieldSpec { h: .Fixed { pt: h }, font: .Some(font(.Body, size.size)), style: ink }) { move text => .AskType { text } }
                     v.on_key(.Enter, ui.Mods {}, .AskEnter)
                     v.on_key(.Escape, ui.Mods {}, .AskClose)
                     v.on_key(.Up, ui.Mods {}, .AskStep { down: false })
