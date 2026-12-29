@@ -1,0 +1,730 @@
+/// Works out filters and formulas for one file at a time.
+namespace base
+
+/// Where an expression is worked out.
+pub struct Spot {
+    /// The file of this row, and the one that shows the base.
+    row: u64
+    this: u64
+    /// Inside `map` and the like.
+    item: Value = .Nothing
+    index: u64 = 0
+    acc: Value = .Nothing
+    /// How many steps are left before it counts as endless.
+    left: u64 = 200000
+}
+
+/// The formulas of a base, by name.
+pub struct Formulas { names: Vec<str> = [], all: Vec<Expr> = [] }
+
+/// The longest text a formula may make.
+const LONGEST: u64 = 100000
+
+priv fn broken(why: str) -> Value { .Broken { why: why.clone() } }
+
+priv fn wants(name: str, what: str, v: Value) -> Value { if v is .Broken { .. } { v.clone() } else { .Broken { why: "$name needs $what, not ${v.kind()}" } } }
+
+priv fn yes(on: bool) -> Value { .Yes { on } }
+
+priv fn words(text: str) -> Value { if text.len() > LONGEST { .Broken { why: "the text becomes too long" } } else { .Text { text: text.clone() } } }
+
+priv fn count(n: u64) -> Value { .Num { n: n.to_f64() } }
+
+/// A field of the file itself.
+pub fn World.field(w: World, at: u64, name: str) -> Value {
+    let f = w.files.get_view(at) ?? return broken("the file is not in this vault")
+    match name {
+        "name" => words(last_part(f.path))
+        "basename" => words(bare_name(f.path))
+        "path" => words(f.path)
+        "folder" => words(std.path.parent(f.path) ?? "/")
+        "ext" => words(ending(f.path))
+        "size" => count(f.size)
+        "properties" => .Object { keys: [k.clone() for (k, _) in f.props], all: [v.clone() for (_, v) in f.props] }
+        "tags" => .List { all: [.Text { text: t.clone() } for t in f.tags] }
+        "links" => .List { all: [.Link { to: l.clone(), shown: "", home: at } for l in f.links] }
+        "embeds" => .List { all: [.Link { to: l.clone(), shown: "", home: at } for l in f.embeds] }
+        "backlinks" => w.backlinks(at)
+        "ctime" => if f.made is .Some(ms) { .Date { at: ms, timed: true } } else { broken("it is not known when this file was made") }
+        "mtime" => if f.changed is .Some(ms) { .Date { at: ms, timed: true } } else { broken("it is not known when this file was changed") }
+        _ => .File { at }
+    }
+}
+
+priv fn World.backlinks(w: World, at: u64) -> Value {
+    if at < w.into.len() { return .List { all: [.File { at: i } for i in w.into[at] if i != at] } }
+    let all: Vec<Value> = []
+    for i in 0..w.files.len() { if i != at && w.leads(i, at) { all.push(.File { at: i }) } }
+    .List { all }
+}
+
+/// Whether one file links to another. Links in properties count too.
+priv fn World.leads(w: World, from: u64, to: u64) -> bool {
+    if from < w.out.len() { return w.out[from].contains(to) }
+    let f = w.files.get_view(from) ?? return false
+    for l in f.links { if w.find(l, from) == .Some(to) { return true } }
+    false
+}
+
+/// A property of a note, first by its exact name.
+pub fn World.prop(w: World, at: u64, name: str) -> Value {
+    let f = w.files.get_view(at) ?? return .Nothing
+    for (k, v) in f.props { if k == name { return v.clone() } }
+    let low = std.text.lower(name)
+    for (k, v) in f.props { if k.len() == name.len() && std.text.lower(k) == low { return v.clone() } }
+    .Nothing
+}
+
+pub fn World.eval(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, e: Expr) -> Value {
+    if s.left == 0 { return broken("this takes too many steps") }
+    s.left -= 1
+    match e.op {
+        .Nothing => .Nothing
+        .Num { n } => .Num { n }
+        .Yes { on } => yes(on)
+        .Text { text } => .Text { text: text.clone() }
+        .Pattern { src, flags } => .Pattern { src: src.clone(), flags: flags.clone() }
+        .Own { name } => w.prop(s.row, name)
+        .AllOwn => w.field(s.row, "properties")
+        .Formula { name } => {
+            let i = all.names.find_index() { n => n == name } ?? return broken("there is no formula called $name")
+            // A formula starts afresh: it does not see the item of a list around it.
+            let inner = Spot { row: s.row, this: s.this, left: s.left }
+            let out = w.eval(all, mut inner, [], all.all[i])
+            s.left = inner.left
+            out
+        }
+        .File => .File { at: s.row }
+        .This => .File { at: s.this }
+        .Item => s.item.clone()
+        .Index => count(s.index)
+        .Acc => s.acc.clone()
+        .Values => .List { all: values.clone() }
+        .Get { name } => {
+            let v = w.eval(all, mut s, values, e.kids[0])
+            // `this.price` is a property of the file that shows the base.
+            if e.kids[0].op is .This && name != "file" { return w.prop(s.this, name) }
+            w.get(v, name)
+        }
+        .At => {
+            let v = w.eval(all, mut s, values, e.kids[0])
+            let at = w.eval(all, mut s, values, e.kids[1])
+            w.entry(v, at)
+        }
+        .Not => {
+            let v = w.eval(all, mut s, values, e.kids[0])
+            if v is .Broken { .. } { v } else { yes(!v.truthy()) }
+        }
+        .Minus => {
+            let v = w.eval(all, mut s, values, e.kids[0])
+            match v { .Num { n } => .Num { n: -n }, .Nothing => .Nothing, .Span { span } => .Span { span: Span { months: -span.months, ms: -span.ms } }, _ => wants("-", "a number", v) }
+        }
+        .Join { sign } => {
+            let a = w.eval(all, mut s, values, e.kids[0])
+            if a is .Broken { .. } { return a }
+            // The second part is only looked at when it matters.
+            if sign == .And && !a.truthy() || sign == .Or && a.truthy() { return if sign == .Or { a } else { yes(false) } }
+            let b = w.eval(all, mut s, values, e.kids[1])
+            if b is .Broken { .. } || sign == .And || sign == .Or { return b }
+            w.join(sign, a, b)
+        }
+        .List => {
+            let out: Vec<Value> = []
+            for k in e.kids {
+                let v = w.eval(all, mut s, values, k)
+                if v is .Broken { .. } { return v }
+                out.push(v)
+            }
+            s.pay(.List { all: out })
+        }
+        .Object { keys } => {
+            let out: Vec<Value> = []
+            for k in e.kids { out.push(w.eval(all, mut s, values, k)) }
+            s.pay(.Object { keys: keys.clone(), all: out })
+        }
+        .Call { name } => w.call(all, mut s, values, name, e.kids)
+        .Method { name } => {
+            let v = w.eval(all, mut s, values, e.kids[0])
+            w.method(all, mut s, values, name, v, e.kids)
+        }
+    }
+}
+
+/// Large values cost steps, so that a list that doubles itself comes to an end.
+priv fn Spot.pay(mut s: Spot, move v: Value) -> Value {
+    let cost = v.weight()
+    if cost >= s.left {
+        s.left = 0
+        return broken("this takes too many steps")
+    }
+    s.left -= cost
+    v
+}
+
+/// What stands behind a point.
+priv fn World.get(w: World, v: Value, name: str) -> Value {
+    match v {
+        .Broken { .. } => v.clone()
+        .Nothing => if name == "length" { count(0) } else { .Nothing }
+        .Object { keys, all } => {
+            for i in 0..keys.len() { if keys[i] == name { return all[i].clone() } }
+            .Nothing
+        }
+        .File { at } => {
+            for f in FILE_FIELDS { if f == name { return w.field(at, name) } }
+            broken("a file has no field called $name")
+        }
+        .Text { text } => if name == "length" { count(std.text.char_count(text)) } else { broken("text has no field called $name") }
+        .Web { url, .. } => if name == "length" { count(std.text.char_count(url)) } else { broken("a web address has no field called $name") }
+        .List { all } => if name == "length" { count(all.len()) } else { broken("a list has no field called $name") }
+        .Date { at, .. } => {
+            let day = days_in(at)
+            let (y, m, d) = note.date_of(day)
+            let ms = at - day * DAY
+            let n: i64 = match name {
+                "year" => y
+                "month" => m
+                "day" => d
+                "hour" => ms / 3600000
+                "minute" => ms / 60000 % 60
+                "second" => ms / 1000 % 60
+                "millisecond" => ms % 1000
+                _ => return broken("a date has no field called $name")
+            }
+            .Num { n: n.to_f64() }
+        }
+        .Span { span } => {
+            let each: f64 = match name {
+                "years" => 31556952000.0
+                "months" => 2629746000.0
+                "weeks" => 604800000.0
+                "days" => 86400000.0
+                "hours" => 3600000.0
+                "minutes" => 60000.0
+                "seconds" => 1000.0
+                "milliseconds" => 1.0
+                _ => return broken("a length of time has no field called $name")
+            }
+            .Num { n: span.size().to_f64() / each }
+        }
+        _ => broken("${v.kind()} has no field called $name")
+    }
+}
+
+priv fn World.entry(w: World, v: Value, at: Value) -> Value {
+    match (v, at) {
+        (.Broken { .. }, _) => v.clone()
+        (_, .Broken { .. }) => at.clone()
+        (.Nothing, _) => .Nothing
+        (.List { all }, .Num { n }) => if n >= 0.0 && n < all.len().to_f64() { all[n.to_u64()].clone() } else { .Nothing }
+        (_, .Text { text }) => w.get(v, text)
+        _ => broken("${v.kind()} has no entry at ${w.text(at)}")
+    }
+}
+
+/// Arithmetic and comparing.
+priv fn World.join(w: World, sign: Sign, a: Value, b: Value) -> Value {
+    match sign {
+        .Same => return yes(w.same(a, b))
+        .Other => return yes(!w.same(a, b))
+        .Less | .LessSame | .More | .MoreSame => {
+            // What is not there is neither more nor less than anything.
+            if a is .Nothing || b is .Nothing { return yes(false) }
+            let o = w.order(a, b) ?? return broken("${a.kind()} and ${b.kind()} cannot be compared")
+            return yes(match sign { .Less => o == .Less, .LessSame => o != .Greater, .More => o == .Greater, _ => o != .Less })
+        }
+        _ => {}
+    }
+    if sign == .Add || sign == .Sub {
+        let turn: i64 = if sign == .Add { 1 } else { -1 }
+        match (a, b) {
+            (.Date { at, .. }, .Date { at: other, .. }) => if sign == .Sub { return .Span { span: Span { ms: at - other } } }
+            (.Date { at, timed }, .Span { .. } | .Text { .. }) => {
+                if b.as_span() is .Some(by) { return moved(at, timed, Span { months: turn * by.months, ms: turn * by.ms }) }
+                if sign == .Sub && b.as_date() is .Some(other) { return .Span { span: Span { ms: at - other } } }
+            }
+            (.Date { at, timed }, .Num { n }) => if std.f64.abs(n) < 1.0e14 { return moved(at, timed, Span { ms: turn * n.to_i64() }) }
+            (.Text { .. }, .Date { at, timed }) => {
+                if sign == .Add && a.as_span() is .Some(by) { return moved(at, timed, by) }
+                if sign == .Sub && a.as_date() is .Some(other) { return .Span { span: Span { ms: other - at } } }
+            }
+            (.Span { span }, .Date { at, timed }) => if sign == .Add { return moved(at, timed, span) }
+            (.Span { span }, _) => if b.as_span() is .Some(by) { return .Span { span: Span { months: span.months + turn * by.months, ms: span.ms + turn * by.ms } } }
+            _ => {}
+        }
+    }
+    if sign == .Add {
+        // Adding to nothing gives the other part, so that sums over notes without the property still work.
+        if a is .Nothing { return b.clone() }
+        if b is .Nothing { return a.clone() }
+        if !(a is .Num { .. } && b is .Num { .. }) {
+            if joins(a) && joins(b) && (a is .Text { .. } || b is .Text { .. } || a is .Link { .. } || b is .Link { .. } || a is .Web { .. } || b is .Web { .. }) { return words("${w.text(a)}${w.text(b)}") }
+        }
+    }
+    if a is .Span { span } && b is .Num { n } && (sign == .Mul || sign == .Div) && !(sign == .Div && n == 0.0) {
+        let by = if sign == .Mul { n } else { 1.0 / n }
+        let months = span.months.to_f64() * by
+        // Half a month has no days of its own, so it becomes time.
+        if std.f64.fract(months) == 0.0 { return .Span { span: Span { months: months.to_i64(), ms: (span.ms.to_f64() * by).to_i64() } } }
+        return .Span { span: Span { ms: (span.size().to_f64() * by).to_i64() } }
+    }
+    if a is .Nothing || b is .Nothing { return if sign == .Sub && a is .Num { .. } { a.clone() } else { .Nothing } }
+    let mark: str = match sign { .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", _ => "%" }
+    let .Num { n: x } = a else { return wants(mark, "a number", a) }
+    let .Num { n: y } = b else { return wants(mark, "a number", b) }
+    if (sign == .Div || sign == .Mod) && y == 0.0 { return broken("dividing by 0") }
+    .Num { n: match sign { .Add => x + y, .Sub => x - y, .Mul => x * y, .Div => x / y, _ => x - std.f64.trunc(x / y) * y } }
+}
+
+priv fn joins(v: Value) -> bool { match v { .Nothing | .Image { .. } | .Object { .. } | .Pattern { .. } | .Broken { .. } => false, _ => true } }
+
+/// A date that was moved has a time of day when it had one, or was moved by less than whole days.
+priv fn moved(at: i64, timed: bool, by: Span) -> Value {
+    let to = later(at, by)
+    if may_show(to) { .Date { at: to, timed: timed || by.ms % DAY != 0 } } else { broken("the date is too far away") }
+}
+
+priv fn World.call(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, name: str, kids: Vec<Expr>) -> Value {
+    if name == "if" {
+        let on = w.eval(all, mut s, values, kids[0])
+        if on is .Broken { .. } { return on }
+        return if on.truthy() { w.eval(all, mut s, values, kids[1]) } else if kids.len() > 2 { w.eval(all, mut s, values, kids[2]) } else { .Nothing }
+    }
+    let args: Vec<Value> = []
+    for k in kids {
+        let v = w.eval(all, mut s, values, k)
+        if v is .Broken { .. } { return v }
+        args.push(v)
+    }
+    match name {
+        "now" => .Date { at: w.now, timed: true }
+        "today" => .Date { at: days_in(w.now) * DAY, timed: false }
+        "date" => match args[0] {
+            .Date { .. } | .Nothing => args[0].clone()
+            .Text { text } => {
+                // A name of a daily note may still have its ending.
+                let bare = if text.ends_with(".md") { text[0..text.len() - 3].clone() } else { text.clone() }
+                match read_date(bare) { .Some((at, timed)) => .Date { at, timed }, .None => broken("$text is not a date") }
+            }
+            _ => wants("date()", "text", args[0])
+        }
+        "duration" => match args[0] {
+            .Nothing | .Span { .. } => args[0].clone()
+            .Text { text } => match read_span(text) { .Some(span) => .Span { span }, .None => broken("$text is not a length of time") }
+            _ => wants("duration()", "text", args[0])
+        }
+        "number" => match args[0] {
+            .Nothing | .Num { .. } => args[0].clone()
+            .Yes { on } => .Num { n: if on { 1.0 } else { 0.0 } }
+            .Date { at, .. } => .Num { n: at.to_f64() }
+            .Span { span } => .Num { n: span.size().to_f64() }
+            .Text { text } => match number_of(text) { .Some(n) => .Num { n }, .None => broken("$text is not a number") }
+            _ => wants("number()", "text", args[0])
+        }
+        "list" => if args[0] is .List { .. } { args[0].clone() } else if args[0] is .Nothing { .List { all: [] } } else { .List { all: args } }
+        "min" | "max" => extreme("$name()", args, name == "max")
+        "object" => .Object { keys: [], all: [] }
+        "random" => .Num { n: chance(w.now, s.row) }
+        "escapeHTML" => match args[0] {
+            .Text { text } => words(text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;"))
+            _ => args[0].clone()
+        }
+        "link" => {
+            let shown = if args.len() > 1 { w.text(args[1]) } else { "" }
+            match args[0] {
+                .Nothing => .Nothing
+                .Link { to, home, .. } => .Link { to: to.clone(), shown, home }
+                .Web { url, .. } => .Web { url: url.clone(), shown }
+                .File { at } => .Link { to: w.text(args[0]), shown: if shown.is_empty() && at < w.files.len() { bare_name(w.files[at].path) } else { shown }, home: at }
+                .Text { text } => match read_word(text, s.row) {
+                    .Link { to, shown: own, home } => .Link { to, shown: if shown.is_empty() { own } else { shown }, home }
+                    .Web { url, .. } => .Web { url, shown }
+                    _ => if text.is_empty() { .Nothing } else { .Link { to: text.clone(), shown, home: s.row } }
+                }
+                _ => .Link { to: w.text(args[0]), shown, home: s.row }
+            }
+        }
+        "file" => match args[0] {
+            .Nothing | .File { .. } => args[0].clone()
+            .Link { .. } => match w.file_of(args[0]) { .Some(at) => .File { at }, .None => .Nothing }
+            .Text { text } => {
+                let to = if read_word(text, s.row) is .Link { to, .. } { to } else { text.clone() }
+                match w.find(to, s.row) { .Some(at) => .File { at }, .None => .Nothing }
+            }
+            _ => wants("file()", "a link", args[0])
+        }
+        _ => match args[0] {
+            // Only `image` is left.
+            .Nothing => .Nothing
+            .Web { url, .. } => .Image { of: url.clone(), home: s.row }
+            .Link { to, home, .. } => .Image { of: to.clone(), home }
+            .File { .. } | .Text { .. } => .Image { of: w.text(args[0]), home: s.row }
+            .Image { .. } => args[0].clone()
+            _ => wants("image()", "a link", args[0])
+        }
+    }
+}
+
+/// A number from 0 to 1 that stays the same for a row until the view is worked out again.
+priv fn chance(now: i64, row: u64) -> f64 {
+    let x = (now.to_u64() ^ (row * 0x9E3779B9)) % 4294967296
+    for _ in 0..4 { x = (x * 1103515245 + 12345 + (x >> 16)) % 4294967296 }
+    x.to_f64() / 4294967296.0
+}
+
+/// The largest or smallest number or date. Nothing in between is left out.
+priv fn extreme(name: str, all: Vec<Value>, most: bool) -> Value {
+    let best: Value = .Nothing
+    for v in all {
+        if v is .Nothing { continue }
+        if !(v is .Num { .. }) && !(v is .Date { .. }) { return wants(name, "numbers", v) }
+        if best is .Nothing { best = v.clone(); continue }
+        let o = World {}.order(v, best) ?? return broken("numbers and dates cannot be compared")
+        if o == (if most { std.Ordering.Greater } else { std.Ordering.Less }) { best = v.clone() }
+    }
+    best
+}
+
+/// Whether one entry of a list is what was asked for. Tags are found with `#` and without.
+priv fn World.holds(w: World, all: Vec<Value>, want: Value) -> bool {
+    for v in all {
+        if w.same(v, want) { return true }
+        if v is .Text { text } && want is .Text { text: word } && text.starts_with("#") && text[1..] == word { return true }
+    }
+    false
+}
+
+/// Whether a tag is `want` or lies in it. Capitals do not matter.
+priv fn is_tag(tag: str, want: str) -> bool {
+    let (t, x) = (std.text.lower(tag), std.text.lower(want))
+    if x.starts_with("#") { x = x[1..].clone() }
+    if t.starts_with("#") { t = t[1..].clone() }
+    t == x || t.starts_with("$x/")
+}
+
+priv fn cut_at(n: f64, len: u64) -> u64 {
+    let at = std.f64.trunc(n)
+    if at < 0.0 { at = std.num.max(at + len.to_f64(), 0.0) }
+    if at >= len.to_f64() { len } else { at.to_u64() }
+}
+
+priv fn chars_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let next = i + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        out.push(text[i..next].clone())
+        i = next
+    }
+    out
+}
+
+/// Everything found by a pattern, or only the first.
+priv fn find_all(src: str, flags: str, text: str, every: bool) -> Option<Vec<regex.Captures>> {
+    let m = try { regex.Matcher.compile(pattern_text(src, flags), regex.CompileOptions { budget: .Runtime })? } catch { regex.Refused { .. } => return .None }
+    if every { return .Some(m.captures_all(text)) }
+    match m.captures(text) { .Some(c) => .Some([c]), .None => .Some([]) }
+}
+
+/// `$1` and `$&` in what is put in place of a pattern.
+priv fn fill(with: str, c: regex.Captures, text: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    while i < with.len() {
+        if with.byte(i) == '$' && i + 1 < with.len() {
+            let d = with.byte(i + 1)
+            if d == '$' { out.push("$"); i += 2; continue }
+            if d == '&' || std.text.is_ascii_digit(d) && d != '0' && (d - '0').to_u64() < c.len() {
+                if c.get(if d == '&' { 0 } else { (d - '0').to_u64() }) is .Some(span) { out.push(text[span.lo..span.hi]) }
+                i += 2
+                continue
+            }
+        }
+        let next = i + 1
+        while !with.is_char_boundary(next) { next += 1 }
+        out.push(with[i..next])
+        i = next
+    }
+    out
+}
+
+/// A function that belongs to a value. The first of `kids` is that value and is worked out already.
+priv fn World.method(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, name: str, v: Value, kids: Vec<Expr>) -> Value {
+    let shown = "$name()"
+    if v is .Broken { .. } { return v.clone() }
+    if name == "map" || name == "filter" || name == "reduce" { return w.over(all, mut s, values, name, v, kids) }
+    let args: Vec<Value> = []
+    for k in kids[1..kids.len()] {
+        let a = w.eval(all, mut s, values, k)
+        if a is .Broken { .. } { return a }
+        args.push(a)
+    }
+    // These work with everything.
+    match name {
+        "isEmpty" => return yes(v.is_empty())
+        "isTruthy" => return yes(v.truthy())
+        "toString" => return words(w.text(v))
+        "isType" => {
+            let want = std.text.lower(w.text(args[0]))
+            return yes(v.type_name() == want || (want == "string" && v is .Web { .. }) || (want == "array" && v is .List { .. }))
+        }
+        _ => {}
+    }
+    match v {
+        .Nothing => match name {
+            // Nothing holds nothing. Everything else that is asked of it stays nothing.
+            "contains" | "containsAll" | "containsAny" | "startsWith" | "endsWith" | "hasTag" | "hasLink" | "inFolder" | "hasProperty" | "linksTo" => yes(false)
+            _ => .Nothing
+        }
+        .Text { text } => w.text_method(name, text, args)
+        .Web { url, .. } => w.text_method(name, url, args)
+        .Num { n } => match name {
+            "abs" => .Num { n: std.f64.abs(n) }
+            "ceil" => .Num { n: std.f64.ceil(n) }
+            "floor" => .Num { n: std.f64.floor(n) }
+            "round" | "toFixed" => {
+                let places: f64 = 0.0
+                if !args.is_empty() { if args[0] is .Num { n: p } { places = p } else { return wants(shown, "a number", args[0]) } }
+                if places < 0.0 || places > 20.0 { return broken("$shown takes 0 to 20 places") }
+                if name == "toFixed" { return words(std.text.fmt_f64_fixed(n, places.to_u64())) }
+                let ten = std.f64.pow(10.0, std.f64.trunc(places))
+                // Half goes up, also below 0, as in JavaScript.
+                let out = std.f64.floor(n * ten + 0.5) / ten
+                .Num { n: if std.f64.is_finite(out) { out } else { n } }
+            }
+            _ => broken("a number has no function called $shown")
+        }
+        .Date { at, timed } => match name {
+            "date" => .Date { at: days_in(at) * DAY, timed: false }
+            "time" => words(clock(at))
+            "relative" => words(from_now(at, w.now))
+            "format" => match date_as(at, w.text(args[0])) { .Ok(out) => words(out), .Err(sign) => broken("the sign $sign for a date is not known here") }
+            _ => broken("a date has no function called $shown")
+        }
+        .Span { span } => match name {
+            "round" | "floor" | "ceil" | "abs" => w.method(all, mut s, values, name, .Num { n: span.size().to_f64() }, kids)
+            _ => broken("a length of time has no function called $shown")
+        }
+        .List { all: items } => s.pay(w.list_method(name, items, args))
+        .Link { .. } => match name {
+            "asFile" => match w.file_of(v) { .Some(at) => .File { at }, .None => .Nothing }
+            "linksTo" | "hasLink" => match (w.file_of(v), w.aim(args[0], s.row)) { (.Some(from), .Some(to)) => yes(w.leads(from, to)), _ => yes(false) }
+            _ => broken("a link has no function called $shown")
+        }
+        .File { at } => {
+            if at >= w.files.len() { return broken("the file is not in this vault") }
+            match name {
+                "asLink" => .Link { to: w.files[at].path.clone(), shown: if args.is_empty() { bare_name(w.files[at].path) } else { w.text(args[0]) }, home: at }
+                "asFile" => v.clone()
+                "hasLink" | "linksTo" => match w.aim(args[0], s.row) { .Some(to) => yes(w.leads(at, to)), .None => yes(w.names(at, args[0])) }
+                "hasProperty" => {
+                    let want = std.text.lower(w.text(args[0]))
+                    for (k, _) in w.files[at].props { if std.text.lower(k) == want { return yes(true) } }
+                    yes(false)
+                }
+                "hasTag" => {
+                    for a in args { for t in w.files[at].tags { if is_tag(t, w.text(a)) { return yes(true) } } }
+                    yes(false)
+                }
+                "inFolder" => {
+                    let folder = w.text(args[0])
+                    while folder.ends_with("/") { folder = folder[0..folder.len() - 1].clone() }
+                    yes(folder.is_empty() || w.files[at].path.starts_with("$folder/"))
+                }
+                _ => broken("a file has no function called $shown")
+            }
+        }
+        .Object { keys, all: items } => match name {
+            "keys" => .List { all: [words(k) for k in keys] }
+            "values" => .List { all: items.clone() }
+            _ => broken("an object has no function called $shown")
+        }
+        .Pattern { src, flags } => {
+            if name != "matches" { return broken("a pattern has no function called $shown") }
+            match find_all(src, flags, w.text(args[0]), false) { .Some(found) => yes(!found.is_empty()), .None => broken("the pattern /$src/ cannot be read") }
+        }
+        _ => broken("${v.kind()} has no function called $shown")
+    }
+}
+
+/// The file that is meant by a link, a file or a name.
+priv fn World.aim(w: World, v: Value, home: u64) -> Option<u64> {
+    if v is .Text { text } {
+        let to = if read_word(text, home) is .Link { to, .. } { to } else { text.clone() }
+        return if to.is_empty() { .None } else { w.find(to, home) }
+    }
+    w.file_of(v)
+}
+
+/// Whether a file links to a name that leads nowhere yet.
+priv fn World.names(w: World, at: u64, v: Value) -> bool {
+    let want = std.text.lower(match v { .Link { to, .. } => to.clone(), _ => w.text(v) })
+    if want.is_empty() { return false }
+    for l in w.files[at].links { if std.text.lower(index.split_target(l).name) == want { return true } }
+    false
+}
+
+/// `map`, `filter` and `reduce`: the same expression for every entry.
+priv fn World.over(w: World, all: Formulas, mut s: Spot, values: Vec<Value>, name: str, v: Value, kids: Vec<Expr>) -> Value {
+    if v is .Nothing && name != "reduce" { return .Nothing }
+    let none: Vec<Value> = []
+    let items = match v { .List { all: items } => items.clone(), .Nothing => none, _ => return wants("$name()", "a list", v) }
+    let start: Value = if name == "reduce" { w.eval(all, mut s, values, kids[2]) } else { .Nothing }
+    if start is .Broken { .. } { return start }
+    // Lists in lists each have an entry of their own.
+    let inner = Spot { row: s.row, this: s.this, acc: if name == "reduce" { start } else { s.acc.clone() }, left: s.left }
+    let out: Vec<Value> = []
+    for i in 0..items.len() {
+        inner.item = items[i].clone()
+        inner.index = i
+        let one = w.eval(all, mut inner, values, kids[1])
+        if one is .Broken { .. } { return one }
+        if name == "reduce" { inner.acc = one } else if name == "map" { out.push(one) } else if one.truthy() { out.push(items[i].clone()) }
+    }
+    s.left = inner.left
+    if name == "reduce" { inner.acc.clone() } else { s.pay(.List { all: out }) }
+}
+
+priv fn World.text_method(w: World, name: str, text: str, args: Vec<Value>) -> Value {
+    match name {
+        "contains" | "containsAll" | "containsAny" => {
+            let hits: u64 = 0
+            for a in args { if text.contains(w.text(a)) { hits += 1 } }
+            yes(if name == "containsAny" { hits > 0 } else { hits == args.len() })
+        }
+        "startsWith" => yes(text.starts_with(w.text(args[0])))
+        "endsWith" => yes(text.ends_with(w.text(args[0])))
+        "lower" => words(std.text.lower(text))
+        "upper" => words(std.text.upper(text))
+        "trim" => words(text.trim())
+        "title" => {
+            let out: str = ""
+            let first = true
+            for c in chars_of(text) {
+                out.push(if first { std.text.upper(c) } else { std.text.lower(c) })
+                first = c == " " || c == "\t" || c == "\n" || c == "-"
+            }
+            words(out)
+        }
+        "reverse" => {
+            let all = chars_of(text)
+            words(std.text.join([all[all.len() - 1 - i].clone() for i in 0..all.len()], ""))
+        }
+        "repeat" => {
+            let .Num { n } = args[0] else { return wants("repeat()", "a number", args[0]) }
+            if n < 0.0 || n * text.len().to_f64() > LONGEST.to_f64() || n > LONGEST.to_f64() { return broken("the text becomes too long") }
+            words(std.text.join([text.clone() for _ in 0..n.to_u64()], ""))
+        }
+        "slice" => {
+            let all = chars_of(text)
+            match range(args, all.len()) { .Ok((from, to)) => words(std.text.join(all.slice(from, to), "")), .Err(v) => v }
+        }
+        "split" => {
+            let most = LONGEST
+            if args.len() > 1 { if args[1] is .Num { n } { most = std.f64.clamp(n, 0.0, LONGEST.to_f64()).to_u64() } else { return wants("split()", "a number", args[1]) } }
+            let parts: Vec<str> = []
+            if args[0] is .Pattern { src, flags } {
+                let found = find_all(src, flags, text, true) ?? return broken("the pattern /$src/ cannot be read")
+                let from: u64 = 0
+                for c in found {
+                    let span = c.get(0) ?? continue
+                    if span.hi == span.lo { continue }
+                    parts.push(text[from..span.lo].clone())
+                    from = span.hi
+                }
+                parts.push(text[from..].clone())
+            } else {
+                let by = w.text(args[0])
+                parts = if by.is_empty() { chars_of(text) } else { text.split(by) }
+            }
+            .List { all: [words(parts[i]) for i in 0..std.num.min(parts.len(), most)] }
+        }
+        "replace" => {
+            let with = w.text(args[1])
+            if args[0] is .Pattern { src, flags } {
+                let found = find_all(src, flags, text, flags.contains("g")) ?? return broken("the pattern /$src/ cannot be read")
+                let out: str = ""
+                let from: u64 = 0
+                for c in found {
+                    let span = c.get(0) ?? continue
+                    out.push(text[from..span.lo])
+                    out.push(fill(with, c, text))
+                    from = span.hi
+                    if out.len() > LONGEST { break }
+                }
+                out.push(text[from..])
+                return words(out)
+            }
+            let old = w.text(args[0])
+            if old.is_empty() { return words(text) }
+            if text.len() / old.len() * std.num.max(with.len(), 1) > LONGEST * 4 { return broken("the text becomes too long") }
+            words(text.replace(old, with))
+        }
+        _ => broken("text has no function called $name()")
+    }
+}
+
+/// The start and end that `slice` was given.
+priv fn range(args: Vec<Value>, len: u64) -> Result<(u64, u64), Value> {
+    let .Num { n: a } = args[0] else { return .Err(wants("slice()", "a number", args[0])) }
+    let to = len
+    if args.len() > 1 { if args[1] is .Num { n: b } { to = cut_at(b, len) } else { return .Err(wants("slice()", "a number", args[1])) } }
+    let from = cut_at(a, len)
+    .Ok((from, std.num.max(from, to)))
+}
+
+/// The numbers in a list. Nothing in between is left out.
+priv fn numbers(name: str, items: Vec<Value>) -> Result<Vec<f64>, Value> {
+    let out: Vec<f64> = []
+    for v in items { match v { .Num { n } => out.push(n), .Nothing => {}, _ => return .Err(wants(name, "numbers", v)) } }
+    .Ok(out)
+}
+
+priv fn World.list_method(w: World, name: str, items: Vec<Value>, args: Vec<Value>) -> Value {
+    match name {
+        "contains" | "containsAll" | "containsAny" => {
+            let hits: u64 = 0
+            for a in args { if w.holds(items, a) { hits += 1 } }
+            yes(if name == "containsAny" { hits > 0 } else { hits == args.len() })
+        }
+        "join" => {
+            let by = w.text(args[0])
+            let size: u64 = 0
+            let parts = [w.text(v) for v in items]
+            for p in parts { size += p.len() + by.len() }
+            if size > LONGEST { broken("the text becomes too long") } else { words(std.text.join(parts, by)) }
+        }
+        "reverse" => .List { all: [items[items.len() - 1 - i].clone() for i in 0..items.len()] }
+        "slice" => match range(args, items.len()) { .Ok((from, to)) => .List { all: items.slice(from, to) }, .Err(v) => v }
+        "sort" => {
+            let out = items.clone()
+            out.sort_by() { a, b => w.sorted(a, b, false) }
+            .List { all: out }
+        }
+        "unique" => .List { all: w.unique(items) }
+        "flat" => {
+            let out: Vec<Value> = []
+            for v in items { if v is .List { all } { for one in all { out.push(one.clone()) } } else { out.push(v.clone()) } }
+            .List { all: out }
+        }
+        "sum" | "mean" => match numbers("$name()", items) {
+            .Ok(all) => {
+                let sum: f64 = 0.0
+                for n in all { sum += n }
+                if name == "sum" { .Num { n: sum } } else if all.is_empty() { .Nothing } else { .Num { n: sum / all.len().to_f64() } }
+            }
+            .Err(v) => v
+        }
+        "min" | "max" => extreme("$name()", items, name == "max")
+        _ => broken("a list has no function called $name()")
+    }
+}
+
+/// Every value once. Long lists are compared by their text, which is quicker.
+fn World.unique(w: World, items: Vec<Value>) -> Vec<Value> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Value> = []
+    for v in items { if seen.insert("${v.type_name()} ${w.text(v)}") { out.push(v.clone()) } }
+    out
+}

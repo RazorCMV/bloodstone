@@ -1,0 +1,30 @@
+namespace base
+
+priv fn why(src: str) -> str { match read_expr(src, ["ppu"], false) { .Ok(_) => "", .Err(w) => w } }
+
+test "signs bind like in mathematics" {
+    let e = match read_expr("1 + 2 * 3 == 7 && !done", [], false) { .Ok(e) => e, .Err(_) => { assert false; return } }
+    assert e.op == .Join { sign: .And } && e.kids[1].op == .Not
+    assert e.kids[0].op == .Join { sign: .Same } && e.kids[0].kids[0].op == .Join { sign: .Add }
+}
+
+test "what the documentation shows can be read" {
+    for src in [
+        "file.hasTag(\"tag\")", "file.inFolder(\"Required reading\")", "price.toFixed(2) + \" dollars\"", "(price / age).toFixed(2)", "formula.ppu > 5"
+        "if(price, price.toFixed(2) + \" dollars\")", "note[\"property name\"]", "[1,2,3][0]", "{\"a\": 1, \"b\": 2}.a", "/abc/i.matches(\"abcde\")"
+        "now() - file.ctime", "file.mtime > now() - \"1 week\"", "[1,2,3,4].filter(value > 2)", "[1,2,3].reduce(acc + value, 0)", "file.properties.price"
+        "this.file.name", "file.hasLink(this.file)", "values.filter(value.isType(\"number\")).reduce(if(acc == null || value > acc, value, acc), null)"
+    ] { assert src == src && match read_expr(src, ["ppu"], true) { .Ok(_) => "", .Err(w) => "$src: $w" } == "" }
+}
+
+test "what is not known is named" {
+    assert why("html(\"<b>\")") == "html() makes something that this app cannot show"
+    assert why("price.wobble()") == "there is no function called wobble()"
+    assert why("today(1)") == "today() takes no value, not 1"
+    assert why("formula.cost") == "there is no formula called cost"
+    assert why("file.owner") == "a file has no field called owner"
+    assert why("price >") == "something is missing at the end"
+    assert why("(price") == "a ) is missing"
+    assert why("price = 2") == "= is not expected here"
+    assert why("\"open") == "a quote is not closed"
+}

@@ -1,8 +1,8 @@
 /// Dates in names, and the places in a template that are filled in.
 namespace note
 
-/// Days since 1970 as year, month and day.
-priv fn date_of(days: i64) -> (i64, i64, i64) {
+/// Days since 1970 as year, month and day. Right from the year 0 on.
+pub fn date_of(days: i64) -> (i64, i64, i64) {
     // Counting years from March puts the leap day last.
     let z = days + 719468
     let era = z / 146097

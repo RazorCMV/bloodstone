@@ -1,0 +1,32 @@
+namespace base
+
+priv fn at(text: str) -> i64 { match read_date(text) { .Some((n, _)) => n, .None => -1 } }
+
+test "dates are read and written" {
+    for d in ["1970-01-01", "2024-02-29", "2025-12-31", "1899-03-01", "0001-01-01", "2000-03-01"] { assert match read_date(d) { .Some((n, t)) => date_shown(n, t), .None => "none" } == d }
+    assert at("1970-01-02 01:02:03") == 86400000 + 3723000
+    assert date_shown(at("2025-05-27T10:30"), true) == "2025-05-27 10:30:00"
+    for bad in ["2025-02-29", "2025-13-01", "2025-1-1", "today", "2025-01-01.md", "2025-01-01T10:00Z", "0000-01-01"] { assert read_date(bad) is .None }
+}
+
+test "lengths of time move dates" {
+    assert date_shown(later(at("2024-12-01"), read_span("1M") ?? Span {}), false) == "2025-01-01"
+    assert date_shown(later(at("2025-01-31"), read_span("1 month") ?? Span {}), false) == "2025-02-28"
+    assert date_shown(later(at("2024-02-29"), read_span("-1y") ?? Span {}), false) == "2023-02-28"
+    assert read_span("1d 12h") == .Some(Span { ms: 129600000 }) && read_span("-2h") == .Some(Span { ms: -7200000 }) && read_span("0.5 weeks") == .Some(Span { ms: 302400000 })
+    for bad in ["", "week", "3", "3 moons", "1d x"] { assert read_span(bad) is .None }
+}
+
+test "dates take a format" {
+    let day = at("2025-05-03 15:04:05")
+    assert date_as(day, "dddd, MMMM Do YYYY, h:mm a") == .Ok("Saturday, May 3rd 2025, 3:04 pm")
+    assert date_as(day, "[Q]Q YYYY-MM-DD HH:mm:ss.SSS") == .Ok("Q2 2025-05-03 15:04:05.000")
+    assert date_as(at("1969-07-20"), "ddd D MMM YYYY") == .Ok("Sun 20 Jul 1969")
+    assert date_as(day, "YYYY ZZ") == .Err("ZZ")
+}
+
+test "distances in words" {
+    let now = at("2025-05-10")
+    assert from_now(at("2025-05-07"), now) == "3 days ago" && from_now(at("2025-05-11"), now) == "in a day" && from_now(at("2025-03-10"), now) == "2 months ago"
+    assert from_now(at("2023-05-10"), now) == "2 years ago" && from_now(now - 2000, now) == "a few seconds ago"
+}
