@@ -47,6 +47,8 @@ priv fn kind_of(name: str) -> Option<EntryKind> { if is_note(name) { .Some(.Note
 priv fn stem(name: str) -> str {
     let i = name.len()
     while i > 1 && name.byte(i - 1) != '.' { i -= 1 }
+    // A drawing of the Excalidraw plugin is a note with two endings.
+    if std.text.lower(name).ends_with(".excalidraw.md") && name.len() > 14 { return name[0..name.len() - 14].clone() }
     name[0..i - 1].clone()
 }
 

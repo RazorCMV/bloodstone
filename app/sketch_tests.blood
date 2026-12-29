@@ -1,0 +1,139 @@
+/// Drawings: opened, moved about, followed, shown in notes, and never changed by anything that works on many notes.
+namespace bloodsidian
+
+const ART: str = "{\"type\":\"excalidraw\",\"later\":[1],\"elements\":[\n{\"id\":\"a\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":400,\"height\":200},\n{\"id\":\"b\",\"type\":\"text\",\"x\":40,\"y\":60,\"width\":200,\"height\":25,\"fontSize\":20,\"text\":\"See [[other]]\"},\n{\"id\":\"c\",\"type\":\"ellipse\",\"x\":600,\"y\":0,\"width\":100,\"height\":100,\"link\":\"[[../../outside]]\"}\n]}"
+
+priv fn drawn_note(json: str) -> str { "---\nexcalidraw-plugin: parsed\n---\n# Excalidraw Data\n\n## Text Elements\nSee [[other]] ^b\n\n%%\n## Drawing\n```compressed-json\n${sketch.pack(json)}\n```\n%%" }
+
+/// Reads what the thread would read.
+priv fn load_all(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for _ in 0..3 {
+        tell(mut s, .Noted)
+        let _ = s.run_sketches()
+        let jobs: Vec<str> = []
+        std.mem.swap(mut jobs, mut s.pics.jobs)
+        for job in jobs {
+            let d = load_picture(s.lib.root, job)
+            s.pics.put_scene(d.scene.take())
+            s.scene_came(job)
+        }
+    }
+    let _ = s.run_sketches()
+}
+
+priv fn easel_desk(note: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/d.excalidraw", ART)
+    put("/e/p.excalidraw.md", drawn_note(ART))
+    let s = desk(note)
+    load_all(mut s)
+    s
+}
+
+priv fn click_sketch(mut s: State, x: f32, y: f32) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (w, h) = s.canvas_room(s.right)
+    let p = s.pane.easel.cam.shown(canvas.Spot { x, y }, w, h)
+    tell(mut s, .Sketch { act: .Move { x: p.x, y: p.y } })
+    tell(mut s, .Sketch { act: .Down { x: p.x, y: p.y } })
+    tell(mut s, .Sketch { act: .Up { tab: false } })
+}
+
+test "both kinds of drawing open as drawings, and have one name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            for path in ["d.excalidraw", "p.excalidraw.md"] {
+                s.open(path, "", false)
+                load_all(mut s)
+                assert s.pane.sheet() is .Sketch
+                assert s.pics.scene_at(path) is .Some(i) && s.pics.scenes[i].why.is_empty() && s.pics.scenes[i].art.elements.len() == 3
+            }
+            assert file_title("x/p.excalidraw.md") == "p" && file_title("x/d.excalidraw") == "d"
+            assert s.tree.find("p.excalidraw.md") is .Some(i) && s.tree.entries[i].name == "p"
+        }
+    }
+}
+
+test "a drawing is moved and made larger, and its place is kept" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            s.open("d.excalidraw", "", false)
+            load_all(mut s)
+            let first = s.pane.easel.cam
+            tell(mut s, .Sketch { act: .Down { x: 100.0, y: 100.0 } })
+            tell(mut s, .Sketch { act: .Move { x: 160.0, y: 130.0 } })
+            tell(mut s, .Sketch { act: .Up { tab: false } })
+            let moved = s.pane.easel.cam
+            assert moved.x < first.x && moved.y < first.y && s.path() == "d.excalidraw"
+            for _ in 0..80 { tell(mut s, .Sketch { act: .Grow { by: 1.5 } }) }
+            assert s.pane.easel.cam.scale <= 10.0
+            for _ in 0..80 { tell(mut s, .Sketch { act: .Pan { x: 1.0e7, y: -1.0e7 } }) }
+            let far = s.pane.easel.cam
+            assert far.x < 2000.0 && far.y > -2000.0
+            s.open("n.md", "", false)
+            load_all(mut s)
+            s.open("d.excalidraw", "", false)
+            load_all(mut s)
+            assert s.pane.easel.cam.x == far.x && s.pane.easel.cam.scale == far.scale
+            tell(mut s, .Sketch { act: .Fit })
+            assert s.pane.easel.cam.scale == first.scale
+        }
+    }
+}
+
+test "links in a drawing lead to notes, and never out of the vault" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/outside.md", "Secret")
+            let s = easel_desk("text")
+            s.open("p.excalidraw.md", "", false)
+            load_all(mut s)
+            click_sketch(mut s, 650.0, 50.0)
+            assert s.path() == "p.excalidraw.md" && !s.notice.is_empty()
+            click_sketch(mut s, 300.0, 150.0)
+            assert s.path() == "p.excalidraw.md"
+            click_sketch(mut s, 60.0, 70.0)
+            assert s.path() == "other.md"
+        }
+    }
+}
+
+test "a drawing in a note has the width that the note gives it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("![[d.excalidraw|300]]\n\n![[p.excalidraw]]\n\n![[missing.excalidraw]]")
+            let sizes = [s.pics.sketch_size(b, 600.0, s.look).0 for b in s.pane.reader.page.note.blocks if is_drawing(b)]
+            assert sizes.len() >= 2 && sizes[0] == 300.0 && sizes[1] == 600.0
+        }
+    }
+}
+
+test "search finds the words of a drawing and not its packed part, and replacing leaves it alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("See one")
+            settle_all(mut s)
+            assert s.books.docs.any({ d => d.path == "p.excalidraw.md" && d.low.contains("see [[other]]") && !d.low.contains("compressed") })
+            let before = on_disk("/e/p.excalidraw.md")
+            sweep(mut s, .Words, "See", "Look at")
+            assert s.sweep.odd.contains("p.excalidraw.md")
+            ask_and_wait(mut s, .Sweep { act: .Go })
+            assert on_disk("/e/n.md") is .Some(t) && t == "Look at one"
+            assert on_disk("/e/p.excalidraw.md") == before
+        }
+    }
+}
+
+test "a new name for a note changes the words of a drawing, and no byte of its packed part" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            settle_all(mut s)
+            s.jobs.push(.Rename { from: "other.md", to: "new.md", undo: [] })
+            tell(mut s, .Noted)
+            assert on_disk("/e/new.md") is .Some(_)
+            assert on_disk("/e/p.excalidraw.md") is .Some(t) && t == drawn_note(ART).replace("See [[other]]", "See [[new]]")
+            assert on_disk("/e/d.excalidraw") is .Some(u) && u == ART
+        }
+    }
+}

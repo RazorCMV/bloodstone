@@ -34,6 +34,16 @@ pub fn is_sketch(path: str) -> bool {
     low.ends_with(".excalidraw") || low.ends_with(".excalidraw.md")
 }
 
+/// The part of a drawing's note that has words: everything before the drawing itself, which is nothing to search in.
+pub fn wordy(src: str) -> str {
+    let at: u64 = 0
+    while at < src.len() {
+        if src.byte(at) == '#' && is_heading(src[at..line_end(src, at)].clone(), "drawing") { return src[0..at].clone() }
+        at = next_line(src, at)
+    }
+    src.clone()
+}
+
 /// The end of the line that `at` is in, without its line break.
 priv fn line_end(src: str, at: u64) -> u64 {
     let i = at
@@ -121,6 +131,7 @@ pub fn open(src: str, is_note: bool) -> Result<Holder, str> {
         h.gap = src[first..go_on].clone()
     }
     h.json = unpack(src[from..to].clone()) ?? return .Err("Its packed drawing is damaged.")
+    if to > from && h.json.is_empty() { return .Err("Its packed drawing is damaged.") }
     .Ok(move h)
 }
 

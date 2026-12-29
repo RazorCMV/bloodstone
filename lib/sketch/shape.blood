@@ -475,7 +475,7 @@ priv fn Shape.pen(mut s: Shape, e: Element, fine: f32, mut dice: Dice) {
     let widths: Vec<f32> = []
     let press: f32 = 0.5
     let last = e.points[0]
-    let least = std.num.max(0.35 / std.num.max(fine, 0.01), 0.05)
+    let least = std.num.max(0.7 / std.num.max(fine, 0.01), 0.05)
     for i in 0..e.points.len() {
         let end = i + 1 == e.points.len()
         let p = if i == 0 || end { e.points[i] } else { last.to(e.points[i], 0.575) }
