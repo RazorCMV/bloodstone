@@ -174,7 +174,7 @@ priv fn skip_signs(src: view str, b: Block) -> u64 {
         while j < b.end && std.text.is_ascii_digit(src.byte(j)) { j += 1 }
         let sign: u8 = if j < b.end { src.byte(j) } else { ' ' }
         let list = if j > i { sign == '.' || sign == ')' } else { sign == '-' || sign == '*' || sign == '+' }
-        if list && (j + 1 >= b.end || is_blank(src.byte(j + 1)) || src.byte(j + 1) == '\n') {
+        if list && (j + 1 >= b.end || is_blank(src.byte(j + 1)) || src.byte(j + 1) == '\n' || src.byte(j + 1) == '\r') {
             i = std.num.min(j + 1, b.end)
             while i < b.end && is_blank(src.byte(i)) { i += 1 }
         }
@@ -248,7 +248,10 @@ pub fn Block.trace(b: Block, src: view str, cell: u64) -> Vec<u64> {
         }
         return trace_text(src, from, std.num.max(end, from), b.text.plain, true, [])
     }
-    trace_text(src, std.num.min(skip_signs(src, b), end), end, b.text.plain, false, b.text.marks)
+    let from = std.num.min(skip_signs(src, b), end)
+    // An item without words ends where it starts, and not behind the items in it.
+    if b.text.plain.is_empty() && b.marker is .Bullet | .Number { .. } | .Task { .. } { return [std.num.min(from, line_around(src, b.start).1)] }
+    trace_text(src, from, end, b.text.plain, false, b.text.marks)
 }
 
 priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, marks: Vec<Inline>) -> Vec<u64> {

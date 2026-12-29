@@ -89,19 +89,24 @@ test "code keeps its fences hidden, and a callout its box" {
     assert seen("> [!note] T\n> a|b") == "a|b"
 }
 
+fn splits_break(src: str, at: u64) -> bool { at > 0 && at < src.len() && src.byte(at) == '\n' && src.byte(at - 1) == '\r' }
+
 test "whatever the text and the cursor, what is on show is what stands in the file" (seed: u64) {
     let d = Dice { state: seed + 4000 }
     for round in 0..400 {
         let src = if round % 4 == 3 { random_noted(mut d, 20) } else { random_text(mut d, 3 + round / 12) }
+        if round % 3 == 1 { src = src.replace("\r\n", "\n").replace("\n", "\r\n") }
         let n = read(src)
         for _ in 0..6 {
             let at = boundary(src, d.below(src.len() + 1))
+            if splits_break(src, at) { at -= 1 }
             for back in [false, true] {
                 let to = n.stop_near(src, at, back, at)
-                assert to <= src.len() && src.is_char_boundary(to)
+                assert to <= src.len() && src.is_char_boundary(to) && (to == at || !splits_break(src, to))
             }
             let .Some(l) = n.live_at(src, at) else { continue }
             assert l.places.len() == l.text.plain.len() + 1
+            for p in l.places { assert !splits_break(src, p) }
             for i in 1..l.places.len() { assert l.places[i] >= l.places[i - 1] }
             let end: u64 = 0
             for m in l.text.marks {
@@ -113,7 +118,7 @@ test "whatever the text and the cursor, what is on show is what stands in the fi
             if l.open is .Some((a, z)) {
                 assert a <= z && z <= src.len()
                 for i in 0..l.text.plain.len() {
-                    if l.places[i] >= a && l.places[i] < z { assert src.byte(l.places[i]) == l.text.plain.byte(i) || src.byte(l.places[i]) == '\t' }
+                    if l.places[i] >= a && l.places[i] < z { assert src.byte(l.places[i]) == l.text.plain.byte(i) || src.byte(l.places[i]) == '\t' || (l.text.plain.byte(i) == '\n' && src.byte(l.places[i]) == '\r') }
                 }
             } else if !(l.kind is .Code) && !(l.text.plain.is_empty()) { assert l.text == n.blocks[l.block].text }
         }

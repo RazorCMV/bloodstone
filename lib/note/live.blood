@@ -72,7 +72,7 @@ priv fn Block.code_stops(b: Block, src: view str) -> Option<Vec<u64>> {
     let from = next_line(src, head.0)
     if last.0 <= from || !(closing.starts_with("```") || closing.starts_with("~~~")) { return .None }
     let t = b.trace(src, 0)
-    if b.text.plain.is_empty() { return if last.0 == from + 1 { .Some([from]) } else { .None } }
+    if b.text.plain.is_empty() { return if last.0 == next_line(src, from) { .Some([from]) } else { .None } }
     for p in 0..b.text.plain.len() {
         if t[p] >= last.0 || t[p] > t[p + 1] { return .None }
         let c = src.byte(t[p])
@@ -115,6 +115,8 @@ priv fn open_part(b: Block, src: view str, t: Vec<u64>, at: u64) -> Option<(u64,
     for i in 0..=n {
         let from = if i > 0 && src.byte(std.num.max(end, 1) - 1) == '\n' { past_lead(src, end, t[i]) } else { end }
         from = std.num.min(from, t[i])
+        // The first half of a Windows line break is no sign.
+        if from + 1 == t[i] && src.byte(from) == '\r' { from = t[i] }
         lo.push(from)
         hidden.push(from < t[i])
         if from < t[i] && from <= at && at <= t[i] { open = joined(open, from, t[i]) }
@@ -201,11 +203,31 @@ priv fn first_from(t: Vec<u64>, at: u64) -> u64 {
     i
 }
 
+/// A line break of two bytes is one place, in front of both.
+priv fn off_break(src: view str, at: u64) -> u64 { if at > 0 && at < src.len() && src.byte(at) == '\n' && src.byte(at - 1) == '\r' { at - 1 } else { at } }
+
 /// Whether `at` is one of the places, which are in order.
 fn has_place(t: Vec<u64>, at: u64) -> bool { t[find_in_text(t, at)] == at }
 
+/// A new item for a task has no words yet, and is not read as a task before it has.
+priv fn Block.as_drawn(b: Block) -> Block {
+    let out = b.clone()
+    if b.marker is .Bullet && (b.text.plain == "[ ]" || b.text.plain == "[x]") && b.text.marks.is_empty() {
+        out.marker = .Task { done: b.text.plain == "[x]" }
+        out.text = Text {}
+    }
+    out
+}
+
 /// The block with byte `at` as it is drawn with the cursor there, or nothing when it has to be shown as it is written.
 pub fn Note.live_at(n: Note, src: view str, at: u64) -> Option<Live> {
+    let l = n.drawn_at(src, at) ?? return .None
+    for i in 0..l.places.len() { l.places[i] = off_break(src, l.places[i]) }
+    l.on = has_place(l.places, at)
+    .Some(l)
+}
+
+priv fn Note.drawn_at(n: Note, src: view str, at: u64) -> Option<Live> {
     let i = n.block_near(src, at) ?? return .None
     let b = n.blocks[i].clone()
     if b.kind is .Code {
@@ -216,11 +238,7 @@ pub fn Note.live_at(n: Note, src: view str, at: u64) -> Option<Live> {
         return .Some(l)
     }
     if b.new_item(src, i, at) is .Some(l) { return .Some(l) }
-    // A new item for a task has no words yet, and is not read as a task before it has.
-    if b.marker is .Bullet && (b.text.plain == "[ ]" || b.text.plain == "[x]") && b.text.marks.is_empty() {
-        b.marker = .Task { done: b.text.plain == "[x]" }
-        b.text = Text {}
-    }
+    b = b.as_drawn()
     let t = match b.stops(src) {
         .Some(t) => t
         .None => {
@@ -327,24 +345,26 @@ priv fn written_kind(b: Block, src: view str, at: u64) -> Kind {
 
 /// The nearest place from `at` on, or with `back` before it, where the cursor can be seen. `here` is where it is now: a line
 /// that was just begun there has nothing to show, but is not skipped.
-pub fn Note.stop_near(n: Note, src: view str, at: u64, back: bool, here: u64) -> u64 {
+pub fn Note.stop_near(n: Note, src: view str, at: u64, back: bool, here: u64) -> u64 { off_break(src, n.near(src, at, back, here)) }
+
+priv fn Note.near(n: Note, src: view str, at: u64, back: bool, here: u64) -> u64 {
     let l = n.live_at(src, at) ?? return at
     let line = line_around(src, at)
     let blank = !(l.kind is .Code) && src[line.0..line.1].trim_view().is_empty() && !(here >= line.0 && here <= line.1)
     if l.on && !blank { return at }
     // An item that was just begun: the line above, or behind its sign.
     if l.above is .Some(_) && !l.on { return if back { line.0 - 1 } else { line.1 } }
-    let t = n.blocks[l.block].stops(src) ?? return at
+    let t = n.blocks[l.block].as_drawn().stops(src) ?? return at
     if !back {
-        for p in t { if p > at { return p } }
+        for p in t { if off_break(src, p) > at { return p } }
         if l.block + 1 < n.blocks.len() && n.blocks[l.block + 1].piece == n.blocks[l.block].piece {
-            return match n.blocks[l.block + 1].stops(src) { .Some(next) => next[0], .None => std.num.max(n.blocks[l.block + 1].start, at) }
+            return match n.blocks[l.block + 1].as_drawn().stops(src) { .Some(next) => next[0], .None => std.num.max(n.blocks[l.block + 1].start, at) }
         }
         return at
     }
-    for i in 0..t.len() { if t[t.len() - 1 - i] < at { return t[t.len() - 1 - i] } }
+    for i in 0..t.len() { if off_break(src, t[t.len() - 1 - i]) < at { return t[t.len() - 1 - i] } }
     if l.block == 0 { return t[0] }
     let above = n.blocks[l.block - 1].clone()
     if above.piece != n.blocks[l.block].piece { return n.pieces[above.piece].end }
-    match above.stops(src) { .Some(prev) => prev[prev.len() - 1], .None => above.end }
+    match above.as_drawn().stops(src) { .Some(prev) => prev[prev.len() - 1], .None => above.end }
 }
