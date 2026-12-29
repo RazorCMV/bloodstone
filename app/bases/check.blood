@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 /// Whether files are still read for a base on show.
-fn State.reads_facts(s: State) -> bool { !s.needs_of(s.pane, s.right).is_empty() && !(s.bases.unread.is_empty() && !s.bases.check) }
+fn State.reads_facts(s: State) -> bool { s.waits_for_queries() || !s.needs_of(s.pane, s.right).is_empty() && !(s.bases.unread.is_empty() && !s.bases.check) }
 
 /// The states that `--show` can draw. False when `name` is none of them.
 fn State.show_base(mut s: State, name: str) -> bool {

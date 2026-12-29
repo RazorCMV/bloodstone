@@ -7,6 +7,7 @@ fn start(args: Args, saved: state.Saved, mut sh: ui.Window) -> State needs { ui.
     for name in missing { std.sys.Stdio.eprintln("bloodstone: font not found: $name") }
     let s = State.new(args.root, vault.list_all(args.root), move kind, saved.width, saved.height)
     s.may_edit = args.edit
+    s.pics.fonts = font_folder()
     s.vault = vault.read_settings(args.root)
     s.folders = coderef.folders(args.root)
     s.restore(saved)
@@ -45,6 +46,8 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         }
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
+        if s.run_sketches() { loaded = true }
+        if s.run_queries() { loaded = true }
         s.count_note()
         if s.lay_past() { loaded = true }
         if s.run_offers() { loaded = true }
@@ -89,7 +92,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_more(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) { return }
     if name.starts_with("versions") || name == "deleted" { return s.show_past(name) }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
@@ -162,12 +165,16 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
         }
         "gitask" => s.act_on_git(.Open)
         "git" | "commits" => {
+            // Git is not started for a picture, because nobody has agreed: the answers are made up.
             s.more.git_mine = true
             s.act_on_git(.Open)
-            if name == "commits" { s.act_on_git(.Show { part: .Commits }) }
-            let jobs: Vec<GitJob> = []
-            std.mem.swap(mut jobs, mut s.git.jobs)
-            for job in move jobs { s.hear_git(do_git(job)) }
+            s.git.jobs.clear()
+            s.hear_git(.Status { items: [repo.Item { path: "Garden plan.md", kind: .Changed }, repo.Item { path: "Seeds/Tomato.md", kind: .New }, repo.Item { path: "Old list.md", kind: .Gone }] })
+            if name == "commits" {
+                s.act_on_git(.Show { part: .Commits })
+                s.git.jobs.clear()
+                s.hear_git(.Log { list: [repo.Commit { id: "4f1c2ab", date: "2026-12-15", title: "Plan the summer beds" }, repo.Commit { id: "9d03e77", date: "2026-12-02", title: "Add the seed list" }] })
+            }
             if name == "git" {
                 s.git.message = "Plan the summer beds"
                 if !s.git.items.is_empty() { s.act_on_git(.Tick { path: s.git.items[0].path.clone() }) }

@@ -5,10 +5,22 @@ namespace note
 pub fn Note.is_embedded(n: Note, b: Block) -> bool {
     let at = b.group
     while at is .Some(g) {
-        if n.groups[g].kind is .Embed | .Feet { return true }
+        if n.groups[g].kind is .Embed | .Feet | .Found { return true }
         at = n.groups[g].parent
     }
     false
+}
+
+/// True for a block that stands in the place of a query of this note itself.
+pub fn Note.is_found(n: Note, b: Block) -> bool {
+    let at = b.group
+    let found = false
+    while at is .Some(g) {
+        if n.groups[g].kind is .Embed { return false }
+        if n.groups[g].kind is .Found { found = true }
+        at = n.groups[g].parent
+    }
+    found
 }
 
 /// True for a block of another note, but not for this note's own footnotes.

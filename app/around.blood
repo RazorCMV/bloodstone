@@ -375,7 +375,7 @@ fn State.may_unlink(s: State) -> bool {
 /// How a link in `from` to the note at `to` is written when it stands for `words`.
 fn State.link_text(s: State, from: str, to: str, words: str, in_table: bool) -> str {
     if s.lib.path_for(words, from) is .Some(p) && p == to { return "[[$words]]" }
-    let title = file_title(to)
+    let title = link_name(std.path.file_name(to) ?? to)
     let name = if s.lib.path_for(title, from) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
     "[[$name${if in_table { "\\" } else { "" }}|$words]]"
 }

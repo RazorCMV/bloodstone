@@ -15,10 +15,10 @@ const TRIES: u64 = 3
 fn State.sync_books(mut s: State) {
     let (here, there) = (s.path(), s.other_path())
     for d in s.drafts {
-        if d.card is .Some(_) || !(sheet_of(d.path) is .Note) { continue }
+        if d.card is .Some(_) || !(sheet_of(d.path) is .Note | .Sketch) { continue }
         // A note that was only read may be older here than in the books.
         if !d.is_dirty() && d.sending is .None && d.path != here && d.path != there { continue }
-        let text = d.doc.to_str()
+        let text = if is_drawn_note(d.path) { sketch.wordy(d.doc.to_str()) } else { d.doc.to_str() }
         if s.books.has(d.path, text) is .Some(same) && !same { s.books.put(d.path, text, note.tags_of(text, d.note.front)) }
     }
     s.sync_shelf()

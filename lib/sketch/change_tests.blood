@@ -1,0 +1,137 @@
+/// Changes to drawings: each does what it says, and leaves every other byte alone.
+namespace sketch
+
+priv const T: Stamp = Stamp { nonce: 7, ms: 1700000000000 }
+
+priv const LINKED: str = "{\"type\":\"excalidraw\", \"mine\":{\"b\":1,\"a\":[2, 3]},\n \"elements\":[\n  {\"id\":\"box1\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":100,\"height\":50,\"later\":{\"z\":1.50},\"version\":3,\"versionNonce\":5,\"updated\":1,\"boundElements\":[{\"id\":\"arrow1\",\"type\":\"arrow\"},{\"id\":\"word1\",\"type\":\"text\"}]},\n  {\"id\":\"word1\",\"type\":\"text\",\"x\":20.123456789,\"y\":10,\"width\":60,\"height\":25,\"text\":\"Hi\",\"containerId\":\"box1\",\"version\":1},\n  {\"id\":\"arrow1\",\"type\":\"arrow\",\"x\":100,\"y\":25,\"width\":200,\"height\":0,\"points\":[[0,0],[200,0]],\"startBinding\":{\"elementId\":\"box1\",\"focus\":0.1},\"endBinding\":{\"elementId\":\"box2\",\"focus\":0},\"version\":1},\n  {\"id\":\"box2\",\"type\":\"ellipse\",\"x\":300,\"y\":0,\"width\":80,\"height\":50,\"version\":1,\"boundElements\":[{\"id\":\"arrow1\",\"type\":\"arrow\"}]},\n  {\"id\":\"what\",\"type\":\"hologram\",\"x\":1,\"y\":2,\"glow\":[1,2]}\n ]}"
+
+priv fn noted(packed: bool) -> str { "---\nexcalidraw-plugin: parsed\n---\nMy own words\n\n# Excalidraw Data\n\n## Text Elements\nHi ^word1abc\n\nBye ^word2abc\n\n## Embedded Files\n0123456789abcdef: [[a.png]]\n\n%%\n## Drawing\n${if packed { "```compressed-json\n${pack(LINKED.replace("word1", "word1abc"))}" } else { "```json\n${LINKED.replace("word1", "word1abc")}" }}\n```\n%%\nAfter" }
+
+priv fn got(src: str, is_note: bool) -> Sketch { match read(src, is_note) { .Ok(s) => move s, .Err(_) => Sketch { holder: Holder { src: "", json: "" } } } }
+
+priv fn after(s: Sketch, json: Vec<index.Edit>, words: Vec<index.Edit> = []) -> Sketch {
+    let all = s.write(json, words)
+    if all.is_empty() { return got("[", false) }
+    got(index.apply(s.holder.src, all), s.holder.is_note)
+}
+
+test "a shape takes its words along, and the arrow follows with one end" {
+    let s = got(LINKED, false)
+    let picks = s.with_all(0)
+    assert picks == [0, 1]
+    let edits = s.move_by(picks, 10.0, 5.5, T)
+    let n = after(s, edits)
+    assert n.elements.len() == s.elements.len() && n.left_out == 1
+    assert n.elements[0].at == Area { x: 10.0, y: 5.5, w: 100.0, h: 50.0 }
+    assert n.elements[2].at == Area { x: 110.0, y: 30.5, w: 190.0, h: 5.5 }
+    assert n.elements[2].points == [Pt {}, Pt { x: 190.0, y: -5.5 }]
+    assert changed(s, n) == ["box1", "word1", "arrow1"]
+    // What this program does not know is as it was, to the byte.
+    assert n.holder.json.contains("\"later\":{\"z\":1.50}") && n.holder.json.contains("\"mine\":{\"b\":1,\"a\":[2, 3]}") && n.holder.json.contains("{\"id\":\"what\",\"type\":\"hologram\",\"x\":1,\"y\":2,\"glow\":[1,2]}")
+    assert n.holder.json.contains("\"version\":4") && n.holder.json.contains("\"focus\":0.1")
+}
+
+test "an arrow that is moved alone lets go of its shapes" {
+    let s = got(LINKED, false)
+    let n = after(s, s.move_by([2], 0.0, 40.0, T))
+    assert n.elements[2].from.is_empty() && n.elements[2].to.is_empty()
+    assert n.holder.json.contains("\"boundElements\":[{\"id\":\"word1\",\"type\":\"text\"}]") && n.holder.json.contains("\"boundElements\":[]")
+    assert n.elements[0].at == s.elements[0].at
+}
+
+test "a shape gets another size" {
+    let s = got(LINKED, false)
+    assert s.may_resize(0) && !s.may_resize(1) && !s.may_resize(2) && !s.may_resize(99)
+    let n = after(s, s.resize(0, Area { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }, T))
+    assert n.elements[0].at.w == 200.0 && n.elements[2].at.x == 200.0 && n.elements[2].at.y == 50.0
+    assert std.f32.abs(n.elements[1].at.x - 70.12) < 0.01 && n.elements[1].at.y == 35.0
+    assert s.resize(0, Area { x: 0.0, y: 0.0, w: 0.0, h: -4.0 }, T).is_empty()
+}
+
+test "what is deleted is gone everywhere, also from the note" {
+    for packed in [false, true] {
+        let src = noted(packed)
+        let s = got(src, true)
+        assert s.elements.len() == 5
+        let (json, words) = s.remove(s.with_all(0), T)
+        let n = after(s, json, words)
+        assert n.elements.len() == 3 && n.called("box1") is .None && n.called("word1abc") is .None
+        assert n.elements[0].id == "arrow1" && n.elements[0].from.is_empty() && n.elements[0].to == "box2"
+        assert n.holder.src.contains("## Text Elements\nBye ^word2abc\n\n## Embedded Files\n0123456789abcdef: [[a.png]]\n") && n.holder.src.ends_with("\n```\n%%\nAfter")
+        assert n.holder.packed == packed && n.holder.src.starts_with("---\nexcalidraw-plugin: parsed\n---\nMy own words\n")
+        let (rest, none) = n.remove([0, 1, 2], T)
+        assert after(n, rest, none).elements.is_empty()
+    }
+}
+
+test "new elements stand on top, and new words also in the note" {
+    for packed in [false, true] {
+        let s = got(noted(packed), true)
+        for k in [Kind.Box, .Ellipse, .Arrow, .Pen, .Text] {
+            let new = New { kind: k.clone(), at: Area { x: 5.0, y: -6.25, w: 40.0, h: 30.0 }, points: [Pt {}, Pt { x: 40.0, y: 30.0 }], presses: if k is .Pen { [0.5, 0.75] } else { [] }, text: "Say \"it\" now", ink: "#e03131", width: 4.0 }
+            let (json, words) = s.add(new, T)
+            let n = after(s, json, words)
+            assert n.elements.len() == 6
+            let e = n.elements[5].clone()
+            assert e.kind == k && e.at == new.at && e.ink.rgb == 0xe03131 && e.width == 4.0 && e.id.len() == 8
+            assert changed(s, n) == [e.id.clone()]
+            assert n.holder.src.contains("Bye ^word2abc\n\nSay \"it\" now ^${e.id}\n\n## Embedded Files") == (k is .Text)
+            if k is .Pen { assert e.presses == [0.5, 0.75] }
+            if k is .Text { assert n.holder.words_of(e.id) == .Some("Say \"it\" now") }
+        }
+    }
+}
+
+test "an empty drawing takes its first words" {
+    let s = got(blank(), true)
+    assert s.elements.is_empty() && s.may_change() is .Ok(_) && s.holder.words_from is .Some(_)
+    let (json, words) = s.add(New { kind: .Text, at: Area { w: 50.0, h: 25.0 }, text: "First" }, T)
+    let n = after(s, json, words)
+    assert n.elements.len() == 1 && n.elements[0].text == "First" && n.holder.words.len() == 1 && n.holder.src.contains("## Text Elements\nFirst ^")
+    let (more, too) = n.add(New { kind: .Text, at: Area { w: 50.0, h: 25.0 }, text: "Second" }, Stamp { nonce: 8, ms: 1 })
+    let m = after(n, more, too)
+    assert m.elements.len() == 2 && m.holder.words.len() == 2
+    let (cut, out) = m.remove([0, 1], T)
+    assert after(m, cut, out).holder.src.contains("## Text Elements\n%%\n## Drawing")
+}
+
+test "words that would break the note are refused, and so are drawings without a list" {
+    let s = got(blank(), true)
+    for bad in ["", "  ", "a %% b", "x ^abcdefgh", "```", "# Drawing"] { assert s.may_say(bad) is .Err(_) }
+    assert s.may_say("Water & 5 > 3") is .Ok(_)
+    assert got("{}", false).may_change() is .Err(_) && got("", false).may_change() is .Err(_)
+}
+
+test "the pointer finds what it is over" {
+    let s = got(LINKED, false)
+    assert s.hit(Pt { x: 200.0, y: 27.0 }, 6.0) == .Some(2)
+    assert s.hit(Pt { x: 50.0, y: 20.0 }, 6.0) == .Some(0)
+    // An empty shape is hit on its line only, and a corner of its box is not on an ellipse.
+    assert s.hit(Pt { x: 340.0, y: 25.0 }, 4.0) is .None && s.hit(Pt { x: 340.0, y: 1.0 }, 4.0) == .Some(3) && s.hit(Pt { x: 301.0, y: 1.0 }, 2.0) is .None
+    assert s.hit(Pt { x: 900.0, y: 900.0 }, 6.0) is .None
+}
+
+test "colours and widths" {
+    let s = got(LINKED, false)
+    let n = after(s, s.paint([0, 1], .Some("#2f9e44"), .Some(4.0), T))
+    assert n.elements[0].ink.rgb == 0x2f9e44 && n.elements[0].width == 4.0 && n.elements[1].ink.rgb == 0x2f9e44 && n.elements[1].width == s.elements[1].width
+}
+
+test "a real drawing stays the same but for what is changed" {
+    provide { std.sys.Host } {
+        for (name, is_note) in [("Every shape.excalidraw", false), ("Garden.excalidraw.md", true)] {
+            let s = got(sample(name), is_note)
+            for i in 0..s.elements.len() {
+                if s.elements[i].kind is .Other { .. } { continue }
+                let picks = s.with_all(i)
+                let n = after(s, s.move_by(picks, 13.5, -7.0, T))
+                assert n.elements.len() == s.elements.len() && n.left_out == s.left_out
+                let mine = [s.elements[p].id.clone() for p in picks]
+                for id in changed(s, n) { assert mine.contains(id) || s.elements[s.called(id) ?? 0].kind is .Arrow | .Line | .Text }
+                let (json, words) = s.remove(picks, T)
+                let r = after(s, json, words)
+                assert r.elements.len() + picks.len() == s.elements.len() && r.left_out == s.left_out
+            }
+        }
+    }
+}

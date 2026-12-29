@@ -218,6 +218,8 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
         }
         if s.run_days() { news = true }
         if s.run_bases() { news = true }
+        if s.run_sketches() { news = true }
+        if s.run_queries() { news = true }
         s.count_note()
         if s.run_offers() { news = true }
         if s.run_find() { news = true }
@@ -226,6 +228,13 @@ fn web_ready(mut s: State, store: u64, now: u64) -> bool {
         if s.run_peek() { news = true }
         for job in s.pics.script_jobs() {
             s.script_done(run_script(ScriptJob { path: job.path.clone(), nth: job.nth, src: job.src.clone(), values: job.values.clone(), steps: .Some(SCRIPT_STEPS) }))
+            news = true
+        }
+        for job in s.pics.jobs.clone() {
+            if !job.starts_with(SCENE_JOB) { continue }
+            let d = load_picture(s.lib.root, job)
+            s.pics.put_scene(d.scene.take())
+            s.scene_came(job)
             news = true
         }
         s.pics.jobs = []

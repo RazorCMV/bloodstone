@@ -22,6 +22,8 @@ in this repository. This port adds:
 - search in the text of pictures and PDFs, copying text out of a picture, and notes in Spotlight if you want them there
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
 - Obsidian's bases as tables, cards and lists, and canvases you can edit
+- Excalidraw drawings, in tabs and in notes, with simple editing
+- Dataview and Tasks queries, answered in the note without the plugins
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
 - backlinks, unlinked mentions, tags and previews of links; replacing and renaming in all notes with a preview
 - a menu after `/`, templates, folding, footnotes, bookmarks, merging notes, unused files, and saving a note as a web page
@@ -61,6 +63,11 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
+- Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
+  there cannot be rewritten, new arrows do not tie to shapes, and drawings over 1 MB or 2,000 elements can only be looked at.
+- `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
+  `currencyformat()` or `csv()`, nor the settings of the Dataview plugin. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
+  What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
@@ -99,6 +106,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
   and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. **Columns** chooses
   what a view shows, in which order and how it is sorted, and writes only those lines of the `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
+- Queries: `dataview` blocks (`LIST`, `TABLE`, `TASK`, `CALENDAR`), `= this.field` between words, `tasks` blocks of the Tasks plugin,
+  and Obsidian's `query` blocks. The answers follow every change. Ticking a task in one changes the note it came from.
 
 ![A base as cards](docs/images/base.png)
 
@@ -186,6 +195,13 @@ These are in the command palette (`Cmd+P`).
 
 ![The graph of all notes, grouped by Graphify](docs/images/graph.png)
 
+### Open Excalidraw drawings
+
+- `.excalidraw` files and the plugin's `.excalidraw.md` notes open in a tab, and `![[drawing.excalidraw|400]]` shows one in a note.
+- Press `Cmd+E` or click Edit to change one: choose, move and resize, delete, draw with the pen, add boxes, ellipses, arrows and words,
+  and set colour and width. `Cmd+Z` takes back one change. The plugin's packed format and all fields we do not know are kept.
+- "New drawing" in the palette makes one in the plugin's format.
+
 ### Think on a canvas
 
 - Obsidian's `.canvas` files open in a tab. Drag the ground or use the wheel to move, hold `Cmd` with the wheel to zoom, and press `0`
@@ -262,6 +278,8 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |
+| `0`, `+`, `-`, arrows | In a drawing: show all, zoom, move the view |
+| `V`, `P`, `R`, `O`, `A`, `T`, `Delete`, `Escape` | While a drawing is edited: choose, pen, box, ellipse, arrow, words, delete, stop |
 | `0`, `+`, `-`, arrows, `Enter`, `Delete` | On a canvas: show all, zoom, move the chosen card, edit it, delete it |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |

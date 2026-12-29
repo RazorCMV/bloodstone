@@ -6,13 +6,13 @@ namespace canvas
 pub struct Trouble { line: u64, why: str }
 
 @derive(Eq, Show)
-enum Kind { Object, List, Text { text: str }, Number { n: f64 }, Word }
+pub enum Kind { Object, List, Text { text: str }, Number { n: f64 }, Word }
 
 /// A value from byte `from` up to `to`, with what is in it.
-struct Json { from: u64 = 0, to: u64 = 0, kind: Kind = Kind.Word, fields: Vec<Field> = [], items: Vec<Json> = [] }
+pub struct Json { from: u64 = 0, to: u64 = 0, kind: Kind = Kind.Word, fields: Vec<Field> = [], items: Vec<Json> = [] }
 
 /// `at` is where the name's first quotation mark stands.
-struct Field { name: str, at: u64, value: Json }
+pub struct Field { name: str, at: u64, value: Json }
 
 /// Files nested deeper than this are damaged, or made to harm.
 const DEEPEST: u64 = 64
@@ -35,7 +35,7 @@ priv fn Scan.blank(mut s: Scan) {
     }
 }
 
-fn hex_of(c: u8) -> Option<u32> {
+pub fn hex_of(c: u8) -> Option<u32> {
     if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a' + 10).to_u32()) } else if c >= 'A' && c <= 'F' { .Some((c - 'A' + 10).to_u32()) } else { .None }
 }
 
@@ -51,7 +51,7 @@ priv fn Scan.four(mut s: Scan) -> Option<u32> {
     .Some(n)
 }
 
-priv fn put_char(mut out: Vec<u8>, c: u32) {
+pub fn put_char(mut out: Vec<u8>, c: u32) {
     if c < 0x80 { out.push(c.to_u8()) }
     else if c < 0x800 {
         out.push((0xc0 | (c >> 6)).to_u8())
@@ -179,7 +179,7 @@ priv fn Scan.value(mut s: Scan, depth: u64) -> Option<Json> {
     .Some(move out)
 }
 
-fn read_json(src: str) -> Result<Json, Trouble> {
+pub fn read_json(src: str) -> Result<Json, Trouble> {
     let s = Scan { src: src.clone() }
     // A mark at the start says which letters the file uses.
     if src.starts_with("\u{feff}") { s.at = 3 }
@@ -202,18 +202,18 @@ fn read_json(src: str) -> Result<Json, Trouble> {
 }
 
 /// The place of a field. Of two with one name the last one counts, as in other programs.
-fn Json.find(j: Json, name: str) -> Option<u64> {
+pub fn Json.find(j: Json, name: str) -> Option<u64> {
     let at: Option<u64> = .None
     for i in 0..j.fields.len() { if j.fields[i].name == name { at = .Some(i) } }
     at
 }
 
-fn Json.text(j: Json, name: str) -> Option<str> {
+pub fn Json.text(j: Json, name: str) -> Option<str> {
     let i = j.find(name) ?? return .None
     match j.fields[i].value.kind { .Text { text } => .Some(text.clone()), _ => .None }
 }
 
-fn Json.number(j: Json, name: str) -> Option<f32> {
+pub fn Json.number(j: Json, name: str) -> Option<f32> {
     let i = j.find(name) ?? return .None
     match j.fields[i].value.kind {
         // Farther away nothing could be drawn or clicked.

@@ -1,0 +1,516 @@
+/// The functions of Dataview.
+namespace dataview
+
+/// Every function that is known here, with how many values it takes at least and at most.
+const FUNCTIONS: [(str, u64, u64); 63] = [
+    ("object", 0, 99), ("list", 0, 999), ("array", 0, 999), ("date", 1, 2), ("dur", 1, 1), ("number", 1, 1), ("string", 1, 1), ("link", 1, 2), ("elink", 1, 2)
+    ("typeof", 1, 1), ("round", 1, 2), ("trunc", 1, 1), ("floor", 1, 1), ("ceil", 1, 1), ("min", 0, 999), ("max", 0, 999), ("sum", 1, 1), ("product", 1, 1)
+    ("reduce", 2, 2), ("average", 1, 1), ("minby", 2, 2), ("maxby", 2, 2), ("contains", 2, 2), ("icontains", 2, 2), ("econtains", 2, 2), ("containsword", 2, 2)
+    ("extract", 1, 99), ("sort", 1, 2), ("reverse", 1, 1), ("length", 1, 1), ("nonnull", 0, 999), ("firstvalue", 1, 1), ("all", 0, 999), ("any", 0, 999)
+    ("none", 0, 999), ("join", 1, 2), ("filter", 2, 2), ("unique", 1, 1), ("map", 2, 2), ("flat", 1, 2), ("slice", 1, 3), ("regextest", 2, 2)
+    ("regexmatch", 2, 2), ("regexreplace", 3, 3), ("replace", 3, 3), ("lower", 1, 1), ("upper", 1, 1), ("split", 2, 3), ("startswith", 2, 2), ("endswith", 2, 2)
+    ("padleft", 2, 3), ("padright", 2, 3), ("substring", 2, 3), ("truncate", 2, 3), ("default", 2, 2), ("ldefault", 2, 2), ("display", 1, 1), ("choice", 3, 3)
+    ("striptime", 1, 1), ("dateformat", 2, 2), ("durationformat", 2, 2), ("localtime", 1, 1), ("meta", 1, 1)
+]
+
+/// Dataview has these, but their results would differ here.
+const MISSING: [str; 3] = ["embed", "currencyformat", "hash"]
+
+/// Refuses what is not known before anything is worked out.
+fn check_call(name: str, kids: Vec<Expr>) fails { Unclear } {
+    for m in MISSING { if m == name { fail Unclear { why: "the function $name() is not supported here" } } }
+    for (own, least, most) in FUNCTIONS {
+        if own != name { continue }
+        if kids.len() < least || kids.len() > most { fail Unclear { why: "$name() does not take ${said(kids.len().to_i64(), "value")}" } }
+        for i in 0..kids.len() {
+            let taken = i == 1 && (name == "map" || name == "filter" || name == "sort" || name == "minby" || name == "maxby" || name == "all" || name == "any" || name == "none")
+            if kids[i].op is .Given { .. } && !taken { fail Unclear { why: "$name() takes no function there" } }
+        }
+        if (name == "map" || name == "filter" || name == "minby" || name == "maxby") && !(kids[1].op is .Given { .. }) { fail Unclear { why: "$name() needs a function such as (x) => x.due" } }
+        return
+    }
+    fail Unclear { why: "the function $name() is not known here" }
+}
+
+/// Which values of a function may be lists that it goes through one by one.
+priv fn spread(name: str) -> [bool; 3] {
+    match name {
+        "lower" | "upper" | "round" | "trunc" | "floor" | "ceil" | "date" | "dur" | "number" | "elink" | "striptime" | "dateformat" | "durationformat" | "localtime" | "meta"
+            | "split" | "substring" | "truncate" | "padleft" | "padright" | "choice" => [true, false, false]
+        "link" | "startswith" | "endswith" | "regextest" | "regexmatch" | "default" => [true, true, false]
+        "contains" | "icontains" | "econtains" | "containsword" => [false, true, false]
+        "replace" | "regexreplace" => [true, true, true]
+        _ => [false, false, false]
+    }
+}
+
+priv fn wants(name: str, what: str, v: base.Value) -> base.Value { if v is .Broken { .. } { v.clone() } else { .Broken { why: "$name() needs $what, not ${v.kind()}" } } }
+
+fn Known.call(k: Known, w: base.World, mut s: Spot, name: str, kids: Vec<Expr>) -> base.Value {
+    let args: Vec<base.Value> = []
+    for e in kids {
+        if e.op is .Given { .. } { args.push(.Nothing); continue }
+        let v = k.eval(w, mut s, e)
+        if v is .Broken { .. } { return v }
+        args.push(v)
+    }
+    if kids.len() == 2 && kids[1].op is .Given { .. } { return k.over(w, mut s, name, args[0], kids[1]) }
+    let each = spread(name)
+    let n: Option<u64> = .None
+    for i in 0..std.num.min(args.len(), 3) { if each[i] && args[i] is .List { all } { n = .Some(if n is .Some(m) { std.num.min(m, all.len()) } else { all.len() }) } }
+    let .Some(many) = n else { return k.one_call(w, mut s, name, args) }
+    if !s.pay(many) { return broken(s.stop) }
+    let out: Vec<base.Value> = []
+    for i in 0..many {
+        let own: Vec<base.Value> = []
+        for a in 0..args.len() { own.push(if a < 3 && each[a] && args[a] is .List { all } { all[i].clone() } else { args[a].clone() }) }
+        let v = k.one_call(w, mut s, name, own)
+        if v is .Broken { .. } { return v }
+        out.push(s.charged(v))
+        if !s.stop.is_empty() { return broken(s.stop) }
+    }
+    .List { all: out }
+}
+
+priv fn Spot.charged(mut s: Spot, move v: base.Value) -> base.Value { if s.pay(v.weight()) { v } else { broken("it takes too many steps") } }
+
+/// Works a function such as `(x) => x.due` out for one value.
+priv fn Known.ask(k: Known, w: base.World, mut s: Spot, e: Expr, v: base.Value) -> base.Value {
+    let .Given { names } = e.op else { return broken("a function is missing") }
+    if !names.is_empty() { s.names.push((names[0].clone(), v.clone())) }
+    let out = k.eval(w, mut s, e.kids[0])
+    if !names.is_empty() { s.names.truncate(s.names.len() - 1) }
+    out
+}
+
+/// The functions that ask another one about each entry of a list.
+priv fn Known.over(k: Known, w: base.World, mut s: Spot, name: str, v: base.Value, e: Expr) -> base.Value {
+    let .List { all } = v else {
+        if v is .Nothing { return if name == "none" || name == "all" { yes(true) } else if name == "any" { yes(false) } else { .Nothing } }
+        return wants(name, "a list", v)
+    }
+    let found: Vec<base.Value> = []
+    for one in all {
+        if !s.pay(one.weight()) { return broken(s.stop) }
+        let x = k.ask(w, mut s, e, one)
+        if x is .Broken { .. } { return x }
+        // The answer may be clear already.
+        if name == "any" && is_true(x) { return yes(true) }
+        if (name == "all" && !is_true(x)) || (name == "none" && is_true(x)) { return yes(false) }
+        found.push(x)
+    }
+    match name {
+        "any" => yes(false)
+        "all" | "none" => yes(true)
+        "map" => .List { all: found }
+        "filter" => .List { all: [all[i].clone() for i in 0..all.len() if is_true(found[i])] }
+        "minby" | "maxby" => {
+            if all.is_empty() { return .Nothing }
+            let best: u64 = 0
+            for i in 1..all.len() { if compare(w, found[i], found[best]) == (if name == "minby" { std.Ordering.Less } else { std.Ordering.Greater }) { best = i } }
+            all[best].clone()
+        }
+        _ => {
+            if !s.pay(all.len() * 8) { return broken(s.stop) }
+            let order: Vec<u64> = [i for i in 0..all.len()]
+            order.sort_by { a, b => ranked(compare(w, found[a], found[b]), a, b) }
+            .List { all: [all[i].clone() for i in order] }
+        }
+    }
+}
+
+/// Alike ones stay in the order they had.
+fn ranked(o: std.Ordering, a: u64, b: u64) -> std.Ordering { if o == .Equal { std.Ord.cmp(a, b) } else { o } }
+
+/// Whether `v` is in `all`, or in a list or text in it.
+priv fn Known.holds(k: Known, w: base.World, all: base.Value, v: base.Value, fold: bool) -> bool {
+    match (all, v) {
+        (.List { all: some }, _) => {
+            for one in some { if k.holds(w, one, v, fold) { return true } }
+            false
+        }
+        (.Text { text }, .Text { text: part }) => if fold { std.text.lower(text).contains(std.text.lower(part)) } else { text.contains(part) }
+        (.Object { .. } | .File { .. }, .Text { text }) => k.has_key(w, all, text, fold)
+        _ => compare(w, all, v) == .Equal
+    }
+}
+
+/// Whether an object, a note or a list item has a field.
+priv fn Known.has_key(k: Known, w: base.World, v: base.Value, name: str, fold: bool) -> bool {
+    if v is .Object { keys, .. } && !keys.is_empty() && !keys[0].starts_with("\u{1}") && !keys[0].is_empty() {
+        for own in keys { if own == name || (fold && std.text.lower(own) == std.text.lower(name)) { return true } }
+        return false
+    }
+    let s = Spot { row: .Nothing, this: 0 }
+    !(k.get(w, mut s, v, name) is .Nothing)
+}
+
+priv fn number_in(text: str) -> base.Value {
+    let i: u64 = 0
+    while i < text.len() && !std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    if i == text.len() { return .Nothing }
+    let from = if i > 0 && text.byte(i - 1) == '-' { i - 1 } else { i }
+    while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    if i + 1 < text.len() && text.byte(i) == '.' && std.text.is_ascii_digit(text.byte(i + 1)) {
+        i += 1
+        while i < text.len() && std.text.is_ascii_digit(text.byte(i)) { i += 1 }
+    }
+    if i - from > 300 { return .Nothing }
+    .Num { n: try { std.num.parse_f64(text[from..i])? } catch { std.Malformed { .. } => return .Nothing } }
+}
+
+/// Half goes up, as in JavaScript.
+priv fn rounded(n: f64, places: f64) -> f64 {
+    let ten = std.f64.pow(10.0, std.f64.trunc(places))
+    let out = std.f64.floor(n * ten + 0.5) / ten
+    if std.f64.is_finite(out) { out } else { n }
+}
+
+/// `today`, `sow` and the others. A week starts on Monday.
+priv fn day_word(name: str, now: i64) -> base.Value {
+    let day = base.days_in(now)
+    let (y, m, _) = note.day_parts(day)
+    let plain: Option<i64> = match name {
+        "now" => return .Date { at: now, timed: true }
+        "today" => .Some(day)
+        "tomorrow" => .Some(day + 1)
+        "yesterday" => .Some(day - 1)
+        "sow" => .Some(day - weekday(day) + 1)
+        "som" => .Some(base.day_number(y, m, 1))
+        "soy" => .Some(base.day_number(y, 1, 1))
+        _ => .None
+    }
+    if plain is .Some(d) { return .Date { at: d * DAY, timed: false } }
+    let next = match name { "eow" => day - weekday(day) + 8, "eom" => base.day_number(y, m + 1, 1), _ => base.day_number(y + 1, 1, 1) }
+    .Date { at: next * DAY - 1, timed: true }
+}
+
+priv fn Known.date_of(k: Known, w: base.World, v: base.Value) -> base.Value {
+    match v {
+        .Date { .. } => v.clone()
+        .Text { text } => if text.starts_with("\u{1}") { day_word(text[1..].clone(), w.now) } else { read_time(text, k.zone) ?? .Nothing }
+        .Link { to, shown, home } => {
+            for one in [shown.clone(), base.bare_name(index.split_target(to).name)] { if read_time(one, k.zone) is .Some(d) { return d } }
+            match aim(w, to, home).2 { .Some(at) => k.day_of(w, at), .None => .Nothing }
+        }
+        _ => .Nothing
+    }
+}
+
+/// What a pattern finds in a text, every time or once. It ends the query when the pattern cannot be read.
+priv fn Spot.search(mut s: Spot, src: str, text: str, every: bool) -> Vec<regex.Captures> {
+    if !s.pay(50 + text.len() / 8) { return [] }
+    match base.find_all(src, "", text, every) {
+        .Some(all) => all
+        .None => {
+            let _ = s.halt("the pattern $src is not understood here")
+            []
+        }
+    }
+}
+
+/// Texts that a function needs. Nothing gives nothing.
+priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Vec<base.Value>) -> base.Value {
+    let first = args.get_cloned(0) ?? .Nothing
+    match name {
+        "list" | "array" => return .List { all: args.clone() }
+        "object" => {
+            if args.len() % 2 != 0 { return broken("object() needs a value for each key") }
+            let keys: Vec<str> = []
+            let all: Vec<base.Value> = []
+            for i in 0..args.len() / 2 {
+                let .Text { text } = args[2 * i] else { return wants(name, "text for its keys", args[2 * i]) }
+                if text.is_empty() || text.starts_with("\u{1}") { return broken("object() needs text for its keys") }
+                keys.push(text.clone())
+                all.push(args[2 * i + 1].clone())
+            }
+            return .Object { keys, all }
+        }
+        "typeof" => return words(type_name(first))
+        "string" => return words(k.text(w, first))
+        "display" => return words(k.shown(w, first))
+        "default" | "ldefault" => return if first is .Nothing { args[1].clone() } else { first }
+        "choice" => return if is_true(first) { args[1].clone() } else { args[2].clone() }
+        "date" => {
+            if args.len() < 2 { return k.date_of(w, first) }
+            if first is .Nothing { return .Nothing }
+            return match time_from(k.text(w, first), k.text(w, args[1]), k.zone) { .Ok(found) => found ?? .Nothing, .Err(sign) => s.halt("the sign $sign for a date is not known here") }
+        }
+        "dur" => return match first { .Span { .. } => first, .Text { text } => match read_dur(text) { .Some(span) => .Span { span }, .None => .Nothing }, _ => .Nothing }
+        "number" => return match first { .Num { .. } => first, .Text { text } => number_in(text), _ => .Nothing }
+        "length" => return match first {
+            .Nothing => count(0)
+            .List { all } => count(all.len())
+            .Text { text } => count(std.text.char_count(text))
+            .Object { keys, .. } => if keys.is_empty() || !(keys[0].is_empty() || keys[0].starts_with("\u{1}")) { count(keys.len()) } else { s.halt("length() of a whole note is not supported here") }
+            _ => wants(name, "a list or text", first)
+        }
+        "contains" | "icontains" => return yes(k.holds(w, first, args[1], name == "icontains"))
+        "econtains" => {
+            if first is .List { all } {
+                for one in all { if compare(w, one, args[1]) == .Equal { return yes(true) } }
+                return yes(false)
+            }
+            return yes(k.holds(w, first, args[1], false))
+        }
+        "containsword" => {
+            if first is .Nothing || args[1] is .Nothing { return if first is .Nothing { .Nothing } else { yes(false) } }
+            let .Text { text: word } = args[1] else { return wants(name, "a word", args[1]) }
+            if first is .List { all } { return .List { all: [yes(one is .Text { text } && has_word(text, word)) for one in all] } }
+            let .Text { text } = first else { return wants(name, "text", first) }
+            return yes(has_word(text, word))
+        }
+        "min" | "max" | "nonnull" | "all" | "any" | "none" => {
+            let all = if args.len() == 1 && first is .List { all: some } { some.clone() } else { args.clone() }
+            match name {
+                "nonnull" => return .List { all: [v.clone() for v in all if !(v is .Nothing)] }
+                "all" => return yes(!all.any() { v => !is_true(v) })
+                "any" => return yes(all.any() { v => is_true(v) })
+                "none" => return yes(!all.any() { v => is_true(v) })
+                _ => {}
+            }
+            if all.is_empty() { return .Nothing }
+            let best: u64 = 0
+            for i in 1..all.len() { if compare(w, all[i], all[best]) == (if name == "min" { std.Ordering.Less } else { std.Ordering.Greater }) { best = i } }
+            return all[best].clone()
+        }
+        "extract" => {
+            let keys: Vec<str> = []
+            let all: Vec<base.Value> = []
+            for a in args[1..args.len()] {
+                let .Text { text } = a else { return wants(name, "names", a) }
+                keys.push(text.clone())
+                all.push(k.get(w, mut s, first, text))
+            }
+            return .Object { keys, all }
+        }
+        "meta" => {
+            let .Link { to, shown, home } = first else { return if first is .Nothing { .Nothing } else { wants(name, "a link", first) } }
+            let (path, part, _) = aim(w, to, home)
+            let block = part.starts_with("^")
+            let sub: base.Value = if part.is_empty() { .Nothing } else { words(if block { part[1..].clone() } else { part }) }
+            return .Object { keys: ["display", "embed", "path", "subpath", "type"], all: [if shown.is_empty() { .Nothing } else { words(shown) }, yes(false), words(path), sub, words(if part.is_empty() { "file" } else if block { "block" } else { "header" })] }
+        }
+        _ => {}
+    }
+    // Everything else makes nothing of nothing.
+    if first is .Nothing { return if name == "join" { words("") } else { .Nothing } }
+    match name {
+        "link" => match first {
+            .Link { to, home, .. } => .Link { to: to.clone(), shown: if args.len() > 1 { k.text(w, args[1]) } else { "" }, home }
+            .Text { text } => .Link { to: text.clone(), shown: if args.len() > 1 { k.text(w, args[1]) } else { "" }, home: s.this }
+            _ => wants(name, "a name", first)
+        }
+        "elink" => {
+            let .Text { text } = first else { return wants(name, "an address", first) }
+            words("[${if args.len() > 1 { k.text(w, args[1]) } else { text }}](<${if text.contains("://") { text } else { "https://$text" }}>)")
+        }
+        "round" | "trunc" | "floor" | "ceil" => {
+            let .Num { n } = first else { return wants(name, "a number", first) }
+            let places: f64 = if args.len() > 1 && args[1] is .Num { n: p } { p } else { 0.0 }
+            if places < 0.0 || places > 20.0 { return broken("round() takes 0 to 20 digits") }
+            .Num { n: match name { "round" => rounded(n, places), "trunc" => std.f64.trunc(n), "floor" => std.f64.floor(n), _ => std.f64.ceil(n) } }
+        }
+        "sum" | "product" | "average" | "reduce" => {
+            let .List { all } = first else { return if first is .Num { .. } { first } else { wants(name, "a list", first) } }
+            if all.is_empty() { return .Nothing }
+            let sign: Sign = if name == "product" { .Mul } else if name == "reduce" {
+                match k.text(w, args[1]) { "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "&" => .And, "|" => .Or, _ => return broken("reduce() needs one of + - * / & |") }
+            } else { .Add }
+            let sum = all[0].clone()
+            for i in 1..all.len() {
+                sum = if sign == .And { yes(is_true(sum) && is_true(all[i])) } else if sign == .Or { yes(is_true(sum) || is_true(all[i])) } else { k.join(w, sign, sum, all[i]) }
+                if sum is .Broken { .. } { return sum }
+                if !s.pay(sum.weight()) { return broken(s.stop) }
+            }
+            if name == "average" { k.join(w, .Div, sum, count(all.len())) } else { sum }
+        }
+        "sort" | "reverse" | "unique" | "firstvalue" | "flat" | "slice" => {
+            let .List { all } = first else { return if name == "reverse" && first is .Text { text } { words(turned(text)) } else { wants(name, "a list", first) } }
+            match name {
+                "sort" => {
+                    if !s.pay(all.len() * 8) { return broken(s.stop) }
+                    let order: Vec<u64> = [i for i in 0..all.len()]
+                    order.sort_by { a, b => ranked(compare(w, all[a], all[b]), a, b) }
+                    .List { all: [all[i].clone() for i in order] }
+                }
+                "reverse" => .List { all: [all[all.len() - 1 - i].clone() for i in 0..all.len()] }
+                "unique" => .List { all: only_once(w, all) }
+                "firstvalue" => {
+                    for v in all { if !(v is .Nothing) { return v.clone() } }
+                    .Nothing
+                }
+                "flat" => {
+                    let deep: u64 = if args.len() > 1 && args[1] is .Num { n } { std.num.clamp(n, 0.0, 20.0).to_u64() } else { 1 }
+                    let out: Vec<base.Value> = []
+                    flatten(all, deep, mut out)
+                    .List { all: out }
+                }
+                _ => {
+                    let (from, to) = (place_in(args.get_cloned(1), 0, all.len()), place_in(args.get_cloned(2), all.len(), all.len()))
+                    .List { all: [all[i].clone() for i in from..std.num.max(from, to)] }
+                }
+            }
+        }
+        "join" => {
+            let between = if args.len() > 1 && !(args[1] is .Nothing) { k.text(w, args[1]) } else { ", " }
+            if first is .List { all } {
+                // The text between them can be long, and there may be many.
+                if !s.pay(all.len() * (1 + between.len() / 16)) { return broken(s.stop) }
+                words(std.text.join([k.text(w, v) for v in all], between))
+            } else { words(k.text(w, first)) }
+        }
+        "striptime" | "localtime" | "dateformat" => {
+            let .Date { at, .. } = first else { return wants(name, "a date", first) }
+            if name == "localtime" { return first }
+            if name == "striptime" { return .Date { at: base.days_in(at) * DAY, timed: false } }
+            let .Text { text: format } = args[1] else { return wants(name, "text for its form", args[1]) }
+            match time_as(at, format, k.zone) { .Ok(out) => words(out), .Err(sign) => s.halt("the sign $sign for a date is not known here") }
+        }
+        "durationformat" => {
+            let .Span { span } = first else { return wants(name, "a length of time", first) }
+            let .Text { text: format } = args[1] else { return wants(name, "text for its form", args[1]) }
+            words(dur_as(span, format))
+        }
+        _ => k.text_call(mut s, name, args)
+    }
+}
+
+/// The functions that work on text alone.
+priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>) -> base.Value {
+    let .Text { text } = args[0] else { return wants(name, "text", args[0]) }
+    if name == "lower" { return words(std.text.lower(text)) }
+    if name == "upper" { return words(std.text.upper(text)) }
+    if args[1] is .Nothing { return if name == "startswith" || name == "endswith" || name == "regextest" || name == "regexmatch" { yes(false) } else { .Nothing } }
+    if name == "padleft" || name == "padright" || name == "substring" || name == "truncate" {
+        let .Num { n } = args[1] else { return wants(name, "a number", args[1]) }
+        let long = std.text.char_count(text)
+        let most = std.num.clamp(n, 0.0, 200000.0).to_u64()
+        if name == "substring" {
+            let end: u64 = if args.len() > 2 && args[2] is .Num { n: to } { std.num.clamp(to, 0.0, long.to_f64()).to_u64() } else { long }
+            // As in JavaScript, the smaller one comes first.
+            return words(part_of(text, std.num.min(most, end), std.num.max(std.num.min(most, long), end)))
+        }
+        let fill: str = if args.len() > 2 && args[2] is .Text { text: own } { own.clone() } else if name == "truncate" { "..." } else { " " }
+        if name == "truncate" {
+            if long <= most { return args[0].clone() }
+            let tail = std.text.char_count(fill)
+            return words("${part_of(text, 0, most - std.num.min(tail, most))}$fill")
+        }
+        if long >= most || fill.is_empty() { return args[0].clone() }
+        let more: str = ""
+        let step = std.text.char_count(fill)
+        let had: u64 = 0
+        while had < most - long { more.push(fill); had += step }
+        more = part_of(more, 0, most - long)
+        return words(if name == "padleft" { "$more$text" } else { "$text$more" })
+    }
+    let .Text { text: other } = args[1] else { return wants(name, "text", args[1]) }
+    match name {
+        "startswith" => yes(text.starts_with(other))
+        "endswith" => yes(text.ends_with(other))
+        // Here the pattern comes first.
+        "regextest" => yes(!s.search(text, other, false).is_empty())
+        "regexmatch" => yes(!s.search("^(?:$text)$$", other, false).is_empty())
+        "replace" | "regexreplace" => {
+            if args[2] is .Nothing { return .Nothing }
+            let .Text { text: with } = args[2] else { return wants(name, "text", args[2]) }
+            if name == "replace" {
+                if other.is_empty() { return args[0].clone() }
+                let times = text.split(other).len()
+                if times * with.len() + text.len() > 200000 { return s.halt("it makes a text that is too long") }
+                return words(text.replace(other, with))
+            }
+            let out: str = ""
+            let at: u64 = 0
+            for c in s.search(other, text, true) {
+                let hit = c.get(0) ?? continue
+                out.push(text[at..hit.lo])
+                out.push(base.fill(with, c, text))
+                at = hit.hi
+                if out.len() > LONGEST { return s.halt("it makes a text that is too long") }
+            }
+            out.push(text[at..text.len()])
+            words(out)
+        }
+        _ => {
+            // `split`: what is caught in brackets comes between the parts.
+            let most: u64 = if args.len() > 2 && args[2] is .Num { n } { std.num.clamp(n, 0.0, 1.0e6).to_u64() } else { 1000000 }
+            let out: Vec<base.Value> = []
+            if text.is_empty() && !other.is_empty() { return .List { all: [words("")] } }
+            let at: u64 = 0
+            for c in s.search(other, text, true) {
+                let hit = c.get(0) ?? continue
+                if hit.hi == hit.lo && (hit.lo == 0 || hit.lo >= text.len()) { continue }
+                out.push(words(text[at..hit.lo].clone()))
+                for g in 1..c.len() { out.push(words(match c.get(g) { .Some(span) => text[span.lo..span.hi].clone(), .None => "" })) }
+                at = hit.hi
+            }
+            out.push(words(text[at..text.len()].clone()))
+            if out.len() > most { out.truncate(most) }
+            .List { all: out }
+        }
+    }
+}
+
+priv fn turned(text: str) -> str {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let next = i + 1
+        while !text.is_char_boundary(next) { next += 1 }
+        out.push(text[i..next].clone())
+        i = next
+    }
+    out.reverse()
+    std.text.join(out, "")
+}
+
+/// Whether a word stands alone in a text, in any letters.
+priv fn has_word(text: str, word: str) -> bool {
+    let (t, x) = (std.text.lower(text), std.text.lower(word))
+    if x.is_empty() { return false }
+    let at: u64 = 0
+    loop {
+        let from = try { t.find_from(x, at)? } catch { std.NotFound { .. } => return false }
+        let end = from + x.len()
+        if (from == 0 || !is_letter(t.byte(from - 1))) && (end == t.len() || !is_letter(t.byte(end))) { return true }
+        at = from + 1
+        while at < t.len() && !t.is_char_boundary(at) { at += 1 }
+    }
+}
+
+/// Each value once, in the order they came.
+fn only_once(w: base.World, all: Vec<base.Value>) -> Vec<base.Value> {
+    let order: Vec<u64> = [i for i in 0..all.len()]
+    order.sort_by { a, b => ranked(compare(w, all[a], all[b]), a, b) }
+    let keep = Vec.filled(all.len(), false)
+    for i in 0..order.len() { if i == 0 || compare(w, all[order[i - 1]], all[order[i]]) != .Equal { keep[order[i]] = true } }
+    [all[i].clone() for i in 0..all.len() if keep[i]]
+}
+
+priv fn flatten(all: Vec<base.Value>, deep: u64, mut out: Vec<base.Value>) {
+    for v in all { if v is .List { all: some } && deep > 0 { flatten(some, deep - 1, mut out) } else { out.push(v.clone()) } }
+}
+
+/// A place in a list as `slice()` counts it: below 0 from the end.
+priv fn place_in(v: Option<base.Value>, usual: u64, n: u64) -> u64 {
+    if v is .Some(own) && own is .Num { n: x } {
+        let at = if x < 0.0 { x + n.to_f64() } else { x }
+        return std.num.clamp(std.f64.trunc(at), 0.0, n.to_f64()).to_u64()
+    }
+    usual
+}
+
+/// The words of a value without any Markdown.
+pub fn Known.shown(k: Known, w: base.World, v: base.Value) -> str {
+    match v {
+        .Link { to, shown, .. } => link_label(to, shown)
+        .List { all } => std.text.join([k.shown(w, one) for one in all], ", ")
+        .Text { text } => {
+            let n = note.read(text)
+            if n.blocks.len() == 1 && n.blocks[0].kind is .Para && n.blocks[0].marker is .None { n.blocks[0].text.plain.clone() } else { text.clone() }
+        }
+        _ => k.text(w, v)
+    }
+}

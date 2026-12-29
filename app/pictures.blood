@@ -20,6 +20,11 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
     held: Option<PlayKey> = .None
     /// How high the bases in notes are.
     tall: std.Map<str, f32> = std.Map.new()
+    /// The drawings that are known, their triangles, those that were asked for since the vault changed, and the folder with the app's fonts.
+    scenes: Vec<Scene> = []
+    drawn: Vec<Drawn> = []
+    asked: std.Map<str, bool> = std.Map.new()
+    fonts: str = ""
     /// Nothing moves.
     still: bool = false
     seen: Vec<Seen> = []
@@ -31,7 +36,7 @@ pub struct Pictures { items: std.Map<str, Picture> = std.Map.new(), jobs: Vec<st
 }
 
 /// A decoded picture, or why there is none.
-pub struct Decoded { path: str, result: Result<Raster, str> }
+pub struct Decoded { path: str, result: Result<Raster, str>, scene: Option<std.Box<Scene>> = .None }
 
 /// The longest side that is kept. A 4K screen is 3840 wide, and notes leave space at the sides.
 const LONGEST: u64 = 2400
@@ -81,15 +86,17 @@ pub fn decode(path: str, bytes: [u8]) -> Result<Raster, str> {
 }
 
 pub fn load_picture(root: str, path: str) -> Decoded needs { vault.Files } {
+    if path.starts_with("\n") { return load_scene(root, path) }
     let result: Result<Raster, str> = match vault.read_picture(root, path) { .Ok(b) => decode(path, b.view_of()),     .Err(why) => Result<Raster, str>.Err(why) }
     Decoded { path: path.clone(), result: move result }
 }
 
 /// Hands a decoded picture to the graphics card.
 pub fn Pictures.put(mut p: Pictures, move d: Decoded, mut sh: ui.Window) needs { ui.WindowHost } {
+    let Decoded { path, result, scene } = move d
+    p.put_scene(move scene)
     // The note may have been closed in the meantime.
-    if !p.items.contains(d.path) { return }
-    let Decoded { path, result } = move d
+    if !p.items.contains(path) { return }
     let item: Picture = match move result {
         .Ok(r) => {
             let id = sh.upload_image(r.pixels, r.w, r.h)

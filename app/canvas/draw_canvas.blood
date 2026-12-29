@@ -18,9 +18,9 @@ priv fn blend(a: u32, b: u32, share: f32) -> u32 {
 
 /// The part of a box that can be seen in the pane, and how much of it is cut off on the left and at the top.
 @derive(Copy)
-priv struct Window { seen: ui.Rect, left: f32, top: f32 }
+struct Window { seen: ui.Rect, left: f32, top: f32 }
 
-priv fn window_on(r: ui.Rect, w: f32, h: f32) -> Window {
+fn window_on(r: ui.Rect, w: f32, h: f32) -> Window {
     let (x, y) = (std.num.max(r.x, 0.0), std.num.max(r.y, 0.0))
     Window { seen: ui.Rect { x, y, w: std.num.max(std.num.min(r.x + r.w, w) - x, 1.0), h: std.num.max(std.num.min(r.y + r.h, h) - y, 1.0) }, left: x - r.x, top: y - r.y }
 }
@@ -59,7 +59,7 @@ pub fn draw_canvas(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
 }
 
 /// A line in the middle, with a quieter one under it.
-priv fn draw_canvas_words(title: str, more: str, w: f32, h: f32, look: theme.Theme, mut v: ui.View<Msg>) {
+fn draw_canvas_words(title: str, more: str, w: f32, h: f32, look: theme.Theme, mut v: ui.View<Msg>) {
     let size = look.text.body
     let room = std.num.min(w - 32.0, 560.0)
     let _ = v.paint_text(title, ui.PaintText { at: ui.Rect { x: (w - room) / 2.0, y: h / 2.0 - 3.0 * size.line, w: room, h: 3.0 * size.line - 8.0 }, color: rgb(look.color.text), font: ui.Font.aligned(size.size, slot(.Body), .Center) })

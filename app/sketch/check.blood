@@ -1,0 +1,49 @@
+/// Times drawings, for `--check`, and brings one into a state worth looking at.
+namespace bloodsidian
+
+/// Shows the open drawing larger or from afar, for `--show`. False when `name` is something else.
+fn State.show_sketch(mut s: State, name: str) -> bool {
+    if !(s.pane.sheet() is .Sketch) { return false }
+    match name {
+        "near" => s.act_on_sketch(.Grow { by: 4.0 })
+        "far" => s.act_on_sketch(.Grow { by: 0.4 })
+        "link" => {
+            let i = s.pics.scene_at(s.path()) ?? return true
+            s.pane.easel.over = s.pics.scenes[i].art.elements.find_index() { e => !link_of(e).is_empty() }
+        }
+        _ => return false
+    }
+    true
+}
+
+/// Opens every drawing, and moves and zooms it. Says how long that takes.
+fn time_sketches(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost, vault.Files, std.sys.Stdio, std.sys.Clock } {
+    for path in [p.clone() for p in s.openable() if sheet_of(p) is .Sketch] {
+        s.open(path, "", true)
+        let _ = ready(mut s, sh)
+        let a = std.perf.now_ns()
+        load_pictures_now(mut s, mut sh)
+        let b = std.perf.now_ns()
+        while ready(mut s, sh) {}
+        load_pictures_now(mut s, mut sh)
+        let c = std.perf.now_ns()
+        let i = s.pics.scene_at(path) ?? continue
+        std.sys.Stdio.eprintln("drawing $path: ${s.pics.scenes[i].art.elements.len()} elements, read in ${(b - a) / 1000} µs, cut in ${(c - b) / 1000} µs ${s.pics.scenes[i].why}")
+        for (name, count) in [("moved", 100u64), ("zoomed", 60u64)] {
+            let (slow, sum) = (0u64, 0u64)
+            for f in 0..count {
+                s.act_on_sketch(if name == "moved" { .Pan { x: if f < 50 { 6.0 } else { -6.0 }, y: 3.0 } } else { .Grow { by: if f < 30 { 1.1 } else { 0.909 } } })
+                let from = std.perf.now_ns()
+                let _ = ready(mut s, sh)
+                w.invalidate()
+                let kind = w.step_host_with(s, mut sh, draw)
+                let _ = sh.present_offscreen(mut w, kind, false)
+                let took = std.perf.now_ns() - from
+                slow = std.num.max(slow, took)
+                sum += took
+            }
+            std.sys.Stdio.eprintln("  a $name frame ${sum / count / 1000} µs, worst ${slow / 1000} µs")
+        }
+        s.close_tab()
+    }
+}

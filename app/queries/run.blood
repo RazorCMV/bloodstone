@@ -1,0 +1,237 @@
+/// Answers the queries of the notes on show, a part of the work in each frame, and again when a note changed.
+namespace bloodsidian
+
+pub struct Queries {
+    known: dataview.Known = dataview.Known {}
+    /// Where the leaf of each note is.
+    slots: std.Map<str, u64> = std.Map.new()
+    /// Whether leaves are read at all. The first query turns it on.
+    on: bool = false
+    /// The state of the notes that each answer was made from.
+    made: std.Map<str, u64> = std.Map.new()
+    /// The last state that was seen, and since when.
+    rev: u64 = 0
+    since: u64 = 0
+    /// The state that `known` was put in order for.
+    tied: u64 = 0
+    job: Option<QueryJob> = .None
+}
+
+/// A query on its way.
+priv struct QueryJob { ask: Asked, rev: u64, run: Option<dataview.Run> = .None, chores: Option<dataview.ChoreRun> = .None }
+
+/// How much is worked out between two frames, and how long nothing must be typed before answers are made again.
+const QUERY_STEPS: u64 = 40000
+const QUIET_NS: u64 = 300_000_000
+
+/// More answers than are on show are kept for notes that were just left.
+const ANSWERS_KEPT: u64 = 40
+
+/// Keeps what the note at `path` says beyond its properties. True when that is something new.
+fn Queries.hear(mut q: Queries, path: str, text: str, at: u64, zone: i64) -> bool {
+    if !q.on { return false }
+    let leaf = dataview.read_leaf(text, at, zone)
+    if q.slots.get_cloned(path) is .Some(i) {
+        if q.known.leaves[i] == leaf { return false }
+        q.known.leaves[i] = move leaf
+    } else {
+        q.slots.insert(path.clone(), q.known.leaves.len())
+        q.known.leaves.push(move leaf)
+    }
+    true
+}
+
+/// Puts the leaves in the order of the files, and follows the links.
+priv fn State.tie_queries(mut s: State) {
+    if s.queries.tied == s.bases.rev { return }
+    s.queries.tied = s.bases.rev
+    s.queries.known.place = [s.queries.slots.get_cloned(f.path) ?? dataview.NONE for f in s.bases.world.files]
+    s.queries.known.notes = std.num.min(s.lib.notes, s.bases.world.files.len())
+    s.queries.known.zone = s.bases.zone
+    s.queries.known.sunday = !note.is_iso(s.vault.week.format)
+    s.queries.known.tie(s.bases.world)
+    // What notes said that are gone now is let go when it is much.
+    if s.queries.slots.len() > 2 * s.queries.known.notes + 100 {
+        s.queries.slots = std.Map.new()
+        s.queries.known.leaves = []
+        s.queries.tied = 0
+        s.bases.heard("")
+    }
+}
+
+/// All queries on show.
+priv fn State.asked(s: State) -> Vec<Asked> {
+    let out = s.pane.reader.page.asks.clone()
+    if s.other is .Some(o) { for a in o.reader.page.asks { if !out.contains(a) { out.push(a.clone()) } } }
+    for c in s.pane.canvas.cards { for a in c.reader.page.asks { if !out.contains(a) { out.push(a.clone()) } } }
+    if s.other is .Some(o) { for c in o.canvas.cards { for a in c.reader.page.asks { if !out.contains(a) { out.push(a.clone()) } } } }
+    if s.peek.on { for a in s.peek.pane.reader.page.asks { if !out.contains(a) { out.push(a.clone()) } } }
+    out
+}
+
+/// Whether a query on show has no answer yet.
+fn State.waits_for_queries(s: State) -> bool {
+    for a in s.asked() { if !s.lib.answers.contains(a.key()) { return true } }
+    false
+}
+
+/// Works on the queries on show before a frame. True when there is more to do or to draw.
+pub fn State.run_queries(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
+    let asks = s.asked()
+    if asks.is_empty() {
+        s.queries.job = .None
+        return false
+    }
+    if !s.queries.on {
+        s.queries.on = true
+        s.bases.heard("")
+    }
+    if s.read_facts() { return true }
+    s.take_drafts()
+    // A new day changes what is due.
+    if s.bases.clock > 0 && s.bases.clock / 86_400_000 != s.bases.world.now / 86_400_000 {
+        s.bases.rev += 1
+        s.bases.world.now = s.bases.clock
+    }
+    let rev = s.bases.rev
+    if s.queries.rev != rev {
+        s.queries.rev = rev
+        s.queries.since = s.now
+    }
+    if s.queries.job is .Some(j) && (j.rev != rev || !asks.contains(j.ask)) { s.queries.job = .None }
+    if s.queries.job is .None {
+        let next: Option<Asked> = .None
+        for a in asks {
+            let key = a.key()
+            let fresh = !s.lib.answers.contains(key)
+            if fresh || (s.queries.made.get_cloned(key) != .Some(rev) && s.now >= s.queries.since + QUIET_NS) {
+                next = .Some(a.clone())
+                // What was never answered goes first.
+                if fresh { break }
+            }
+        }
+        let .Some(a) = move next else { return false }
+        s.bases.world.now = std.num.max(s.bases.clock, s.bases.world.now)
+        s.tie_queries()
+        if a.kind == "query" && s.read_books() { return true }
+        match s.begin_query(a, rev) {
+            .Some(answer) => return s.answered(a, answer, asks)
+            .None => {}
+        }
+    }
+    let job: Option<QueryJob> = .None
+    std.mem.swap(mut job, mut s.queries.job)
+    let .Some(j) = move job else { return true }
+    let this = s.bases.at.get_cloned(j.ask.path) ?? 0
+    let more = false
+    let out = dataview.Answer {}
+    let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: j.ask.src.clone() }, info: j.ask.kind.clone() }
+    if j.run is .Some(_) {
+        let r = move j.run ?? return true
+        more = s.queries.known.work(s.bases.world, mut r, QUERY_STEPS)
+        if r.done is .Some(done) { out = match done { .Ok(f) => s.queries.known.show(s.bases.world, f, this), .Err(why) => dataview.refused("This query cannot be shown: $why.", code) } }
+        j.run = .Some(move r)
+    } else if j.chores is .Some(_) {
+        let r = move j.chores ?? return true
+        more = s.queries.known.chore_work(s.bases.world, mut r, QUERY_STEPS / 4)
+        if r.done is .Some(done) { out = match done { .Ok(f) => s.queries.known.show_chores(s.bases.world, r.chores, f, this), .Err(why) => dataview.refused("This query cannot be shown: $why.", code) } }
+        j.chores = .Some(move r)
+    }
+    if more {
+        s.queries.job = .Some(move j)
+        return true
+    }
+    s.answered(j.ask, out, asks)
+}
+
+/// Reads a query. Returns an answer when that needs no further work.
+priv fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer> needs { vault.Files } {
+    let this = s.bases.at.get_cloned(a.path) ?? return .Some(dataview.Answer { blocks: [dataview.say("This note is not in the vault yet.")] })
+    let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }
+    if a.kind == "=" { return .Some(s.queries.known.show_inline(s.bases.world, a.src, this)) }
+    if a.kind == "query" {
+        if dataview.strange_search(a.src) is .Some(part) { return .Some(dataview.refused("This search cannot be shown: $part is not supported here.", code)) }
+        s.find.used = s.now
+        s.sync_books()
+        return .Some(show_hits(s.books.search(index.read_query(a.src))))
+    }
+    try {
+        let job = QueryJob { ask: a.clone(), rev }
+        if a.kind == "tasks" {
+            let (filter, query) = vault.read_task_settings(s.lib.root)
+            let today = s.bases.world.now / 86_400_000
+            job.chores = .Some(dataview.ChoreRun { chores: dataview.read_chores(a.src, a.path, today, dataview.Habits { filter, query })?, today })
+        } else { job.run = .Some(dataview.Run.new(dataview.read_query(a.src)?, this)) }
+        s.queries.job = .Some(move job)
+        .None
+    } catch { dataview.Unclear { why } => .Some(dataview.refused("This query cannot be shown: $why.", code)) }
+}
+
+/// The notes that a search found, with their lines.
+priv fn show_hits(hits: Vec<index.Hit>) -> dataview.Answer {
+    let out = dataview.Answer {}
+    if hits.is_empty() { out.blocks.push(dataview.say("This search found nothing.")) }
+    for h in hits {
+        let name = file_title(h.path)
+        let link = note.Inline { start: 0, end: name.len(), link: .Note { target: h.path.clone() } }
+        out.blocks.push(note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: name, marks: [link] }, marker: .Bullet, depth: 1, tight: true })
+        for l in h.lines {
+            let marks = [note.Inline { start: from, end: to, style: note.Style { mark: true } } for (from, to) in l.marks if to > from]
+            out.blocks.push(note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: l.text.clone(), marks }, marker: .Bullet, depth: 2, tight: true })
+        }
+    }
+    if hits.len() >= index.NOTES_MAX { out.blocks.push(dataview.say("Only the first ${hits.len()} notes are shown.")) }
+    out
+}
+
+/// Keeps an answer, and draws it when it is another one than before.
+priv fn State.answered(mut s: State, a: Asked, answer: dataview.Answer, asks: Vec<Asked>) -> bool needs { vault.Files, Ruler, Board } {
+    let key = a.key()
+    s.queries.made.insert(key.clone(), s.bases.rev)
+    let out = answer.clone()
+    for b in mut out.blocks {
+        check_links(mut b.text, a.path, s.lib)
+        for c in mut b.cells { check_links(mut c, a.path, s.lib) }
+    }
+    if s.lib.answers.get_cloned(key) == .Some(out.clone()) { return true }
+    if s.lib.answers.len() > asks.len() + ANSWERS_KEPT {
+        let kept: std.Map<str, dataview.Answer> = std.Map.new()
+        for k in asks { if s.lib.answers.get_cloned(k.key()) is .Some(v) { kept.insert(k.key(), v) } }
+        s.lib.answers = move kept
+    }
+    s.lib.answers.insert(key, move out)
+    s.redraw_asker(a)
+    true
+}
+
+/// Draws every page again that asked for `a`.
+priv fn State.redraw_asker(mut s: State, a: Asked) needs { vault.Files, Ruler, Board } {
+    s.redraw_side(a)
+    if s.other is .Some(_) {
+        s.flip()
+        s.redraw_side(a)
+        s.flip()
+    }
+    if s.peek.on && s.peek.pane.reader.page.asks.contains(a) { s.make_peek() }
+}
+
+priv fn State.redraw_side(mut s: State, a: Asked) needs { vault.Files, Ruler, Board } {
+    for c in mut s.pane.canvas.cards {
+        if !c.reader.page.asks.contains(a) { continue }
+        c.made = false
+        c.src = ""
+    }
+    s.tend_canvas()
+    if !s.pane.reader.page.asks.contains(a) || s.pane.wanted is .Some(_) { return }
+    let path = s.pane.reader.page.path.clone()
+    let moved = s.pane.reader.list.offset() > 0
+    let spot = s.pane.reader.spot()
+    if s.draft_at(path) is .Some(i) { s.show_draft(i, true) } else {
+        let src = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => return }
+        s.pane.reader.change(read_page(src, path, s.lib), s.note_view(), s.look)
+        s.pane.reader.page.path = path
+    }
+    // Someone who reads further down stays at the same words.
+    if moved && !s.pane.editing { s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints)) }
+    s.prepare()
+}
