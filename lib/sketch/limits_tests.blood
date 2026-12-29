@@ -1,0 +1,114 @@
+/// Drawings that are too much, or say something that is not known here: they are shown in time, and never changed by half.
+namespace sketch
+
+priv fn drawing(elements: str) -> str { "{\"type\":\"excalidraw\",\"elements\":[$elements]}" }
+priv fn shape(id: str, more: str = "") -> str { "{\"id\":\"$id\",\"type\":\"rectangle\",\"x\":0,\"y\":0,\"width\":100,\"height\":50$more}" }
+priv fn arrow(points: str, more: str = "") -> str { "{\"id\":\"arrow\",\"type\":\"arrow\",\"x\":100,\"y\":25,\"points\":[$points],\"startBinding\":{\"elementId\":\"box\"}$more}" }
+priv fn seen(elements: str) -> Sketch { got(drawing(elements), false) }
+
+/// Every way to change the first element.
+priv fn all_of(s: Sketch) -> Vec<u64> {
+    let (gone, _) = s.remove(s.with_all(0), T)
+    [s.move_by(s.with_all(0), 5.0, 5.0, T).len(), s.resize(0, Area { w: 200.0, h: 90.0 }, T).len(), gone.len()]
+}
+
+test "a shape with a line of 20,001 points tied to it stays, and so does the line" {
+    let many = std.text.join(["[$i,${i % 7}]" for i in 0..20_001], ",")
+    let s = seen("${shape("box")},${arrow(many)}")
+    assert s.elements.len() == 2 && s.cut_short == 1 && s.elements[1].partly
+    assert all_of(s) == [0, 0, 0] && s.move_by([1], 1.0, 1.0, T).is_empty()
+    // With one point less all of them are kept.
+    let n = seen("${shape("box")},${arrow(std.text.join(["[$i,${i % 7}]" for i in 0..20_000], ","))}")
+    let now = after(n, n.move_by([0], 5.0, 5.0, T))
+    assert now.elements[1].points.len() == 20_000 && now.elements[1].points[19_999] == Pt { x: 19_994.0, y: -5.0 + 19_999.0 % 7.0 }
+}
+
+test "what was read by half is not changed" {
+    let plain = shape("box", ",\"groupIds\":[\"g\"]")
+    for more in [
+        arrow("[0,0],null,[5,5]"), arrow("[0,0],[2e6,5]"), arrow("[0,0],[5,\"5\"]")
+        // Without a point, without a place, of an unknown kind, or twice there.
+        arrow(""), "{\"id\":\"w\",\"type\":\"text\",\"containerId\":\"box\"}", "{\"id\":\"h\",\"type\":\"hologram\",\"x\":1,\"y\":2,\"groupIds\":[\"g\"]}", shape("box")
+    ] {
+        let s = seen("$plain,$more")
+        assert s.elements[0].kind is .Box && all_of(s) == [0, 0, 0]
+    }
+    assert all_of(seen("${shape("box")},${arrow("[0,0],[5,5,0.5]")}")).all({ n => n > 0 })
+    // What has nothing to do with it does not matter.
+    assert all_of(seen("${shape("box")},{\"id\":\"h\",\"type\":\"hologram\",\"x\":1,\"y\":2}")).all({ n => n > 0 })
+    // Two names that look the same because half a letter has no sign.
+    assert seen(shape("\\ud800")).elements[0].partly
+}
+
+test "a note with two drawings is only looked at" {
+    let one = "## Drawing\n```json\n${drawing(shape("box"))}\n```\n"
+    assert got("# Excalidraw Data\n$one", true).may_change() is .Ok(_)
+    assert got("# Excalidraw Data\n$one$one", true).may_change() is .Err(_)
+}
+
+test "numbers keep their decimals when something moves" {
+    let s = seen("${shape("box")},{\"id\":\"b\",\"type\":\"rectangle\",\"x\":17.12345678,\"y\":-0.000500,\"width\":5,\"height\":5},${arrow("[0,0],[10.123456,3.5,0.75],[20,20]", ",\"endBinding\":{\"elementId\":\"b\"}")}")
+    let a = after(s, s.move_by([1], 1.0, 0.0, T)).holder.json
+    assert a.contains("\"x\":18.12345678,\"y\":-0.000500,") && a.contains("[[0,0],[10.123456,3.5,0.75],[21,20]]")
+    // Both ends go the same way, so no point changes.
+    let b = after(s, s.move_by([0, 1], 1.5, 2.0, T)).holder.json
+    assert b.contains("\"x\":101.5,\"y\":27,\"points\":[[0,0],[10.123456,3.5,0.75],[20,20]]")
+    assert exact(-0.1) == "-0.1" && exact(0.0) == "0" && exact(12.0) == "12" && exact(-0.000000001) == "0" && exact(899_999.12345678) == "899999.12345678"
+}
+
+/// How many triangles one element is.
+priv fn cost(s: Sketch, fine: f32) -> u64 {
+    let all: u64 = 0
+    for m in s.shape(0, fine).meshes(fine) { all += m.tris.len() }
+    all
+}
+
+test "no single element is more than a frame can take" {
+    let wild = std.text.join(["[${if i % 2 == 0 { "-30000" } else { "30000" }},${i % 50}]" for i in 0..20_000], ",")
+    let line = ",\"width\":60000,\"height\":50,\"backgroundColor\":\"#ff0000\",\"strokeWidth\":4,\"roughness\":2"
+    for more in ["", ",\"roundness\":{\"type\":2}", ",\"strokeStyle\":\"dashed\"", ",\"strokeStyle\":\"dotted\",\"roundness\":{\"type\":2}", ",\"elbowed\":true"] {
+        for filling in ["hachure", "cross-hatch", "solid", "zigzag"] {
+            let s = seen(arrow("$wild,[-30000,0]", "$line$more,\"fillStyle\":\"$filling\""))
+            for fine in [0.05f32, 1.0, 10.0] { assert cost(s, fine) < 250_000 }
+        }
+    }
+    // Words on it cut it into many short lines.
+    let words = std.text.join(["{\"id\":\"t$i\",\"type\":\"text\",\"x\":${i * 90},\"y\":0,\"width\":20,\"height\":600,\"text\":\"a\",\"containerId\":\"arrow\"}" for i in 0..40], ",")
+    let steep = std.text.join(["[${(i * 7919) % 900},${(i * 104729) % 600}]" for i in 0..20_000], ",")
+    for dash in ["solid", "dashed", "dotted"] { for fine in [0.05f32, 1.0, 10.0] { assert cost(seen("${arrow(steep, "$line,\"strokeStyle\":\"$dash\"")},$words"), fine) < 250_000 } }
+    let pen = seen("{\"id\":\"p\",\"type\":\"freedraw\",\"x\":0,\"y\":0,\"strokeWidth\":40,\"points\":[$wild]}")
+    for fine in [0.05f32, 1.0, 10.0] { assert cost(pen, fine) < 250_000 }
+    // Large shapes, with every way to fill them.
+    for kind in ["rectangle", "ellipse", "diamond"] { for w in [0.1f32, 1.0, 60.0, 400.0] { for size in [400u64, 4000, 40000, 900000] {
+        let s = seen("{\"id\":\"b\",\"type\":\"$kind\",\"x\":0,\"y\":0,\"width\":$size,\"height\":$size,\"strokeWidth\":$w,\"backgroundColor\":\"red\",\"fillStyle\":\"cross-hatch\",\"strokeStyle\":\"dotted\",\"roughness\":2}")
+        for fine in [0.05f32, 1.0, 10.0] { assert cost(s, fine) < 250_000 }
+    } } }
+}
+
+test "a very long text is cut between two letters" {
+    let s = seen("{\"id\":\"t\",\"type\":\"text\",\"x\":0,\"y\":0,\"text\":\"a${std.text.join(["é" for _ in 0..9000], "")}\"}")
+    assert s.elements[0].text.len() == 9_999 && s.cut_short == 1
+}
+
+priv fn linked(words: str, links: str, own: str, packed: bool = false) -> Sketch {
+    let json = drawing("${shape("shape1ab", ",\"link\":\"$own\"")},{\"id\":\"words1ab\",\"type\":\"text\",\"x\":0,\"y\":0,\"text\":\"A and Old\",\"rawText\":\"[[A]] and [[Old]]\",\"link\":\"[[Old]]\"}")
+    got("# Excalidraw Data\n\n## Text Elements\n$words\n## Element Links\n$links\n%%\n## Drawing\n```${if packed { "compressed-" } else { "" }}json\n${if packed { pack(json) } else { json }}\n```\n%%", true)
+}
+
+test "after a new name for a note, links follow the words of the note" {
+    for packed in [false, true] {
+        let s = linked("[[A]] and [[New]] ^words1ab\n", "shape1ab: [[New]]\n", "[[Old]]", packed)
+        assert s.elements[0].link == "[[New]]" && s.elements[1].link == "[[New]]"
+        assert s.holder.json.contains("[[Old]]")
+        // Changing something keeps both, and deleting takes the line in the note as well.
+        assert after(s, s.move_by([0], 5.0, 5.0, T)).elements[0].link == "[[New]]"
+        let (json, words) = s.remove([0], T)
+        let less = after(s, json, words)
+        assert less.elements.len() == 1 && !less.holder.src.contains("shape1ab: ")
+    }
+    // As older versions of the plugin wrote it.
+    assert linked("[[New]] ^shape1ab\n", "", "[[Old]]").elements[0].link == "[[New]]"
+    // Nothing in the note: the drawing counts. Only links count as such.
+    assert linked("", "", "[[Old]]").elements[0].link == "[[Old]]"
+    assert linked("", "shape1ab: javascript:x\n", "https://a.b").elements[0].link == "https://a.b"
+}

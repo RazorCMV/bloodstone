@@ -125,10 +125,14 @@ test "layers" {
     }
     let text = try { many.to_str()? } catch { _ => "" }
     let .Ok(t) = read(mini(text), false) else { return assert false }
-    let from = std.perf.now_ns()
-    let all = t.levels()
+    let (all, steps) = t.levels_in()
     assert all[8999] == MOST_LEVELS - 1
-    assert std.perf.now_ns() - from < 5_000_000_000
+    // One element more is compared with all before it at most.
+    assert steps < MOST_STEPS + 9000 * 9
+    // Long lines under many words cost their points.
+    let points = std.text.join(["[$i,${i % 90}]" for i in 0..20_000], ",")
+    let .Ok(l) = read(mini("{\"id\":\"l\",\"type\":\"line\",\"x\":0,\"y\":0,\"points\":[$points]},${std.text.join(["{\"id\":\"n$i\",\"type\":\"text\",\"x\":$i,\"y\":0,\"width\":9,\"height\":9,\"text\":\"x\"},{\"id\":\"m$i\",\"type\":\"line\",\"x\":$i,\"y\":0,\"points\":[[0,0],[9,9]]}" for i in 0..2000], ",")}"), false) else { return assert false }
+    assert l.levels_in().1 < MOST_STEPS + 100_000
 }
 
 test "letters" {

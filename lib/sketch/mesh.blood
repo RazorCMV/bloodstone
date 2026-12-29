@@ -7,20 +7,43 @@ pub struct Mesh { tone: Tone, share: f32, tris: Vec<Tri> }
 
 /// The thinnest line, in points of the screen. A thinner one is drawn this wide, and fainter.
 const THIN: f32 = 1.0
+/// About so many triangles go into the round corners of one element.
+const MOST_CORNERS: u64 = 48_000
+
+const SLANT: f32 = 40.0
+const EDGE: f32 = 3.0
+
+/// How many points of the screen lie in the boxes around triangles, as far as they are in `seen`. That is what the graphics chip looks at.
+/// Stops after `most`, and says how many triangles that were.
+pub fn Mesh.boxes(m: Mesh, seen: Area, z: f32, most: f32) -> (f32, u64) {
+    let all: f32 = 0.0
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let w = std.num.min(std.num.max(std.num.max(t.a.x, t.b.x), t.c.x), seen.right()) - std.num.max(std.num.min(std.num.min(t.a.x, t.b.x), t.c.x), seen.x)
+        let h = std.num.min(std.num.max(std.num.max(t.a.y, t.b.y), t.c.y), seen.bottom()) - std.num.max(std.num.min(std.num.min(t.a.y, t.b.y), t.c.y), seen.y)
+        // With a soft edge around it.
+        if w > -EDGE / z && h > -EDGE / z { all += (w * z + EDGE) * (h * z + EDGE) }
+        if all > most { return (all, i) }
+    }
+    (all, m.tris.len())
+}
 
 /// The triangles of a shape, when one point of the drawing is `fine` points of the screen.
 pub fn Shape.meshes(s: Shape, fine: f32) -> Vec<Mesh> {
     let out: Vec<Mesh> = []
     let least = THIN / std.num.max(fine, 0.001)
+    // Of many points, each has a simpler corner.
+    let among: u64 = 1
+    for p in s.pieces { if p.form is .Stroke { points, .. } { among += points.len() } }
     for p in s.pieces {
         let (tris, share) = match p.form {
             .Area { tris } => (tris.clone(), p.share)
             .Stroke { points, width, widths, closed } => {
-                let most = width
-                for w in widths { most = std.num.max(most, w) }
-                let faint = std.num.min(most / least, 1.0)
+                let wide = width
+                for w in widths { wide = std.num.max(wide, w) }
+                let faint = std.num.min(wide / least, 1.0)
                 let all: Vec<f32> = if widths.is_empty() { [] } else { [std.num.max(w, least * 0.6) for w in widths] }
-                (strip(points, std.num.max(width, least), all, closed, fine), p.share * faint)
+                (strip(points, std.num.max(width, least), all, closed, fine, among), p.share * faint)
             }
         }
         if tris.is_empty() { continue }
@@ -38,8 +61,8 @@ pub fn Shape.meshes(s: Shape, fine: f32) -> Vec<Mesh> {
 }
 
 /// A round end or corner: a fan from `c` over the bow from direction `a`, by `angle`.
-priv fn bow(mut out: Vec<Tri>, hub: Pt, c: Pt, a: Pt, r: f32, angle: f32, fine: f32) {
-    let n = std.num.clamp(std.f32.abs(angle) * std.f32.sqrt(r * fine) * 0.9, 1.0, 24.0).to_u64() + 1
+priv fn bow(mut out: Vec<Tri>, hub: Pt, c: Pt, a: Pt, r: f32, angle: f32, fine: f32, most: u64) {
+    let n = std.num.min(std.num.clamp(std.f32.abs(angle) * std.f32.sqrt(r * fine) * 0.9, 1.0, 24.0).to_u64(), most) + 1
     let last = c.plus(a.by(r))
     for i in 1..=n {
         let p = c.plus(a.turned(Pt {}, angle * i.to_f32() / n.to_f32()).by(r))
@@ -49,20 +72,33 @@ priv fn bow(mut out: Vec<Tri>, hub: Pt, c: Pt, a: Pt, r: f32, angle: f32, fine: 
 }
 
 /// A line of some width along points, with round ends and corners. Its parts do not lie on each other, so that it may be seen through.
-pub fn strip(given: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool, fine: f32) -> Vec<Tri> {
+pub fn strip(given: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool, fine: f32, among: u64 = 1) -> Vec<Tri> {
+    let most = std.num.clamp(MOST_CORNERS / std.num.max(among, 1), 1, 24)
     let out: Vec<Tri> = []
     let near = 0.08 / std.num.max(fine, 0.001)
     let p: Vec<Pt> = Vec.with_capacity<Pt>(given.len())
     let r: Vec<f32> = Vec.with_capacity<f32>(given.len())
     for i in 0..given.len() {
         if !p.is_empty() && given[i].far(p[p.len() - 1]) < near { continue }
+        let half = (if widths.is_empty() { width } else { widths[i] }) / 2.0
+        if !p.is_empty() {
+            // The graphics chip looks at the whole box around a triangle, so a long slanted line is cut into short ones.
+            let (a, b) = (p[p.len() - 1], r[r.len() - 1])
+            let slant = std.num.min(std.f32.abs(given[i].x - a.x), std.f32.abs(given[i].y - a.y)) * fine
+            let n = if slant < 2.0 * SLANT { 1 } else { std.num.min(std.num.clamp(slant / SLANT, 1.0, 32.0).to_u64(), each_of(std.num.max(among, given.len()))) }
+            for k in 1..n {
+                let part = k.to_f32() / n.to_f32()
+                p.push(a.to(given[i], part))
+                r.push(b + (half - b) * part)
+            }
+        }
         p.push(given[i])
-        r.push((if widths.is_empty() { width } else { widths[i] }) / 2.0)
+        r.push(half)
     }
     if p.is_empty() { return out }
     let ring = closed && p.len() > 3 && p[0].far(p[p.len() - 1]) < near * 20.0
     if p.len() == 1 {
-        bow(mut out, p[0], p[0], Pt { x: 1.0 }, r[0], TURN, fine)
+        bow(mut out, p[0], p[0], Pt { x: 1.0 }, r[0], TURN, fine, most)
         return out
     }
     let n = p.len()
@@ -75,19 +111,19 @@ pub fn strip(given: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool, fine: f
     let start = (left, right)
     let round = r[0] * fine > 0.8
     if ring {
-        let j = joint(p[0], way[n - 2], way[0], r[0], std.num.min(p[n - 2].far(p[0]), p[0].far(p[1])), fine)
+        let j = joint(p[0], way[n - 2], way[0], r[0], std.num.min(p[n - 2].far(p[0]), p[0].far(p[1])), fine, most)
         left = j.left_out
         right = j.right_out
         start = (j.left_in, j.right_in)
         for t in j.fill { out.push(t) }
-    } else if round { bow(mut out, p[0], p[0], first, r[0], TURN / 2.0, fine) }
+    } else if round { bow(mut out, p[0], p[0], first, r[0], TURN / 2.0, fine, most) }
     for i in 0..n - 1 {
         let to = across(way[i])
         let end = i + 2 == n
         let (l, m) = if end { if ring { start } else { (p[n - 1].plus(to.by(r[n - 1])), p[n - 1].less(to.by(r[n - 1]))) } } else { (left, right) }
         let next = (l, m)
         if !end {
-            let j = joint(p[i + 1], way[i], way[i + 1], r[i + 1], std.num.min(p[i].far(p[i + 1]), p[i + 1].far(p[i + 2])), fine)
+            let j = joint(p[i + 1], way[i], way[i + 1], r[i + 1], std.num.min(p[i].far(p[i + 1]), p[i + 1].far(p[i + 2])), fine, most)
             l = j.left_in
             m = j.right_in
             next = (j.left_out, j.right_out)
@@ -100,7 +136,7 @@ pub fn strip(given: Vec<Pt>, width: f32, widths: Vec<f32>, closed: bool, fine: f
         left = next.0
         right = next.1
     }
-    if !ring && r[n - 1] * fine > 0.8 { bow(mut out, p[n - 1], p[n - 1], across(way[n - 2]).by(-1.0), r[n - 1], TURN / 2.0, fine) }
+    if !ring && r[n - 1] * fine > 0.8 { bow(mut out, p[n - 1], p[n - 1], across(way[n - 2]).by(-1.0), r[n - 1], TURN / 2.0, fine, most) }
     out
 }
 
@@ -109,7 +145,7 @@ priv fn across(d: Pt) -> Pt { Pt { x: -d.y, y: d.x } }
 priv struct Joint { left_in: Pt, right_in: Pt, left_out: Pt, right_out: Pt, fill: Vec<Tri> }
 
 /// The corner at `p` between two parts that go `a` and `b`. `room` is the length of the shorter one.
-priv fn joint(p: Pt, a: Pt, b: Pt, r: f32, room: f32, fine: f32) -> Joint {
+priv fn joint(p: Pt, a: Pt, b: Pt, r: f32, room: f32, fine: f32, most: u64) -> Joint {
     let (n, m) = (Pt { x: -a.y, y: a.x }, Pt { x: -b.y, y: b.x })
     let dot = a.x * b.x + a.y * b.y
     let cross = a.x * b.y - a.y * b.x
@@ -124,7 +160,7 @@ priv fn joint(p: Pt, a: Pt, b: Pt, r: f32, room: f32, fine: f32) -> Joint {
     let fill: Vec<Tri> = []
     let angle = std.f32.atan2(cross, dot)
     let from = n.by(-s)
-    bow(mut fill, if fits { inner_in } else { p }, p, from, r, angle, fine)
+    bow(mut fill, if fits { inner_in } else { p }, p, from, r, angle, fine, most)
     let (outer_in, outer_out) = (p.less(n.by(r * s)), p.less(m.by(r * s)))
     if s > 0.0 { Joint { left_in: inner_in, right_in: outer_in, left_out: inner_out, right_out: outer_out, fill: move fill } }
         else { Joint { left_in: outer_in, right_in: inner_in, left_out: outer_out, right_out: inner_out, fill: move fill } }
@@ -134,11 +170,15 @@ priv fn joint(p: Pt, a: Pt, b: Pt, r: f32, room: f32, fine: f32) -> Joint {
 const CELL: f32 = 400.0
 /// More layers than this take the graphics chip too long. What comes after them is drawn in the last one.
 pub const MOST_LEVELS: u64 = 80
-const MOST_PAIRS: u64 = 20_000_000
+/// So many steps are taken to find the layers. Beyond that, what might need a new layer gets one.
+const MOST_STEPS: u64 = 6_000_000
 
 /// In which layer each element is drawn. Within one layer, shapes come first, then pictures, then words. An element needs a higher layer
 /// only when it really covers words or a picture that were drawn before it.
-pub fn Sketch.levels(s: Sketch) -> Vec<u64> {
+pub fn Sketch.levels(s: Sketch) -> Vec<u64> { s.levels_in().0 }
+
+/// The layers, and how many steps that took.
+fn Sketch.levels_in(s: Sketch) -> (Vec<u64>, u64) {
     let n = s.elements.len()
     let out: Vec<u64> = Vec.filled(n, 0u64)
     let cells: std.Map<i64, u64> = std.Map.new()
@@ -147,17 +187,19 @@ pub fn Sketch.levels(s: Sketch) -> Vec<u64> {
     let (work, top, top_rank) = (0u64, 0u64, 0u64)
     // What is too large for the cells is compared with everything.
     let large: Vec<u64> = []
+    let rooms = [turned_room(e.full(), e.angle) for e in s.elements]
+    let ranks = [e.rank() for e in s.elements]
     let seen: Vec<u64> = Vec.filled(n, 0u64)
     for i in 0..n {
-        let box = turned_room(s.elements[i].full(), s.elements[i].angle).wider(2.0)
+        let box = rooms[i].wider(2.0)
         let (x0, x1) = ((box.x / CELL).floor().to_i64(), (box.right() / CELL).floor().to_i64())
         let (y0, y1) = ((box.y / CELL).floor().to_i64(), (box.bottom() / CELL).floor().to_i64())
         let is_large = (x1 - x0 + 1) * (y1 - y0 + 1) > 64
         let level: u64 = 0
         let near: Vec<u64> = []
-        if work > MOST_PAIRS {
-            if s.elements[i].rank() < top_rank || s.elements[i].rank() == 1 { top += 1 }
-            top_rank = std.num.max(if s.elements[i].rank() < top_rank { 0 } else { top_rank }, s.elements[i].rank())
+        if work > MOST_STEPS {
+            if ranks[i] < top_rank || ranks[i] == 1 { top += 1 }
+            top_rank = std.num.max(if ranks[i] < top_rank { 0 } else { top_rank }, ranks[i])
             out[i] = std.num.min(top, MOST_LEVELS - 1)
             continue
         }
@@ -166,18 +208,28 @@ pub fn Sketch.levels(s: Sketch) -> Vec<u64> {
             for x in x0..=x1 { for y in y0..=y1 { if cells.lookup(x * 1_000_003 + y) is .Some(at) { for j in lists[at] { near.push(j) } } } }
         }
         work += near.len()
-        for j in near {
+        // The latest ones are in the highest layers, so few others have to be looked at closely.
+        for k in 0..near.len() {
+            let j = near[near.len() - 1 - k]
             if seen[j] == i + 1 { continue }
             seen[j] = i + 1
-            let rank = s.elements[j].rank()
-            let over = s.elements[i].rank() < rank || (rank == 1 && s.elements[i].rank() == 1)
+            let over = ranks[i] < ranks[j] || (ranks[j] == 1 && ranks[i] == 1)
             let need = out[j] + if over { 1 } else { 0 }
-            if need > level && s.touch(i, j) { level = need }
+            if need > level && rooms[i].wider(1.0).meets(rooms[j]) {
+                // Long lines are looked at point by point.
+                work += 8 + s.elements[i].points.len() + s.elements[j].points.len()
+                if work > MOST_STEPS {
+                    level = std.num.max(level, top + 1)
+                    break
+                }
+                if s.elements[i].covers(rooms[j]) && s.elements[j].covers(rooms[i]) { level = need }
+                if level >= MOST_LEVELS - 1 { break }
+            }
         }
         out[i] = std.num.min(level, MOST_LEVELS - 1)
-        if out[i] > top || (out[i] == top && s.elements[i].rank() > top_rank) {
+        if out[i] > top || (out[i] == top && ranks[i] > top_rank) {
             top = out[i]
-            top_rank = s.elements[i].rank()
+            top_rank = ranks[i]
         }
         if is_large { large.push(i) } else {
             for x in x0..=x1 { for y in y0..=y1 {
@@ -191,7 +243,7 @@ pub fn Sketch.levels(s: Sketch) -> Vec<u64> {
             } }
         }
     }
-    out
+    (out, work)
 }
 
 /// The order within a layer: shapes 0, pictures 1, words 2.
@@ -202,14 +254,6 @@ pub fn Element.full(e: Element) -> Area {
     if !(e.kind is .Line | .Arrow | .Pen) { return e.at }
     let r = room_of(e.points)
     Area { x: e.at.x + r.x, y: e.at.y + r.y, w: r.w, h: r.h }
-}
-
-/// Whether a later element may cover something of an earlier one that has words or a picture, or the other way round.
-priv fn Sketch.touch(s: Sketch, i: u64, j: u64) -> bool {
-    let (a, b) = (s.elements[i].full(), s.elements[j].full())
-    let (ra, rb) = (turned_room(a, s.elements[i].angle), turned_room(b, s.elements[j].angle))
-    if !ra.wider(1.0).meets(rb) { return false }
-    s.elements[i].covers(rb) && s.elements[j].covers(ra)
 }
 
 /// Whether any ink of an element can lie in a box that its own box meets.
