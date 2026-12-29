@@ -19,6 +19,11 @@ in this repository. This port adds:
 
 - the Mac app: vault picker, reopening the last vault, room for the window buttons, Cmd keys, and packaging
 - pasted pictures, opening links, and the agent socket on macOS
+- tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
+- Obsidian's bases as tables, cards and lists, and canvases you can edit
+- a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
+- backlinks, unlinked mentions, tags and previews of links; replacing and renaming in all notes with a preview
+- a menu after `/`, templates, folding, footnotes, bookmarks, merging notes, unused files, and saving a note as a web page
 - a browser version of its own, with end-to-end tests that run on [Bloodwright](https://www.npmjs.com/package/bloodwright),
   Playwright and [Blood Browser](https://github.com/context-dot-dev/blood-browser)
 - Blood 0.0.25, and test scripts that run on macOS
