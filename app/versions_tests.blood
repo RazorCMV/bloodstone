@@ -141,7 +141,9 @@ test "nothing changes when the present text cannot be kept, or in a vault for re
         tell_read_only(mut s, past(.Open))
         hear(mut s)
         tell_read_only(mut s, past(.Enter))
-        assert draft_text(s) == "Now" && s.more.past.on && s.more.past.said.contains("could not be kept")
+        assert draft_text(s) == "Now" && s.notice.contains("could not be kept")
+        tell_read_only(mut s, past(.Open))
+        hear(mut s)
         s.may_edit = false
         s.more.past.said = ""
         tell_read_only(mut s, past(.Enter))
@@ -173,8 +175,14 @@ test "a deleted note comes back, and never over a file" {
             // Another program was faster.
             put("/e/n.md", "Someone else")
             tell(mut s, past(.Enter))
-            assert s.more.past.on && s.more.past.said.contains("again") && on_disk("/e/n.md") == .Some("Someone else")
+            assert s.notice.contains("again") && on_disk("/e/n.md") == .Some("Someone else")
             std.sys.Fs.remove("/e/n.md")?
+            tell(mut s, past(.Deleted))
+            hear(mut s)
+            tell(mut s, past(.Pick { row: s.more.past.lost.find_index() { g => g.path == "n.md" } ?? 9 }))
+            hear(mut s)
+            tell(mut s, past(.Pick { row: s.more.past.rows.find_index() { r => r.oldest } ?? 9 }))
+            hear(mut s)
             tell(mut s, past(.Enter))
             assert !s.has_panel() && s.path() == "n.md" && on_disk("/e/n.md") == .Some("Last words")
             // The folder is made again as well.
@@ -330,6 +338,72 @@ test "the panel takes the keys, and Escape goes back one step" {
                 w.input_with(mut s, .Key { key }, draw, update)
                 hear(mut s)
                 assert s.more.past.on == gone
+            }
+        }
+    } }
+}
+
+test "a change too large for undo says so before, and never promises one" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let (old, now) = ("a long line of words, once more\n", "one more line of other words\n")
+            for _ in 0..19 {
+                old = "$old$old"
+                now = "$now$now"
+            }
+            assert undo_holds("same", "same") && undo_holds("", old) && !undo_holds(now, old) && undo_holds("$old!", old)
+            put("/b/n.md/20260101-080000-0.md", old)
+            let s = desk(now)
+            s.more.past.place = "/b"
+            turn(mut s)
+            tell(mut s, past(.Open))
+            hear(mut s)
+            assert !s.more.past.got.undoes && s.past_empty(s.more.past).contains("will not take it back") && s.past_hint().contains("without undo")
+            tell(mut s, past(.Enter))
+            assert draft_text(s) == old && !s.notice.contains("takes it back") && s.notice.contains("among the versions")
+            tell(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == old && kept("n.md").contains(now)
+            // What was told is not true any more: nothing happens.
+            s.more.past.wish = .Some(Return { path: "n.md", text: now.clone(), label: "Today", gone: false })
+            let _ = s.run_jobs()
+            assert draft_text(s) == old && s.notice.contains("Nothing was changed")
+        }
+    } }
+}
+
+test "after a restore the keyboard writes in the note again" {
+    provide { std.sys.Host } { provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for writes in [true, false] {
+                let s = with_past("Now")
+                let shell = ui.FakeShell {}
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                if writes {
+                    // The note has the keyboard, as after a click into it.
+                    w.input_with(mut s, .Key { key: .Char { ch: 'e' }, mods: ui.Mods { cmd: true } }, draw, update)
+                    turn(mut s)
+                    w.invalidate()
+                    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                    assert w.focused() == s.note_field()
+                }
+                w.input_with(mut s, .Key { key: .Char { ch: 'y' }, mods: ui.Mods { cmd: true, shift: true } }, draw, update)
+                assert s.more.past.on
+                hear(mut s)
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                w.input_with(mut s, .Key { key: .Enter }, draw, update)
+                let _ = s.run_jobs()
+                turn(mut s)
+                w.invalidate()
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                assert !s.has_panel() && draft_text(s) == "One two three\n" && (w.focused() == s.note_field()) == writes
+                if writes {
+                    w.input_with(mut s, .Commit { text: "X" }, draw, update)
+                    turn(mut s)
+                    assert draft_text(s).contains("X")
+                }
             }
         }
     } }

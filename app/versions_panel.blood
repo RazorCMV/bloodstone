@@ -47,14 +47,14 @@ priv fn past_words(n: (u64, u64)) -> str {
 priv fn in_a_line(label: str) -> str { if label.starts_with("Today") || label.starts_with("Yesterday") { "${std.text.lower(label[0..1].clone())}${label[1..]}" } else { label.clone() } }
 
 /// What the foot says.
-priv fn State.past_hint(s: State) -> str {
+fn State.past_hint(s: State) -> str {
     let p = s.more.past
     if !p.said.is_empty() { return p.said.clone() }
     if !p.trouble.is_empty() { return p.trouble.clone() }
     if p.part is .Gone { return if p.lost.is_empty() { "" } else { "Enter shows the versions of a note. Nothing is brought back yet." } }
     if p.rows.is_empty() { return "" }
     if s.past_is_stacked() { return "" }
-    if p.gone { "Enter makes the note again." } else { keys("Enter restores this version. Ctrl+Z takes it back.") }
+    if p.gone { "Enter makes the note again." } else if !p.got.undoes { "Enter restores this version, without undo." } else { keys("Enter restores this version. Ctrl+Z takes it back.") }
 }
 
 fn draw_past(s: State, p: Past, mut v: ui.View<Msg>) {
@@ -143,10 +143,11 @@ priv fn draw_past_list(s: State, p: Past, w: f32, mut v: ui.View<Msg>) {
 }
 
 /// What stands where the text would be, when there is none to show.
-priv fn State.past_empty(s: State, p: Past) -> str {
+fn State.past_empty(s: State, p: Past) -> str {
     if p.rows.is_empty() { return if p.listing || p.git { "" } else { "Bloodstone keeps the text of a note before it changes it, and every five minutes while you write." } }
     if !p.ready() { return "Reading…" }
     if !p.got.trouble.is_empty() { return "Cannot show it: ${p.got.trouble}." }
+    if !p.got.undoes { return keys("Restoring this version is too large a change for undo: Ctrl+Z will not take it back. The text as it is now is kept as a version first.") }
     if p.got.change is .None { return "This version is too long to be compared here. It can still be restored or copied." }
     if p.got.same { return "The note says exactly this now." }
     ""
