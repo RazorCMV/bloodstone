@@ -276,3 +276,23 @@ test "properties are added and taken away, and undo works without the cursor" {
         }
     }
 }
+
+test "a template goes in at the cursor, and its properties to the top" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = linked_desk()
+            round(mut s, .Begin)
+            round(mut s, .Edit { op: .Select { from: 3, to: 3 } })
+            round(mut s, .More { act: .Templates })
+            assert s.names.on && s.names.list.hits.len() == 2
+            round(mut s, .Edit { op: .Type { text: "not" } })
+            assert s.names.list.hits == ["forms/Note.md"]
+            round(mut s, .Edit { op: .PutName { hit: 0 } })
+            let text = s.drafts[0].doc.to_str()
+            assert text.starts_with("---\ncreated: 1970-01-01\n---\nOne# n\n [[other]]") || text.starts_with("---\ncreated: ")
+            assert text.contains("---\nOne# n\n [[other]]")
+            round(mut s, .Edit { op: .Undo })
+            assert s.drafts[0].text().starts_with("One [[other]]")
+        }
+    }
+}

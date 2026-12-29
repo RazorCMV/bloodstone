@@ -38,6 +38,8 @@ pub enum FileJob {
     Rename { from: str, to: str, undo: Vec<Followed> }
     /// Opens the note of this day or week, and makes it if there is none.
     Diary { week: bool }
+    /// Puts a date, a time or a template at the cursor of the note at `path`.
+    Fill { path: str, right: bool, what: Fill }
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
     Picture { path: str, right: bool, bytes: Vec<u8> }
     Trash { path: str }
@@ -69,7 +71,7 @@ fn State.ask(mut s: State, q: Question) {
 }
 
 /// The notes in the vault's folder for templates, after an empty one for no template. Nothing when there are none.
-priv fn State.templates(s: State) -> Vec<str> {
+fn State.templates(s: State) -> Vec<str> {
     if s.vault.templates.is_empty() { return [] }
     let lead = "${s.vault.templates}/"
     let out: Vec<str> = [""]
@@ -152,14 +154,14 @@ fn State.answer(mut s: State) -> bool {
 }
 
 /// The time on the clock in the room, in seconds since 1970.
-priv fn local_seconds() -> i64 needs { std.sys.Clock } {
+fn local_seconds() -> i64 needs { std.sys.Clock } {
     let t = std.sys.Clock.wall()
     let shift = try { std.sys.Clock.zone_offset(t)? } catch { std.sys.IoError { .. } => 0 }
     t.ns / 1_000_000_000 + shift
 }
 
 /// The text of a new note at `path`.
-priv fn State.text_from(mut s: State, template: str, path: str) -> str needs { vault.Files, std.sys.Clock } {
+fn State.text_from(mut s: State, template: str, path: str) -> str needs { vault.Files, std.sys.Clock } {
     if template.is_empty() { return "" }
     let from = if std.text.lower(template).ends_with(".md") { template.clone() } else { "$template.md" }
     match vault.read_note(s.lib.root, from) {
@@ -241,6 +243,10 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
+            .Fill { path, right, what } => {
+                s.fill_in(path, right, what)
+                changed = true
+            }
             .Diary { week } => { if s.open_diary(week) { changed = true } }
             .Picture { path, right, bytes } => { if s.add_picture(path, right, bytes) { changed = true } }
             .Trash { path } => {

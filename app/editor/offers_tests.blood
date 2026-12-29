@@ -1,0 +1,107 @@
+/// The menu after a slash, tags, templates, and addresses pasted over words.
+namespace bloodsidian
+
+layer UrlBoard: Board {
+    fn read() -> str { "https://example.org/a_(b)\n" }
+    fn write(_text: str) {}
+}
+
+/// Chooses `pick` after typing `typed` at the end of `text`, and gives the note with `^` at the cursor.
+priv fn slash(text: str, typed: str, pick: str) -> str needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(text)
+    turn(mut s)
+    s.pane.editing = true
+    let at = (text.find("^") ?? text.len())
+    if text.contains("^") {
+        s = desk(text.replace("^", ""))
+        turn(mut s)
+        s.pane.editing = true
+    }
+    s.add_op(.Select { from: at, to: at })
+    for ch in typed.chars() { s.add_op(.Type { text: std.text.from_scalar(ch) }) }
+    turn(mut s)
+    if !s.names.on { return "nothing offered" }
+    let hit = s.names.list.hits.find_index() { h => h == pick } ?? return "not offered"
+    s.add_op(.PutName { hit })
+    turn(mut s)
+    let out = s.drafts[0].doc.to_str()
+    let caret = s.drafts[0].sel.caret
+    let seen = "${out[0..caret]}^${out[caret..]}"
+    // One step takes the choice back, and leaves what was typed.
+    s.add_op(.Undo)
+    turn(mut s)
+    if !s.drafts[0].text().contains(typed) { return "undo went wrong: ${s.drafts[0].text()}" }
+    seen
+}
+
+test "the menu after a slash changes the line or adds a block" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        assert slash("One\n\n", "/head", "Heading 2") == "One\n\n## ^"
+        assert slash("One\n\nWords ", "/", "Heading 1") == "One\n\n# Words ^"
+        assert slash("# Old ", "/h3", "Heading 3") == "### Old ^"
+        assert slash("- item ", "/todo", "Task") == "- [ ] item ^"
+        assert slash("  - in ", "/num", "Numbered list") == "  1. in ^"
+        assert slash("One ^\nTwo", "/table", "Table") == "One\n\n| ^ |  |\n| --- | --- |\n|  |  |\n\nTwo"
+        assert slash("One\n^\nTwo", "/code", "Code block") == "One\n\n```^\n\n```\n\nTwo"
+        assert slash("One\n\n^\n\nTwo", "/call", "Callout") == "One\n\n> [!note] ^\n> \n\nTwo"
+        assert slash("See ", "/foot", "Footnote") == "See ^[^]"
+        assert slash("", "/div", "Divider") == "---\n\n^"
+    }
+}
+
+test "a slash inside words, in code or after Escape offers nothing" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        assert slash("and", "/or", "Task") == "nothing offered"
+        assert slash("a ", "/ b", "Task") == "nothing offered"
+        assert slash("```\n^\n```", "/", "Task") == "nothing offered"
+        let s = desk("x ")
+        turn(mut s)
+        s.pane.editing = true
+        s.add_op(.Select { from: 2, to: 2 })
+        s.add_op(.Type { text: "/" })
+        turn(mut s)
+        assert s.names.on && s.names.list.hits.len() == entries().len()
+        s.add_op(.NoNames)
+        s.add_op(.Type { text: "t" })
+        turn(mut s)
+        assert !s.names.on && s.drafts[0].text() == "x /t"
+    }
+}
+
+test "the vault's tags are offered, and the one being typed is not" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        put("/e/t.md", "#garden and #garden/bed and #water")
+        put("/e/u.md", "#garden")
+        let s = desk("My ")
+        turn(mut s)
+        s.pane.editing = true
+        s.add_op(.Select { from: 3, to: 3 })
+        s.add_op(.Type { text: "#" })
+        turn(mut s)
+        while s.run_offers() {}
+        assert s.names.on && s.names.list.hits == ["#garden", "#garden/bed", "#water"]
+        s.add_op(.Type { text: "b" })
+        turn(mut s)
+        assert s.names.list.hits == ["#garden/bed"]
+        s.add_op(.PutName { hit: 0 })
+        turn(mut s)
+        assert s.drafts[0].text() == "My #garden/bed "
+    }
+}
+
+test "an address pasted over words makes a link" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, UrlBoard } {
+        let s = desk("See the plan now")
+        turn(mut s)
+        s.pane.editing = true
+        s.add_op(.Select { from: 4, to: 13 })
+        s.add_op(.Paste)
+        turn(mut s)
+        assert s.drafts[0].text() == "See [the plan](<https://example.org/a_(b)>) now"
+        s.add_op(.Undo)
+        s.add_op(.Select { from: 0, to: 0 })
+        s.add_op(.Paste)
+        turn(mut s)
+        assert s.drafts[0].text().starts_with("https://example.org/a_(b)\nSee")
+    }
+}

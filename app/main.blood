@@ -43,6 +43,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
             }
             s.flip()
         }
+        if s.run_offers() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
         loaded

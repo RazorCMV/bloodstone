@@ -8,7 +8,7 @@ layer NoBoard: Board {
 
 const NOTE: str = "# Title\n\nThe first **bold** paragraph.\n\nSecond paragraph\nof two lines.\n\n- [ ] task\n- item\n\n| a | b |\n|---|---|\n| x1 | y1 |\n\n```go\ncode()\n```\n\nlast"
 
-priv fn desk(text: str) -> State needs { std.sys.Fs, vault.Files } {
+fn desk(text: str) -> State needs { std.sys.Fs, vault.Files } {
     put("/e/n.md", text)
     put("/e/other.md", "Other")
     let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
@@ -18,7 +18,7 @@ priv fn desk(text: str) -> State needs { std.sys.Fs, vault.Files } {
     s
 }
 
-priv fn turn(mut s: State) needs { vault.Files, Ruler, Board } {
+fn turn(mut s: State) needs { vault.Files, Ruler, Board } {
     s.run_ops()
     let _ = s.load()
     s.run_ops()

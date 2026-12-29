@@ -1,8 +1,11 @@
-/// The names of notes, offered while a link is typed.
+/// The names of notes, offered while a link is typed, and the list that shows them and what `offers.blood` has.
 namespace bloodsidian
 
-/// `from` is the byte after `[[`.
-pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {} }
+/// `from` is the byte after `[[`, or after the sign that opened another list. `quiet` is where Escape closed one.
+pub struct Names { on: bool = false, from: u64 = 0, list: Quick = Quick {}, kind: Offer = .Note, quiet: Option<u64> = .None }
+
+/// How many entries of a list are on show at once.
+const OFFERED: u64 = 9
 
 /// How many bytes a name being typed may have.
 const NAME_MAX: u64 = 100
@@ -26,9 +29,10 @@ pub fn Draft.link_start(d: Draft) -> Option<u64> {
 /// Offers names after something was typed.
 fn State.offer_names(mut s: State, i: u64) {
     let .Some(from) = s.drafts[i].link_start() else {
-        s.names.on = false
+        s.offer_more(i)
         return
     }
+    s.names.kind = .Note
     let text = s.drafts[i].text()[from..s.drafts[i].sel.caret].clone()
     let here = s.path()
     let notes = [p.clone() for p in s.notes() if p != here]
@@ -41,6 +45,10 @@ fn State.offer_names(mut s: State, i: u64) {
 fn State.put_name(mut s: State, i: u64, hit: u64) {
     if !s.names.on { return }
     s.names.on = false
+    if !(s.names.kind is .Note) {
+        s.put_offer(i, hit)
+        return
+    }
     let from = s.names.from
     let path = s.names.list.hits.get_cloned(hit) ?? return
     let at = s.drafts[i].sel.caret
@@ -60,21 +68,25 @@ pub fn draw_names(s: State, n: Names, mut v: ui.View<Msg>) {
     let look = s.look
     let c = look.color
     let line = look.text.section.line
-    let h = line * n.list.hits.len().to_f32() + 2.0 * look.space.quick_pad
-    let w = std.num.min(look.space.quick * 0.66, s.note_width())
+    // A long list shows the part around the chosen entry.
+    let count = std.num.min(n.list.hits.len(), OFFERED)
+    let first = std.num.min(n.list.chosen - std.num.min(n.list.chosen, count / 2), n.list.hits.len() - count)
+    let signs = if n.kind is .Slash { entries() } else { [] }
+    let h = line * count.to_f32() + 2.0 * look.space.quick_pad
+    let w = std.num.min(look.space.quick * if n.kind is .Slash | .Tag { 0.45 } else { 0.66 }, s.note_width())
     let top = ui.engine.points(s.pane.reader.list.rows.top(m.row) - s.pane.reader.list.offset()) + m.at.y
     let y = if top + m.at.h + h > s.note_view() && top > h { top - h } else { top + m.at.h }
     let x = std.num.min(m.at.x, s.note_width() - w)
     v.stack("names", around(ui.Rect { x: x + s.pane_box(s.right).0 + s.note_side(s.right), y: y + look.space.tabs, w, h })) { mut v =>
         let style = v.style(ui.Style { pad: ui.Insets.all(look.space.quick_pad), radius: look.space.row_corner, bg: .Some(rgb(c.panel)), border_w: look.space.rule, border: .Some(rgb(c.strong_rule)) })
         v.col("list", ui.Box { w: .Fixed(w), h: .Fixed(h), style }) { mut v =>
-            for i in 0..n.list.hits.len() {
+            for i in first..first + count {
                 let row = v.style(ui.Style { radius: look.space.row_corner, bg: if i == n.list.chosen { .Some(rgb(c.chosen)) } else { .None }, hover_bg: .Some(rgb(c.chosen)) })
                 v.stack("n$i", ui.Box { h: .Fixed(line), style: row }) { mut v =>
                     let room = w - 2.0 * look.space.quick_pad
-                    let _ = v.paint_text(file_title(n.list.hits[i]), mark_at(8.0, room * 0.6, look.text.section, rgb(c.text), .Body))
+                    let _ = v.paint_text(if n.kind is .Note | .Template { file_title(n.list.hits[i]) } else { n.list.hits[i].clone() }, mark_at(8.0, room * 0.6, look.text.section, rgb(c.text), .Body))
                     let size = theme.TextSize { size: look.text.small.size, line }
-                    let _ = v.paint_text(std.path.parent(n.list.hits[i]) ?? "", mark_to(room * 0.62, room * 0.38 - 8.0, size, rgb(c.muted), .Body, .Right))
+                    let _ = v.paint_text(if n.kind is .Slash { if signs.find({ e => e.name == n.list.hits[i] }) is .Some(e) { e.sign.clone() } else { "" } } else if n.kind is .Tag { "" } else { std.path.parent(n.list.hits[i]) ?? "" }, mark_to(room * 0.62, room * 0.38 - 8.0, size, rgb(c.muted), .Body, .Right))
                     v.on_click(.Edit { op: .PutName { hit: i } })
                 }
             }

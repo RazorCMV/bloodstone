@@ -52,6 +52,9 @@ pub enum Op {
     PutName { hit: u64 }
     StepName { down: bool }
     NoNames
+    /// Shows the templates at the cursor, or puts a filled one there.
+    Templates
+    Fill { text: str }
     Begin
     Leave
     /// Save at once: Ctrl+S, or the note lost the keyboard.
@@ -61,7 +64,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Enter | .Erase { .. } | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } => true
+        .Type { .. } | .Enter | .Erase { .. } | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -380,7 +383,9 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
     match op {
         .PutName { hit } => s.put_name(i, hit)
         .StepName { down } => s.names.list.step(down)
-        .NoNames => ()
+        .NoNames => { s.names.quiet = .Some(s.names.from) }
+        .Templates => s.offer_templates(i)
+        .Fill { text } => { if !s.drafts[i].fill(text) { s.notice = "This note has properties of its own, so those of the template were left out." } }
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)
             let at = s.byte_under(i, x, y)
@@ -446,7 +451,7 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Paste => {
             let text = Board.read()
             // Without text there may be a picture, which takes a moment to fetch.
-            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else { s.drafts[i].paste(text) }
+            if text.is_empty() { s.errands.picture = .Some(ClipAsk { path: s.drafts[i].path.clone(), right: s.right }) } else if !s.drafts[i].paste_link(text) { s.drafts[i].paste(text) }
         }
         .Put { text } => s.drafts[i].paste(text)
         .Replace { edits, rev: of } => { if of == rev { s.drafts[i].change(edits) } }

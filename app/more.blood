@@ -8,12 +8,16 @@ pub enum MoreAct {
     FoldHere
     FoldAll { shut: bool }
     PointFold { at: Option<u64> }
+    /// Offers the templates at the cursor.
+    Templates
 }
 
 /// What these helpers remember.
 pub struct More {
     /// The folded headings and list items of each note.
     folds: std.Map<str, Vec<u32>> = std.Map.new()
+    /// Since when a list waits for the vault's tags, or 0.
+    wants_tags: u64 = 0
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -22,6 +26,13 @@ fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
         .FoldHere => s.fold_here()
         .FoldAll { shut } => s.fold_all(shut)
         .PointFold { at } => { s.pane.pointed_fold = at }
+        .Templates => {
+            if s.may_edit && !s.path().is_empty() {
+                s.add_op(.Begin)
+                s.add_op(.Templates)
+                cmds.focus(s.note_field())
+            }
+        }
     }
 }
 
@@ -39,6 +50,8 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
     out.push(command("Fold or unfold this section", "Ctrl+Alt+[", .More { act: .FoldHere }))
     out.push(command("Fold all headings and lists", if s.pane.reader.shut.is_empty() { "Ctrl+Alt+]" } else { "" }, .More { act: .FoldAll { shut: true } }))
     if !s.pane.reader.shut.is_empty() { out.push(command("Unfold all", "Ctrl+Alt+]", .More { act: .FoldAll { shut: false } })) }
+    if !s.may_edit { return }
+    out.push(command("Insert a template", "", .More { act: .Templates }))
 }
 
 /// Puts what is remembered into the file of the app's state. Notes that no longer exist are forgotten.
@@ -67,6 +80,12 @@ fn State.show_more(mut s: State, name: str) -> bool {
             s.fold_block(all[all.len() / 2])
             s.pane.pointed_fold = .Some(all[1])
         }
+        "slash" => s.add_op(.Type { text: "/" })
+        "tags" => {
+            s.add_op(.Type { text: " #" })
+            s.more.wants_tags = 1
+        }
+        "templates" => s.add_op(.Templates)
         "folds" => s.fold_all(true)
         _ => return false
     }
