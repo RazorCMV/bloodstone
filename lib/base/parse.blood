@@ -58,7 +58,7 @@ const METHODS: [(str, u64, u64); 48] = [
 /// The fields of a file.
 pub const FILE_FIELDS: [str; 14] = ["name", "basename", "path", "folder", "ext", "size", "properties", "tags", "links", "embeds", "backlinks", "ctime", "mtime", "file"]
 
-priv struct Parser { src: str, at: u64 = 0, formulas: Vec<str>, in_list: bool = false, in_fold: bool = false, in_summary: bool = false, deep: u64 = 0 }
+priv struct Parser { src: str, at: u64 = 0, formulas: Vec<str>, in_list: bool = false, in_fold: bool = false, in_summary: bool = false, deep: u64 = 0, parts: u64 = 0 }
 
 priv fn is_letter(c: u8) -> bool { std.text.is_ascii_alnum(c) || c == '_' || c == '$' || c >= 128 }
 
@@ -112,6 +112,12 @@ priv fn Parser.sign(p: Parser) -> Option<(Sign, u64, u64)> {
     .None
 }
 
+/// What is read becomes a tree that is walked down later, so its parts are counted.
+priv fn Parser.is_full(mut p: Parser) -> bool {
+    p.parts += 1
+    p.parts > 2000
+}
+
 /// Reads everything that binds at least as tightly as `least`.
 priv fn Parser.any(mut p: Parser, least: u64) -> Result<Expr, str> {
     p.deep += 1
@@ -119,6 +125,7 @@ priv fn Parser.any(mut p: Parser, least: u64) -> Result<Expr, str> {
     let left = match p.one() { .Ok(e) => e, .Err(why) => return .Err(why) }
     while p.sign() is .Some((sign, binds, long)) {
         if binds < least { break }
+        if p.is_full() { return .Err("it has too many parts") }
         p.at += long
         p.skip()
         let right = match p.any(binds + 1) { .Ok(e) => e, .Err(why) => return .Err(why) }
@@ -146,6 +153,7 @@ priv fn Parser.signed(mut p: Parser) -> Result<Expr, str> {
     if p.take("+") { return p.one() }
     let e = match p.start() { .Ok(e) => e, .Err(why) => return .Err(why) }
     loop {
+        if p.is_full() { return .Err("it has too many parts") }
         if p.take(".") {
             let name = p.name()
             if name.is_empty() { return .Err("a name is missing after the point") }

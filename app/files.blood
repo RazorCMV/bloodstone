@@ -367,7 +367,7 @@ fn State.say_failed(mut s: State, what: str, outcome: save.Outcome) {
 
 /// Whether a save of this note is still to come. It is asked for at once.
 fn State.waits_for(mut s: State, path: str) -> bool {
-    if s.leaves_card(path) { return true }
+    if s.leaves_card(path) || s.leaves_field(path) { return true }
     let i = s.draft_at(path) ?? return false
     if s.drafts[i].sending is .Some(_) { return true }
     if !s.drafts[i].is_dirty() || s.drafts[i].needs_care() { return false }

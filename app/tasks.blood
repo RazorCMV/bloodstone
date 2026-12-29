@@ -35,7 +35,7 @@ pub struct Tasks {
     priv stays: Vec<Stay> = []
     jobs: Vec<Turning> = []
     /// What was ticked, and what the note's text is numbered since: the last one can be taken back.
-    turned: Vec<(str, u64)> = []
+    turned: Vec<(str, u64, u64)> = []
     undo: bool = false
 }
 
@@ -201,13 +201,13 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
     if s.tasks.undo {
         s.tasks.undo = false
         if s.tasks.turned.is_empty() { return false }
-        let (path, rev) = s.tasks.turned[s.tasks.turned.len() - 1].clone()
+        let (path, before, rev) = s.tasks.turned[s.tasks.turned.len() - 1].clone()
         s.tasks.turned.truncate(s.tasks.turned.len() - 1)
         if s.draft_at(path) is .Some(i) && s.drafts[i].doc.rev() == rev && !s.drafts[i].needs_care() {
             s.drafts[i].undo()
             s.changed_draft(i)
-            // The step before this one ended with the text as it is now.
-            for t in mut s.tasks.turned { if t.0 == path { t.1 = s.drafts[i].doc.rev() } }
+            // The one before this ended with the text as it is now, unless something else was written in between.
+            for t in mut s.tasks.turned { if t.0 == path && t.2 == before { t.2 = s.drafts[i].doc.rev() } }
         } else { s.notice = "${file_title(path)} was changed since, so its task was left alone." }
         return true
     }
@@ -227,8 +227,9 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         }
         let known = s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
         if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
+        let before = s.drafts[i].doc.rev()
         s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in now.turn(s.days.today)])
-        s.tasks.turned.push((t.path.clone(), s.drafts[i].doc.rev()))
+        s.tasks.turned.push((t.path.clone(), before, s.drafts[i].doc.rev()))
         s.changed_draft(i)
     }
     true

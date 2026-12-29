@@ -216,6 +216,13 @@ fn State.leave_board(mut s: State) {
     s.pane.board.jobs = []
 }
 
+/// True when a board of this note still had words in a field. They come first.
+fn State.leaves_field(mut s: State, path: str) -> bool {
+    let has = (s.pane.board.path == path && s.pane.board.field is .Some(_)) || (s.other is .Some(o) && o.board.path == path && o.board.field is .Some(_))
+    if has { s.leave_boards() }
+    s.late.any({ l => l.path == path })
+}
+
 /// The same for both sides, before the app closes.
 fn State.leave_boards(mut s: State) {
     s.leave_board()
@@ -380,7 +387,15 @@ priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { 
             }
         }
     }
-    if edits.is_empty() { return false }
+    if edits.is_empty() {
+        let words = match job { .Word { text, .. } | .Add { text, .. } => text.trim(), _ => "" }
+        if !b.lanes.is_empty() || words.is_empty() { return false }
+        // The note is no board any more.
+        s.drafts[i].change([at_end(src, "- [ ] $words")])
+        s.notice = "The lanes of this board are gone, so your words are at the end of the note."
+        s.changed_draft(i)
+        return true
+    }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
     s.changed_draft(i)
     true

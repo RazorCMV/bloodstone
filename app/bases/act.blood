@@ -188,7 +188,14 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
             s.ask.on = .None
             return true
         }
-        if s.drafts[i].prop_at(name) is .Some((_, p)) { s.ask.text = p.value.shown() }
+        if s.drafts[i].prop_at(name) is .Some((_, p)) {
+            if !p.value.may_change() {
+                s.ask.on = .None
+                s.notice = "A field cannot hold this value without changing it. Open ${file_title(path)} and change it there."
+                return true
+            }
+            s.ask.text = p.value.shown()
+        }
         return true
     }
     if s.bases.edits.is_empty() { return false }
@@ -217,7 +224,7 @@ fn State.answer_cell(mut s: State, path: str, name: str) -> Option<str> {
     let i = s.draft_at(path) ?? return .None
     let text = s.ask.text.clone()
     match s.drafts[i].prop_at(name) {
-        .Some((_, p)) => { if p.write(s.drafts[i].doc.to_str(), text) is .Err(why) { return .Some(why.clone()) } }
+        .Some((_, p)) => { if !p.value.may_change() { return .Some("this can only be changed in the note") } else if p.write(s.drafts[i].doc.to_str(), text) is .Err(why) { return .Some(why.clone()) } }
         .None => {
             if text.trim_view().is_empty() { return .None }
             if note.add_prop(s.drafts[i].doc.to_str(), s.drafts[i].note.front, name, text) is .Err(why) { return .Some(why.clone()) }

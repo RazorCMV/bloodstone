@@ -220,3 +220,49 @@ test "words in a card's field are kept when another note opens, and when the app
         }
     }
 }
+
+test "a renamed board, and one without lanes, keep the words of the open field" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(PLAN)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            s.write_lane_card(0, .Some(0))
+            let _ = update(mut s, .Board { act: .Type { text: "won" } }, ui.Cmds.new<Msg>())
+            s.jobs.push(.Rename { from: "n.md", to: "m.md", undo: [] })
+            for _ in 0..8 { day_step(mut s, .Noted) }
+            assert file("/e/m.md") == PLAN.replace("[ ] one", "[ ] won")
+            let i = s.draft_at("m.md") ?? 99
+            s.drafts[i].replace_all("No lanes")
+            s.late.push(LateJob { path: "m.md", job: .Add { lane: 0, text: "saved" } })
+            for _ in 0..3 { day_step(mut s, .Noted) }
+            assert draft_text(s) == "No lanes\n- [ ] saved\n"
+        }
+    }
+}
+
+test "taking back ticks never takes back what was written between them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/n.md", "- [ ] a\n- [ ] b\n")
+            let s = desk("- [ ] a\n- [ ] b\n")
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            s.tasks.jobs.push(Turning { path: "n.md", nth: 0, raw: "- [ ] a", start: 0, when: .Someday, day: .None })
+            day_step(mut s, .Noted)
+            let i = s.draft_at("n.md") ?? 99
+            assert draft_text(s).starts_with("- [x] a")
+            let end = draft_text(s).len()
+            s.drafts[i].change([index.Edit { from: end, to: end, text: "Words\n" }])
+            let b = draft_text(s).find("- [ ] b") ?? 0
+            s.tasks.jobs.push(Turning { path: "n.md", nth: 1, raw: "- [ ] b", start: b, when: .Someday, day: .None })
+            day_step(mut s, .Noted)
+            assert draft_text(s).contains("- [x] b")
+            for _ in 0..2 {
+                s.tasks.undo = true
+                day_step(mut s, .Noted)
+            }
+            assert draft_text(s).contains("- [ ] b") && draft_text(s).contains("Words") && draft_text(s).starts_with("- [x] a")
+        }
+    }
+}

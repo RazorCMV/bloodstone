@@ -54,9 +54,17 @@ priv fn read_file(file: str, root: str, own: bool) -> Result<Map, str> needs { s
     read_map(bytes.view_of(), root, own)
 }
 
+/// The map in the vault. One that is really somewhere else is none.
+priv fn own_file(root: str) -> Option<str> needs { std.sys.Fs } {
+    try {
+        let real = std.sys.Fs.resolve("$root/graphify-out/graph.json")?
+        if real.starts_with("${std.sys.Fs.resolve(root)?}/") { .Some(real) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+}
+
 /// A map in the vault with ideas of a language model is better than one made here, and is only read.
 pub fn make_map(job: Job, ends: std.sync.Channel<u64>) -> News needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let own = read_file("${job.root}/graphify-out/graph.json", job.root, true)
+    let own = match own_file(job.root) { .Some(f) => read_file(f, job.root, true), .None => Result<Map, str>.Err("there is none") }
     if own is .Ok(m) && m.has_ideas() { return .Done { map: m.clone() } }
     let program = match find_program(job.place) {
         .Some(p) => p

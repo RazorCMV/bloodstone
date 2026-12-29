@@ -35,3 +35,13 @@ test "signs without end are refused, not followed" {
     assert why("\"x\" == $src") != "" && why("${src}true").contains("too many signs")
     assert why("${src.replace("!", "-")}1").contains("too many signs") && why("!!-+1") == ""
 }
+
+test "a formula of endless parts is refused" {
+    let sum = "1"
+    let dots = "a"
+    for _ in 0..3000 {
+        sum = "$sum+1"
+        dots = "$dots.b"
+    }
+    assert why(sum).contains("too many parts") && why(dots).contains("too many parts")
+}
