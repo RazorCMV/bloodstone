@@ -82,3 +82,26 @@ test "what has moved is never called undone" {
         assert says("/v/.trash/B/n.md") == "n" && says("/v/o.md") == "m" && says("/v/.trash/k.md") == "k" && says("/v/m.md") == "(gone)"
     }
 }
+
+test "the history of a former namesake never comes to a live note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/A/n.md", "a")?
+        put("/v/B 2/n.md", "alive")?
+        assert Notes.keep("B/n.md", "gone") is .Done
+        // The folder that moves has no versions, and `B 2` is taken by a folder without any.
+        assert Notes.move_folder("A", "B") is .Done
+        assert versions("/b", "B/n.md").is_empty() && versions("/b", "B 2/n.md").is_empty() && versions("/b", "B 3/n.md").len() == 1
+        // With versions of its own it keeps those.
+        assert Notes.keep("B/n.md", "mine") is .Done && Notes.keep("C/n.md", "gone too") is .Done
+        assert Notes.move_folder("B", "C") is .Done
+        assert versions("/b", "C/n.md").len() == 1 && version_text("/b", "C/n.md", versions("/b", "C/n.md")[0].name) == .Ok("mine") && versions("/b", "C 2/n.md").len() == 1
+        // Only other capitals, and a move that does not happen, change nothing.
+        assert Notes.keep("D/n.md", "gone") is .Done && Notes.move_folder("Nothing", "D") is .Failed { .. } && versions("/b", "D/n.md").len() == 1
+        // The same for one note.
+        put("/v/x.md", "x")?
+        assert Notes.keep("y.md", "gone") is .Done && Notes.rename("x.md", "y.md") is .Done
+        assert versions("/b", "y.md").is_empty() && versions("/b", "y 2.md").len() == 1
+        put("/v/z.md", "z")?
+        assert Notes.keep("z.md", "live") is .Done && Notes.rename("y.md", "z.md") is .Failed { .. } && versions("/b", "z.md").len() == 1
+    }
+}
