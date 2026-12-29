@@ -261,3 +261,9 @@ pub fn Books.search(l: Books, q: Query) -> Vec<Hit> {
     }
     [l.docs[f.doc].show(q, f.total, f.named) for f in found[0..std.num.min(found.len(), NOTES_MAX)]]
 }
+
+/// The page of a PDF's text where byte `at` lies. A form feed stands between two pages.
+pub fn Books.page_at(l: Books, path: str, at: u64) -> u64 {
+    let i = l.docs.find_index() { d => d.path == path } ?? return 1
+    1 + l.docs[i].low[0..std.num.min(at, l.docs[i].low.len())].count("\u{c}")
+}
