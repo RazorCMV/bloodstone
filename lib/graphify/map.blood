@@ -1,0 +1,122 @@
+/// The map that Graphify makes: what is in the notes, how it hangs together, and which parts belong together.
+/// See https://github.com/Graphify-Labs/graphify. The file may come from anywhere, so nothing in it is trusted.
+namespace graphify
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A whole file.
+    Page
+    /// A heading in a note, or a name in a file of code.
+    Part
+    /// Something that a language model found: a concept, a person, a reason.
+    Idea
+}
+
+/// `path` is inside the vault, or empty. `line` starts at 1, or is 0. `group` is the community's number in the file.
+@derive(Eq, Show)
+pub struct Dot { title: str, kind: Kind, path: str, line: u64 = 0, group: Option<u64> = .None }
+
+/// `sure` is false for what a language model only supposes. `how` is a word such as `references`.
+@derive(Eq, Show)
+pub struct Tie { a: u64, b: u64, sure: bool = true, how: str = "" }
+
+/// `version` is empty when an older Graphify did not write it. `own` is a map that was already in the vault.
+@derive(Eq, Show)
+pub struct Map { version: str = "", own: bool = false, dots: Vec<Dot> = [], ties: Vec<Tie> = [], names: Vec<(u64, str)> = [] }
+
+/// No map may be larger. One of 3,000 notes has 7 MB.
+pub const MOST_BYTES: u64 = 96 * 1024 * 1024
+const MOST_DOTS: u64 = 200000
+const MOST_TIES: u64 = 600000
+const MOST_TITLE: u64 = 160
+
+/// A word of an object, or nothing when it is missing or something else.
+priv fn word(c: std.json.Cursor, key: str) -> str { try { c.opt_str(key)? ?? "" } catch { std.json.Bad { .. } => "" } }
+
+priv fn number(c: std.json.Cursor, key: str) -> Option<u64> { try { c.opt_u64(key)? } catch { std.json.Bad { .. } => .None } }
+
+/// One short line without signs that could confuse.
+pub fn tidy(text: str) -> str {
+    let out: str = ""
+    for ch in text.chars() {
+        if out.len() >= MOST_TITLE {
+            out.push("…")
+            break
+        }
+        if ch < 32 || ch == 127 { out.push(" ") } else { out.push_char(ch) }
+    }
+    out.trim()
+}
+
+/// The path inside the vault. Nothing when it leads out of it or into a hidden folder.
+pub fn inside(root: str, file: str) -> Option<str> {
+    let rest = if file.starts_with("$root/") { file[root.len() + 1..].clone() } else { file.clone() }
+    while rest.starts_with("./") { rest = rest[2..].clone() }
+    if rest.is_empty() || rest.starts_with("/") || rest.contains("\\") || rest.contains("\u{0}") || rest.contains("\n") { return .None }
+    for p in rest.split("/") { if p.is_empty() || p.starts_with(".") { return .None } }
+    .Some(rest)
+}
+
+/// `L12`, or `L12-L20`.
+priv fn line_of(place: str) -> u64 {
+    if place.len() < 2 || place.byte(0) != 'L' { return 0 }
+    let n: u64 = 0
+    for i in 1..std.num.min(place.len(), 9) {
+        let c = place.byte(i)
+        if c < '0' || c > '9' { break }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    n
+}
+
+priv fn kind_of(c: std.json.Cursor, label: str, path: str) -> Kind {
+    match word(c, "node_kind") { "page" => return .Page, "heading" => return .Part, _ => () }
+    // What was read from the text itself says so; the rest comes from a language model.
+    let read = word(c, "_origin") == "ast" || !word(c, "source_location").is_empty()
+    if !path.is_empty() && (label == (std.path.file_name(path) ?? "") || label == path) { return .Page }
+    if read { .Part } else { .Idea }
+}
+
+/// Reads a map. `root` is the vault, because some maps have whole paths.
+pub fn read_map(bytes: [u8], root: str, own: bool) -> Result<Map, str> {
+    let out = Map { own }
+    try {
+        let c = std.json.Cursor.new(bytes)
+        if c.opt_field("graph")? is .Some(g) { out.version = version_in(word(g, "graphify_version")) }
+        let at: std.Map<str, u64> = std.Map.new()
+        let nodes = c.opt_field("nodes")? ?? return .Err("it has no notes")
+        while nodes.next_elem()? is .Some(n) {
+            let id = word(n, "id")
+            if id.is_empty() || at.contains(id) { continue }
+            if out.dots.len() >= MOST_DOTS { return .Err("it is too large") }
+            let path = inside(root, word(n, "source_file")) ?? ""
+            let label = word(n, "label")
+            let group = number(n, "community")
+            if group is .Some(g) && !out.names.any({ p => p.0 == g }) { out.names.push((g, tidy(word(n, "community_name")))) }
+            let (title, kind) = (tidy(if label.is_empty() { id } else { label }), kind_of(n, label, path))
+            at.insert(id, out.dots.len())
+            out.dots.push(Dot { title, kind, path, line: line_of(word(n, "source_location")), group })
+        }
+        let lines = match c.opt_field("links")? { .Some(l) => l, .None => c.opt_field("edges")? ?? return .Ok(out) }
+        while lines.next_elem()? is .Some(e) {
+            // A line to something that is not there is left out.
+            let a = at.get_cloned(word(e, "source")) ?? continue
+            let b = at.get_cloned(word(e, "target")) ?? continue
+            if a == b { continue }
+            if out.ties.len() >= MOST_TIES { return .Err("it is too large") }
+            let sure = word(e, "confidence")
+            out.ties.push(Tie { a, b, sure: sure != "INFERRED" && sure != "AMBIGUOUS", how: tidy(word(e, "relation").replace("_", " ")) })
+        }
+        .Ok(out)
+    } catch { std.json.Bad { .. } => .Err("it is damaged") }
+}
+
+/// Only digits, letters, dots and signs, because it is shown.
+priv fn version_in(text: str) -> str {
+    if text.len() > 24 { return "" }
+    for i in 0..text.len() { let c = text.byte(i); if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '+' { return "" } }
+    text.clone()
+}
+
+/// Whether a language model had a part in it, which this app never asks for by itself.
+pub fn Map.has_ideas(m: Map) -> bool { m.dots.any({ d => d.kind is .Idea }) || m.ties.any({ t => !t.sure }) }

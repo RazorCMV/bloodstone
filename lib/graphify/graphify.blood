@@ -1,0 +1,104 @@
+/// Starts Graphify, which works on this computer alone: no language model, no keys, no network.
+/// What it writes goes to the app's own folder, never into the vault.
+namespace graphify
+
+/// Where things are. `path` are the folders where programs lie, and `out` is the folder for the map.
+@derive(Eq, Show)
+pub struct Place { home: str = "", path: str = "", out: str = "" }
+
+pub struct Job { root: str, place: Place }
+
+pub enum News {
+    Done { map: Map }
+    /// It is not installed.
+    Missing
+    Trouble { why: str }
+}
+
+/// What the user can run to get it, or a newer one.
+pub const GET: str = "uv tool install graphifyy"
+pub const RENEW: str = "uv tool upgrade graphifyy"
+
+const MOST_MS: u64 = 180000
+
+/// Folders that a Mac app started from the Finder does not hear of.
+const USUAL: [str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+
+/// The program, or nothing. It is never fetched.
+pub fn find_program(p: Place) -> Option<str> needs { std.sys.Fs } {
+    let folders = p.path.split(":")
+    if !p.home.is_empty() { folders.push("${p.home}/.local/bin") }
+    for u in USUAL { folders.push(u.clone()) }
+    for f in folders {
+        if !f.starts_with("/") { continue }
+        let file = "$f/graphify"
+        if try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false } { return .Some(file) }
+    }
+    .None
+}
+
+/// Makes maps until the channel closes. When `ends` closes, the program is stopped at once.
+pub fn serve(jobs: std.sync.Channel<Job>, ends: std.sync.Channel<u64>, news: std.sync.Channel<News>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        // Of several wishes only the last one counts.
+        while jobs.try_recv() is .Ok(next) { job = move next }
+        if ends.is_closed() { return }
+        if news.send(make_map(job, ends)) is .Err(_) { return }
+    }
+}
+
+priv fn read_file(file: str, root: str, own: bool) -> Result<Map, str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read_regular_bounded(file, MOST_BYTES)? } catch { std.sys.IoError { .. } => return .Err("it could not be read") }
+    read_map(bytes.view_of(), root, own)
+}
+
+/// A map in the vault with ideas of a language model is better than one made here, and is only read.
+pub fn make_map(job: Job, ends: std.sync.Channel<u64>) -> News needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let own = read_file("${job.root}/graphify-out/graph.json", job.root, true)
+    if own is .Ok(m) && m.has_ideas() { return .Done { map: m.clone() } }
+    let done = match find_program(job.place) {
+        .Some(program) => run(program, job, ends)
+        .None => {
+            if own is .Ok(m) { return .Done { map: m.clone() } }
+            return .Missing
+        }
+    }
+    if done is .Err(why) { return .Trouble { why } }
+    match read_file("${job.place.out}/graph.json", job.root, false) { .Ok(m) => .Done { map: m }, .Err(why) => .Trouble { why: "Graphify's map cannot be used: $why" } }
+}
+
+priv fn run(program: str, job: Job, ends: std.sync.Channel<u64>) -> Result<(), str> needs { std.sys.Process, std.sys.Clock } {
+    let p = job.place
+    // Relative or inside the vault, it would write there.
+    if !p.out.starts_with("/") || p.out == job.root || p.out.starts_with("${job.root}/") || !job.root.starts_with("/") || job.root == "/" || job.root == p.home { return .Err("Graphify has no place to write to") }
+    let c = std.sys.command(program)
+    std.sys.arg(mut c, "update")
+    std.sys.arg(mut c, job.root)
+    std.sys.in_dir(mut c, "/")
+    // Nothing else is handed on, so that no key for a language model reaches it.
+    let folder = std.path.parent(program) ?? "/usr/bin"
+    c.env = .Some(["HOME=${p.home}", "PATH=$folder:/usr/bin:/bin", "GRAPHIFY_OUT=${p.out}"])
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(c, options)? } catch { std.sys.IoError { .. } => return .Err("Graphify could not be started") }
+    let until = std.sys.Clock.now() + MOST_MS * 1_000_000
+    let bytes = std.bytes.Bytes.new()
+    let end: Result<(), str> = .Ok(())
+    loop {
+        if ends.is_closed() { end = .Err("stopped"); break }
+        if std.sys.Clock.now() >= until { end = .Err("Graphify took too long"); break }
+        let exit = try { child.try_wait()? } catch { std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown) }
+        // What it says is read, so that it can go on, and thrown away.
+        bytes.clear()
+        let a = try { child.read_stdout_within(mut bytes, if exit is .Some(_) { 0 } else { 40_000_000 })? } catch { std.sys.IoError { .. } => 0 }
+        let b = try { child.read_stderr_within(mut bytes, 0)? } catch { std.sys.IoError { .. } => 0 }
+        if a + b > 0 { continue }
+        if exit is .Some(x) {
+            if !(x is .Code { code: 0 }) { end = .Err("Graphify did not work") }
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child.abort()
+    end
+}

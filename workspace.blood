@@ -6,6 +6,7 @@ Workspace {
         "lib/coderef",
         "lib/diff_note",
         "lib/draw",
+        "lib/graphify",
         "lib/index",
         "lib/motion_steps", "lib/note",
         "lib/repo",

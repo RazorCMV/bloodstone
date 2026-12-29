@@ -1,0 +1,43 @@
+namespace bloodsidian
+
+priv fn two_links() -> index.Web {
+    index.Web { paths: ["a/One.md", "a/Two.md", "Three.md"], ties: [index.Tie { a: 0, b: 1, count: 2 }], near: [[1], [0], []] }
+}
+
+/// Two notes with a group, a heading in each, an idea that both have, and a file of code.
+priv fn small_map() -> graphify.Map {
+    graphify.Map {
+        dots: [
+            graphify.Dot { title: "One.md", kind: .Page, path: "a/One.md", group: .Some(9) }, graphify.Dot { title: "Costs", kind: .Part, path: "a/One.md", line: 4, group: .Some(9) }
+            graphify.Dot { title: "Three", kind: .Part, path: "Three.md", line: 1, group: .Some(9) }, graphify.Dot { title: "Money", kind: .Idea, path: "a/One.md", group: .Some(9) }
+            graphify.Dot { title: "x.py", kind: .Page, path: "x.py" }
+        ]
+        ties: [
+            graphify.Tie { a: 0, b: 1, how: "contains" }, graphify.Tie { a: 3, b: 2, sure: false, how: "about" }
+        ]
+        names: [(9, "One.md")]
+    }
+}
+
+test "the map adds to the app's links, and never takes one away" {
+    let c = chart_of(two_links(), .Some(small_map()), false)
+    assert c.web.paths == two_links().paths && c.web.ties.len() == 2
+    assert c.web.ties[0] == index.Tie { a: 0, b: 1, count: 2 } && c.hows[0].sure
+    // The idea was found in One, and is tied to a heading of Three.
+    assert c.web.ties[1] == index.Tie { a: 0, b: 2, count: 1 } && !c.hows[1].sure && c.hows[1].word == "about"
+    assert c.groups == [Group { name: "One", count: 2 }]
+    assert c.facts[0].group == .Some(0) && c.facts[1].group is .None && c.facts[2].group == .Some(0)
+}
+
+test "headings, ideas and other files show when they are asked for" {
+    let c = chart_of(two_links(), .Some(small_map()), true)
+    assert [f.title.clone() for f in c.facts] == ["One", "Two", "Three", "Costs", "Money", "x.py"]
+    assert c.facts[3].line == 4 && c.facts[4].kind is .Idea && c.facts[5].path.is_empty()
+    let near = c.around("Three.md", 1)
+    assert [f.title.clone() for f in near.facts] == ["Three", "Money"] && !near.hows[0].sure
+}
+
+test "without a map, folders are the groups" {
+    let c = chart_of(two_links(), .None, true)
+    assert c.groups == [Group { name: "a", count: 2 }] && c.web == two_links()
+}
