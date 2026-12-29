@@ -276,7 +276,7 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         }
         let after = s.drafts[i].doc.to_str()
         // The next one of a task that comes again stands above it, so all below it count one more.
-        let added: Option<u64> = if note.tasks_of(after).len() > note.tasks_of(before).len() { .Some(t.nth) } else { .None }
+        let added: Option<u64> = if note.tasks_of(after).len() > note.tasks_of(before).len() { note.tasks_of(before).find_index() { o => o.start == now.start } } else { .None }
         if added is .Some(nth) { s.tasks.shift_stays(t.path, nth, true) }
         s.tasks.turned.push((t.path.clone(), before, after, added))
         if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
