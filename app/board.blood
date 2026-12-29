@@ -410,13 +410,18 @@ priv fn State.run_board_jobs(mut s: State) -> bool needs { vault.Files } {
 
 /// Why a card that would be ticked has to stay as it is.
 priv fn State.unclear_card(s: State, b: note.Board, src: str, job: BoardJob) -> Option<str> needs { vault.Files } {
-    let (lane, card, was) = match job {
-        .Turn { lane, card, was } => (lane, card, was.clone())
-        .Shift { lane, card, was, to, .. } => if to < b.lanes.len() && b.lanes[to].complete && to != lane { (lane, card, was.clone()) } else { return .None }
+    let (lane, card, was, to) = match job {
+        .Turn { lane, card, was } => (lane, card, was.clone(), Option<u64>.None)
+        .Shift { lane, card, was, to, .. } => if to < b.lanes.len() { (lane, card, was.clone(), Option.Some(to)) } else { return .None }
         _ => return .None
     }
     if !says(b, src, lane, card, was) { return .None }
     let t = note.task_at(src, b.lanes[lane].cards[card].start) ?? return .None
+    if to is .Some(goal) {
+        // Only a move that `shift` gives another letter counts, in both directions.
+        let (into, done) = (b.lanes[goal].complete, b.lanes[lane].cards[card].done)
+        if done == into || (into == b.lanes[lane].complete && !(into && t.next_line(s.days.today) is .Some(_))) { return .None }
+    }
     match s.meant(t) { .Ok(_) => .None, .Err(why) => .Some(why) }
 }
 

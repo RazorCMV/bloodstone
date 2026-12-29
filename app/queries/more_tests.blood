@@ -161,3 +161,65 @@ test "what is done for the Tasks plugin is opened again by a click, and what is 
         }
     }
 }
+
+/// Clicks, moves and ticks one task everywhere it can stand. Returns what each note says after that.
+priv fn turn_everywhere(line: str, settings: str) -> Vec<str> needs { std.test.Asserts, std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    if !settings.is_empty() { put("/v/.obsidian/plugins/obsidian-tasks-plugin/data.json", settings) }
+    let (into, out) = ("---\nkanban-plugin: board\n---\n\n## Now\n\n$line\n\n## Done\n\n**Complete**\n", "---\nkanban-plugin: board\n---\n\n## Now\n\n## Done\n\n**Complete**\n$line\n")
+    for (name, src) in [("a", "$line\n"), ("b", "$line\n"), ("into", into.clone()), ("out", out.clone()), ("turn", into.clone())] { put("/v/$name.md", src) }
+    let s = query_shelf()
+    s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+    let _ = s.act_on_tasks(.TurnAt { path: "a.md", raw: line.clone(), start: 0 })
+    let _ = s.run_tasks()
+    let b = s.fresh_draft("b.md") ?? 99
+    if !s.turn_repeating(b, 0) { s.drafts[b].tick(0) }
+    for (name, src, job) in [("into.md", into.clone(), BoardJob.Shift { lane: 0, card: 0, was: "", to: 1, at: 0 }), ("out.md", out.clone(), .Shift { lane: 1, card: 0, was: "", to: 0, at: 0 }), ("turn.md", into.clone(), .Turn { lane: 0, card: 0, was: "" })] {
+        let i = s.fresh_draft(name) ?? 99
+        let board = s.board_of(src)
+        let _ = match job {
+            .Shift { lane, to, .. } => s.do_board_job(i, .Shift { lane, card: 0, was: board.lanes[lane].cards[0].words(src), to, at: 0 })
+            _ => s.do_board_job(i, .Turn { lane: 0, card: 0, was: board.lanes[0].cards[0].words(src) })
+        }
+    }
+    let said: Vec<str> = []
+    for name in ["a.md", "b.md", "into.md", "out.md", "turn.md"] { said.push(match s.draft_at(name) { .Some(i) => s.drafts[i].doc.to_str(), .None => file_says("/v/$name") }) }
+    said
+}
+
+test "a space is written nowhere when it stands for no open task" {
+    for kind in ["DONE", "CANCELLED", "NON_TASK"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+            provide { save.Notes.Disk("/v", "/b") } {
+                let own = "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \" \", \"type\": \"$kind\"}, {\"symbol\": \"d\", \"type\": \"DONE\"}, {\"symbol\": \"-\", \"type\": \"TODO\"}]}}"
+                for line in ["- [d] Water", "- [x] Water", "- [-] Water 🔁 every day 📅 2026-12-29", "- [d] Water 🔁 every day 📅 2026-12-29"] {
+                    for said in turn_everywhere(line, own) { if said.contains("[ ]") { std.test.fail_msg("$kind, $line became $said") } }
+                }
+            }
+        }
+    }
+}
+
+test "without settings of the Tasks plugin ticks do what they always did" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let again = "🔁 every day 📅 2026-12-29"
+            // A note draws no box for other letters, so nothing is clicked there.
+            // The line, and what stands in its place in an answer, in the note, and in a board: put to what is done, taken out, and ticked.
+            let next = "- [ ] a 🔁 every day 📅 2026-12-30"
+            for (line, answer, own, into, out, turned) in [
+                ("- [ ] a", "- [x] a", "- [x] a", "- [x] a", "- [ ] a", "- [x] a")
+                ("- [x] a", "- [ ] a", "- [ ] a", "- [x] a", "- [ ] a", "- [ ] a")
+                ("- [-] a", "- [ ] a", "- [-] a", "- [-] a", "- [ ] a", "- [ ] a")
+                ("- [/] a", "- [x] a", "- [/] a", "- [x] a", "- [/] a", "- [x] a")
+                ("- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16", "$next\n- [x] a $again ✅ 2026-12-16", "- [x] a $again ✅ 2026-12-16", "- [ ] a $again", "$next\n- [x] a $again ✅ 2026-12-16")
+                ("- [x] a $again", "- [ ] a $again", "- [ ] a $again", "- [x] a $again", "- [ ] a $again", "- [ ] a $again")
+            ] {
+                let said = turn_everywhere(line, "")
+                for (i, want) in [(0u64, answer.clone()), (1, own.clone()), (2, into.clone()), (3, out.clone()), (4, turned.clone())] {
+                    if !"\n${said[i]}\n".contains("\n$want\n") { std.test.fail_msg("$line, $i: wanted $want, got ${said[i]}") }
+                }
+                assert said[0] == "$answer\n" && said[1] == "$own\n"
+            }
+        }
+    }
+}

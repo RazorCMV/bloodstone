@@ -230,8 +230,8 @@ fn State.tell_odd_rule(mut s: State, t: note.Task) {
 fn State.turn_repeating(mut s: State, i: u64, start: u64) -> bool needs { vault.Files } {
     let src = s.drafts[i].doc.to_str()
     let t = note.task_at(src, note.line_around(src, start).0) ?? return false
+    match s.as_clicked(t) { .Ok(m) => { t = m }, .Err(why) => { s.notice = why; return true } }
     if t.signs.repeats.is_empty() || s.days.today <= 0 { return false }
-    match s.meant(t) { .Ok(m) => { t = m }, .Err(why) => { s.notice = why; return true } }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.turn(s.days.today, s.drafts[i].line_break())])
     s.tell_odd_rule(t)
     true

@@ -311,6 +311,7 @@ priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.
 
 /// Does everything that was asked since the last frame, in order.
 pub fn State.run_ops(mut s: State) needs { vault.Files, Ruler, Board } {
+    s.tick_cards()
     if s.ops.is_empty() { return }
     let all: Vec<Wish> = []
     std.mem.swap(mut all, mut s.ops)

@@ -6,10 +6,17 @@ fn State.meanings(s: State) -> Result<Vec<dataview.State>, str> needs { vault.Fi
 
 /// The task with what its letter means, or why a click must leave it alone.
 fn State.meant(s: State, t: note.Task) -> Result<note.Task, str> needs { vault.Files } {
-    match dataview.after_click(s.meanings(), t.raw[t.mark - t.start..t.mark - t.start + 1].clone()) {
+    match dataview.after_click(s.meanings(), t.raw[t.mark - t.start..t.mark - t.start + 1].clone(), t.next_line(s.days.today) is .Some(_)) {
         .Ok(done) => .Ok(note.Task { done, ..t.clone() })
         .Err(why) => .Err("This task was left alone: $why.")
     }
+}
+
+/// The task as a click in a note or a card changes it: by its meaning when it comes again, and otherwise only its letter.
+fn State.as_clicked(s: State, t: note.Task) -> Result<note.Task, str> needs { vault.Files } {
+    if !t.signs.repeats.is_empty() && s.days.today > 0 { return s.meant(t) }
+    if t.raw.byte(t.mark - t.start) != ' ' && dataview.no_space(s.meanings()) is .Some(why) { return .Err("This task was left alone: $why.") }
+    .Ok(t.clone())
 }
 
 /// The lanes of a board, where cards are done when their letter means that.

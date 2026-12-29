@@ -108,3 +108,34 @@ test "a task in the answer to a query is ticked in a card as well" {
         assert s.draft_at("far.md") is .Some(k) && s.drafts[k].doc.to_str() == "- [ ] dig\n" && s.path() == "b.canvas"
     }
 }
+
+test "a tick in a card counts also when something else is opened before the next frame" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        for away in [true, false] {
+            let s = desk_with(DESK)
+            assert click_until_asked(mut s, 0)
+            if away { s.open("n.md", "", true) } else {
+                // The cards may stand in another order by then.
+                s.change_canvas(s.pane.canvas.board.add_node(canvas.NewNode { id: "z", what: .Text { text: "z" }, at: canvas.Area { x: 0.0, y: 900.0, w: 100.0, h: 100.0 } }))
+            }
+            for _ in 0..3 { tell(mut s, .Noted) }
+            let i = s.draft_at("b.canvas") ?? 99
+            assert s.drafts[i].doc.to_str().contains("- [ ] water 🔁 every day 📅 2026-12-17\\n- [x] water 🔁 every day 📅 2026-12-16 ✅ 2026-12-16\\n")
+            assert s.notice.is_empty() && s.path() == (if away { "n.md" } else { "b.canvas" })
+        }
+    }
+}
+
+/// Clicks over a card until a tick waits for the next frame.
+priv fn click_until_asked(mut s: State, n: u64) -> bool {
+    let (w, h) = s.canvas_room(s.right)
+    let r = s.pane.canvas.cam.rect(s.pane.canvas.board.nodes[n].at, w, h)
+    for y in 5..(r.h / 6.0).to_u64() {
+        for x in 2..(r.w / 7.0).to_u64() {
+            s.pane.canvas.down = canvas.Spot { x: r.x + 7.0 * x.to_f32(), y: r.y + 6.0 * y.to_f32() }
+            let _ = s.click_in_card(n)
+            if !s.shelf.own.is_empty() { return true }
+        }
+    }
+    false
+}
