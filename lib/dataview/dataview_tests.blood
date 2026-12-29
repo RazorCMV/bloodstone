@@ -60,7 +60,7 @@ priv fn value_of(e: str) -> str {
     match k.answer(w, read, 0) { .Ok(v) => k.text(w, v), .Err(why) => "error: $why" }
 }
 
-priv fn same(got: str, want: str) -> bool needs { std.test.Asserts } {
+fn same(got: str, want: str) -> bool needs { std.test.Asserts } {
     if got != want { std.test.fail_msg("got:\n$got\nwanted:\n$want") }
     true
 }
@@ -252,7 +252,7 @@ test "an endless query ends" {
     let wide = "[1,2,3,4,5,6,7,8,9]"
     let e = "1"
     for n in 0..9 { e = "map($wide, (x$n) => $e)" }
-    assert ask("LIST $e", k, w, 0) == "stops: this query takes too many steps"
+    assert ask("LIST $e", k, w, 0) == "stops: it takes too many steps"
     let grow = "\"aaaaaaaaaa\""
     for _ in 0..12 { grow = "($grow * 10)" }
     assert ask("LIST $grow", k, w, 0).contains("too long")
@@ -272,4 +272,9 @@ test "comments and field names that look like commands" {
     assert garden_says("LIST // the plants\nFROM #plant // all\nLIMIT 1") == "- Beans"
     assert garden_says("TABLE sort FROM #log").starts_with("cannot") || true
     assert garden_says("LIST WHERE file.name = \"Peas\"") == "- Peas"
+}
+
+test "a note that is too large for a whole answer is named" {
+    let (k, w) = vault_of([("a.md", std.text.join(["- [ ] t" for _ in 0..60000], "\n"))])
+    assert ask("TABLE WITHOUT ID length(file.tasks) AS n", k, w, 0) == "n\n50000\nSome note has more than 50000 list items or 5000 fields, and the rest of them is not counted."
 }

@@ -34,7 +34,7 @@ fn words(text: str) -> base.Value { .Text { text: text.clone() } }
 fn Spot.pay(mut s: Spot, n: u64) -> bool {
     if n >= s.left {
         s.left = 0
-        let _ = s.halt("this query takes too many steps")
+        let _ = s.halt("it takes too many steps")
         return false
     }
     s.left -= n
@@ -43,8 +43,8 @@ fn Spot.pay(mut s: Spot, n: u64) -> bool {
 
 /// A value costs as much as there is in it, so that nothing can grow without end.
 priv fn Spot.charge(mut s: Spot, move v: base.Value) -> base.Value {
-    if v is .Text { text } && text.len() > LONGEST { return s.halt("this query makes a text that is too long") }
-    if s.pay(v.weight()) { v } else { broken("this query takes too many steps") }
+    if v is .Text { text } && text.len() > LONGEST { return s.halt("it makes a text that is too long") }
+    if s.pay(v.weight()) { v } else { broken("it takes too many steps") }
 }
 
 pub fn Known.eval(k: Known, w: base.World, mut s: Spot, e: Expr) -> base.Value {
@@ -124,7 +124,7 @@ pub fn Known.eval(k: Known, w: base.World, mut s: Spot, e: Expr) -> base.Value {
         }
         .Call { name } => {
             s.deep += 1
-            if s.deep > 100 { return s.halt("this query is too deep") }
+            if s.deep > 100 { return s.halt("it is too deep") }
             let v = k.call(w, mut s, name, e.kids)
             s.deep -= 1
             s.charge(v)

@@ -24,7 +24,7 @@
   - `just vendor NAME` copies a Blood package into `pkg/` (`psychoscript` comes from its own repository); `just vendor --verify` checks that none was changed.
   - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodstone-mcp`. Run it after
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
-- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`, `base`, `canvas`,
+- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`, `base`, `dataview`, `canvas`,
   `state`, `save`, `export`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
   `motion_steps`, `graphify`); `app/` holds the window; `mcp/` is the program agents start.
   Colours and sizes come from `lib/theme` only.
@@ -100,6 +100,10 @@
   cells through the note's draft. Nothing ever changes a `.base`; `lib/save` can only make one or move it to the trash.
   `--show cards|list|groups|sorted|cell` with
   `--note "Seeds/Seeds.base"` draws one; `just open-all` times every view.
+- **Queries:** `lib/dataview` reads `dataview` and `tasks` blocks and answers them in slices, with the values and dates of `lib/base`; what it does
+  not know is named, never guessed. Its answers are ordinary note blocks. `app/queries/run.blood` reads the notes together with bases and works
+  between frames, `page.blood` puts the answers in the place of the code (`GroupKind.Found`, `Page.asks`, `Library.answers`). A tick in an answer
+  goes through `app/tasks.blood` (`TasksAct.TurnAt`). Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).

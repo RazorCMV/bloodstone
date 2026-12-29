@@ -64,9 +64,12 @@ priv fn Signs.take(mut g: Signs, sign: Sign, day: i64) {
 /// Reads `[name:: value]` or `(name:: value)` at `at`. Returns where it ends.
 priv fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
     let close: u8 = if s.byte(at) == '[' { ']' } else { ')' }
+    // A name and `::` come first, and no field is longer than this. So a line full of brackets is read quickly.
     let end = at + 1
-    while end < s.len() && s.byte(end) != close { end += 1 }
-    if end == s.len() { return .None }
+    while end < s.len() && (s.byte(end) <= 32 || std.text.is_ascii_alnum(s.byte(end))) { end += 1 }
+    if end >= s.len() || s.byte(end) != ':' { return .None }
+    while end < s.len() && s.byte(end) != close && end < at + 1000 { end += 1 }
+    if end == s.len() || s.byte(end) != close { return .None }
     let inner = s[at + 1..end].clone()
     let cut = inner.find("::") ?? return .None
     let value = inner[cut + 2..].trim()

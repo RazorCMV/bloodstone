@@ -46,8 +46,12 @@ fn link_text(w: base.World, to: str, shown: str, home: u64) -> note.Text {
     note.Text { plain: label.clone(), marks: [note.Inline { start: 0, end: label.len(), link: .Note { target: if part.is_empty() { path } else { "$path#$part" } } }] }
 }
 
+/// Longer texts are cut in a result, and end with `…`.
+const TEXT_MOST: u64 = 4000
+
 /// Words that may hold Markdown. Links in them count from the file `home`.
 fn rich_text(w: base.World, text: str, home: u64) -> note.Text {
+    if text.len() > TEXT_MOST { return plain("${text[0..text.floor_char_boundary(TEXT_MOST)]}…") }
     let marked = false
     for i in 0..text.len() {
         let c = text.byte(i)
@@ -114,6 +118,11 @@ pub fn tidy(text: str) -> str {
     out
 }
 
+/// Says so when a note was too large to be counted as a whole.
+priv fn Known.warn(k: Known, mut out: Answer) {
+    if k.cut { out.blocks.push(say("Some note has more than $ITEMS_MOST list items or $FIELDS_MOST fields, and the rest of them is not counted.")) }
+}
+
 /// The blocks of an answer. `this` is the file with the query.
 pub fn Known.show(k: Known, w: base.World, f: Found, this: u64) -> Answer {
     let out = Answer {}
@@ -147,6 +156,7 @@ pub fn Known.show(k: Known, w: base.World, f: Found, this: u64) -> Answer {
     }
     if (f.shape is .Table | .List) && f.total > f.cells.len() { out.blocks.push(say("Only the first ${f.cells.len()} of ${f.total} are shown.")) }
     if f.left_out > 0 { out.blocks.push(say("${said(f.left_out.to_i64(), "row")} could not be worked out and ${if f.left_out == 1 { "is" } else { "are" }} left out: ${f.why}.")) }
+    k.warn(mut out)
     out
 }
 
@@ -289,6 +299,7 @@ pub fn Known.show_chores(k: Known, w: base.World, q: Chores, c: Chored, this: u6
     }
     if left == 0 { out.blocks.push(say("Only the first $SHOWN_MOST tasks are shown.")) }
     if !q.hidden.contains("task count") || c.total == 0 { out.blocks.push(say(if c.shown < c.total { "${c.shown} of ${said(c.total.to_i64(), "task")}" } else { said(c.total.to_i64(), "task") })) }
+    k.warn(mut out)
     out
 }
 

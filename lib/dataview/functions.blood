@@ -72,7 +72,7 @@ fn Known.call(k: Known, w: base.World, mut s: Spot, name: str, kids: Vec<Expr>) 
     .List { all: out }
 }
 
-priv fn Spot.charged(mut s: Spot, move v: base.Value) -> base.Value { if s.pay(v.weight()) { v } else { broken("this query takes too many steps") } }
+priv fn Spot.charged(mut s: Spot, move v: base.Value) -> base.Value { if s.pay(v.weight()) { v } else { broken("it takes too many steps") } }
 
 /// Works a function such as `(x) => x.due` out for one value.
 priv fn Known.ask(k: Known, w: base.World, mut s: Spot, e: Expr, v: base.Value) -> base.Value {
@@ -418,7 +418,7 @@ priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>)
             if name == "replace" {
                 if other.is_empty() { return args[0].clone() }
                 let times = text.split(other).len()
-                if times * with.len() + text.len() > 200000 { return s.halt("this query makes a text that is too long") }
+                if times * with.len() + text.len() > 200000 { return s.halt("it makes a text that is too long") }
                 return words(text.replace(other, with))
             }
             let out: str = ""
@@ -428,7 +428,7 @@ priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>)
                 out.push(text[at..hit.lo])
                 out.push(base.fill(with, c, text))
                 at = hit.hi
-                if out.len() > LONGEST { return s.halt("this query makes a text that is too long") }
+                if out.len() > LONGEST { return s.halt("it makes a text that is too long") }
             }
             out.push(text[at..text.len()])
             words(out)

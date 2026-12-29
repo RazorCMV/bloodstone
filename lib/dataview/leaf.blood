@@ -5,6 +5,8 @@ namespace dataview
 pub struct Leaf {
     fields: Vec<(str, base.Value)> = []
     items: Vec<Item> = []
+    /// It holds more than is kept here.
+    cut: bool = false
 }
 
 /// A list item. Lines count from 0, and `start` is where its line starts in the file.
@@ -46,13 +48,15 @@ pub fn fields_at(s: str) -> Vec<Inside> {
     let out: Vec<Inside> = []
     if !s.contains("::") { return out }
     let i: u64 = 0
-    while i < s.len() {
+    // A line full of open brackets is not searched forever.
+    let left: u64 = 1_000_000
+    while i < s.len() && left > 0 {
         let c = s.byte(i)
         if c == '`' {
             let n = index.run_of(s, i, '`')
             i += n
             let end = i
-            while end < s.len() && !(s.byte(end) == '`' && index.run_of(s, end, '`') == n) { end += if s.byte(end) == '`' { index.run_of(s, end, '`') } else { 1 } }
+            while end < s.len() && !(s.byte(end) == '`' && index.run_of(s, end, '`') == n) && left > 0 { left -= 1; end += if s.byte(end) == '`' { index.run_of(s, end, '`') } else { 1 } }
             if end < s.len() { i = end + n }
             continue
         }
@@ -64,7 +68,8 @@ pub fn fields_at(s: str) -> Vec<Inside> {
         let (open, close): (u8, u8) = if c == '[' { ('[', ']') } else { ('(', ')') }
         let deep: u64 = 1
         let end = k + 2
-        while end < s.len() {
+        while end < s.len() && left > 0 {
+            left -= 1
             let d = s.byte(end)
             if d == '\\' { end += 2; continue }
             if d == open { deep += 1 }
@@ -74,7 +79,7 @@ pub fn fields_at(s: str) -> Vec<Inside> {
             }
             end += 1
         }
-        if end >= s.len() { i += 1; continue }
+        if deep > 0 || end >= s.len() { i += 1; continue }
         out.push(Inside { from: i, to: end + 1, name: s[i + 1..k].trim(), words: s[k + 2..end].trim(), round: c == '(' })
         if out.len() >= 200 { return out }
         i = end + 1
@@ -312,15 +317,18 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
         blank = false
         if out.fields.len() < FIELDS_MOST && bare.contains("::") {
             let some = fields_at(bare)
+            if some.len() >= 200 { out.cut = true }
             for f in some { out.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
             if some.is_empty() && line_field(bare) is .Some((name, words)) { out.fields.push((name, read_value(words, home, zone))) }
         }
     }
+    let cut = out.items.len() >= ITEMS_MOST
     for t in mut out.items {
         let had: u64 = 0
         if t.text.contains("::") {
             for part in t.text.lines() {
                 let some = fields_at(part)
+                if some.len() >= 200 { cut = true }
                 for f in some { t.fields.push((f.name.clone(), read_value(f.words, home, zone))) }
                 if some.is_empty() && line_field(part) is .Some((name, words)) { t.fields.push((name, read_value(words, home, zone))) }
             }
@@ -330,6 +338,7 @@ pub fn read_leaf(text: str, home: u64, zone: i64) -> Leaf {
         if t.status is .None { for n in 0..had { if out.fields.len() < FIELDS_MOST { out.fields.push(t.fields[n].clone()) } } }
         for f in short_fields(t.text) { t.fields.push(f.clone()) }
     }
+    if cut || out.fields.len() >= FIELDS_MOST { out.cut = true }
     out
 }
 

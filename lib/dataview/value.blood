@@ -15,6 +15,8 @@ pub struct Known {
     zone: i64 = 0
     /// Weeks in a calendar start on Sunday.
     sunday: bool = false
+    /// Some note holds more than is kept of it. Set by `tie`.
+    cut: bool = false
 }
 
 pub const NONE: u64 = 18446744073709551615
@@ -62,6 +64,8 @@ pub fn Known.item(k: Known, at: u64, n: u64) -> Option<view Item> {
 /// Follows every link of the vault once.
 pub fn Known.tie(mut k: Known, w: base.World) {
     k.into = [[] for _ in 0..w.files.len()]
+    k.cut = false
+    for at in k.place { if k.leaves.get_view(at) is .Some(leaf) && leaf.cut { k.cut = true } }
     for i in 0..w.files.len() {
         for some in [w.files[i].links.view_of(), w.files[i].embeds.view_of()] {
             for l in some {
