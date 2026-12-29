@@ -218,25 +218,25 @@ fn State.sight_target(s: State) -> Option<str> {
 }
 
 /// The picture at a place of the reader. `x` starts at the text's side.
-fn State.picture_under(s: State, p: Pane, x: f32, y: f32) -> Option<str> {
+priv fn State.picture_under(s: State, p: Pane, x: f32, y: f32, look: theme.Theme) -> Option<str> {
     if !p.reader.message.is_empty() { return .None }
     let row = p.reader.row_under(y) ?? return .None
     let line = p.reader.rows.get_view(row) ?? return .None
     let b = p.reader.page.note.blocks.get_view(line.block) ?? return .None
     if !line.laid || !(b.kind is .Embed) || !has_sight(b.target) { return .None }
     let .Some(.Ready { w: pw, h: ph, .. }) = s.pics.items.get_view(b.target) else { return .None }
-    let (left, right) = p.reader.sides(b, s.look)
+    let (left, right) = p.reader.sides(b, look)
     let (w, h) = picture_size((pw, ph), b.info, p.reader.width - left - right)
     let down = y - ui.engine.points(p.reader.list.rows.top(row) - p.reader.list.offset()) - line.above - line.pad_top
     if x >= left && x < left + w && down >= 0.0 && down < h { .Some(b.target.clone()) } else { .None }
 }
 
 /// Which picture the pointer is over, before the text gets the event. The picture has no node that takes events of its own,
-/// so clicks and the wheel go to the note as they always did.
-fn sight_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> Option<Msg> {
+/// so clicks and the wheel go to the note as they always did. `x` and `y` start at the text's corner, and `look` is what it wears.
+fn sight_input(s: State, p: Pane, e: ui.InputEvent, x: f32, y: f32, look: theme.Theme) -> Option<Msg> {
     if !s.sight.on || p.press.held || !(e.kind is .Move | .Leave) { return .None }
     // Going on to the button is a leaving as well, but the pointer is still over the picture.
-    let now = s.picture_under(p, e.x - gap, e.y) ?? ""
+    let now = s.picture_under(p, x, y, look) ?? ""
     if now == s.sight.pointed { .None } else if now.is_empty() { .Some(.Sight { act: .Unpoint }) } else { .Some(.Sight { act: .Point { path: now } }) }
 }
 
@@ -249,13 +249,15 @@ fn draw_copy_words(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
     let size = theme.TextSize { size: look.text.small.size, line: at.h }
     let target = path.clone()
     v.stack("words", around(at)) { mut v =>
-        v.stack("on", within(at, style)) { mut v => let _ = v.paint_text("Copy text", mark_to(0.0, at.w, size, rgb(look.color.text), .Body, .Center)) }
-        // This belongs to the box that was just closed.
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text("Copy text", mark_to(0.0, at.w, size, rgb(look.color.text), .Body, .Center))
+            v.on_click(.Sight { act: .CopyWords { path: target.clone() } })
+        }
+        // This belongs to the box that was just closed. With the keyboard on the button, its keys never reach the page or the tree.
         v.on_input() { move e =>
             match e.kind {
-                .Down { button: .Left, .. } => .Take
-                .Up { button: .Left } => if is_inside(e.x, e.y, e.rect) { .Send(.Sight { act: .CopyWords { path: target } }) } else { .Take }
                 .Wheel { dy, .. } => .Send(.ScrollNote { dy })
+                .Key { key: .Enter | .Space, .. } => .Send(.Sight { act: .CopyWords { path: target } })
                 _ => .Pass
             }
         }

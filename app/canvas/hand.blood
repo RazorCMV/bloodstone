@@ -509,6 +509,7 @@ fn canvas_input(s: State, p: Pane, e: ui.InputEvent) -> ui.Reply<Msg> {
     if p.canvas.writing is .Some(_) && s.card_text_in(p) is .Some(at) {
         // Inside the box it is like any note. A click beside it ends the writing.
         let inside = is_inside(e.x - at.x, e.y - at.y, at)
+        if sight_input(s, p, e, if inside { e.x - at.x } else { -1.0 }, e.y - at.y, s.look.scaled(p.canvas.cam.scale)) is .Some(m) { return .Send(m.clone()) }
         match e.kind {
             .Down { button: .Left, clicks } => { if inside { return .Send(.Edit { op: .Press { x: e.x - at.x, y: e.y - at.y, clicks, extend: e.mods.shift } }) } }
             .Move => return if p.press.held { .Send(.Edit { op: .Drag { x: e.x - at.x, y: e.y - at.y } }) } else { .Pass }

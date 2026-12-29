@@ -224,3 +224,61 @@ test "pointing at a picture beside the note leaves the keyboard where it is" {
         assert s.sight.pointed.is_empty() && s.sight.copying == "receipt.png"
     }
 }
+
+/// A picture of 400 by 200 that is shown without a window.
+priv fn show_picture(mut s: State) { s.pics.items.insert("receipt.png", .Ready { id: ui.ImageId.none(), w: 400.0, h: 200.0 }) }
+
+test "the button copies with a click, Enter and Space, and the wheel and other clicks go to the note" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = sight_desk()
+        put("/p/Kiln.md", "# Kiln\n\n![[receipt.png]]\n\n${std.text.repeat("Words.\n\n", 200)}")
+        show_picture(mut s)
+        s.open("Kiln.md", "", false)
+        beat(mut s)
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        let shell = ui.FakeShell {}
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let row = s.pane.reader.rows.find_index() { r => s.pane.reader.page.note.blocks[r.block].kind is .Embed } ?? 0
+        let y = s.look.space.tabs + ui.engine.points(s.pane.reader.list.rows.top(row)) + s.pane.reader.rows[row].above + 20.0
+        let x = s.side_width() + s.note_side(false) + 350.0
+        w.input_with(mut s, .Move { x: x - 200.0, y }, draw, update)
+        assert s.sight.pointed == "receipt.png"
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+        w.input_with(mut s, .Move { x, y }, draw, update)
+        assert s.sight.pointed == "receipt.png"
+        w.input_with(mut s, .Down { x, y }, draw, update)
+        w.input_with(mut s, .Up { x, y }, draw, update)
+        assert s.sight.asks.len() == 1
+        let (cursor, at) = (s.tree.cursor, s.pane.reader.list.offset())
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space] {
+            let had = s.sight.asks.len()
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+            w.input_with(mut s, .Key { key }, draw, update)
+            assert s.sight.asks.len() == had + 1 && s.tree.cursor == cursor && s.pane.reader.list.offset() == at && s.path() == "Kiln.md"
+        }
+        w.input_with(mut s, .Wheel { x, y, dy: 40.0, dx: 0.0, precise: true }, draw, update)
+        assert s.pane.reader.list.offset() > at
+    }
+}
+
+priv fn hover(x: f32, y: f32) -> ui.InputEvent { ui.InputEvent { kind: .Move, x, y, rect: ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, mods: ui.Mods {}, time_ns: 0 } }
+
+test "a picture in a card that is written in has the button too" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = sight_desk()
+        put("/p/Desk.canvas", "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"![[receipt.png]]\\n\\nLast words\",\"x\":0,\"y\":0,\"width\":420,\"height\":380}],\"edges\":[]}")
+        s.refresh(vault.list_all("/p"))
+        s.may_edit = true
+        show_picture(mut s)
+        s.open("Desk.canvas", "", false)
+        beat(mut s)
+        s.pane.canvas.chosen = [0]
+        ask_for(mut s, .Canvas { act: .Enter })
+        ask_for(mut s, .Edit { op: .Go { way: .Bottom, extend: false, word: false } })
+        let .Some(at) = s.card_text_in(s.pane) else { assert false; return }
+        assert canvas_input(s, s.pane, hover(at.x + 60.0, at.y + 40.0)) is .Send(.Sight { act: .Point { path } }) && path == "receipt.png"
+        s.sight.pointed = "receipt.png"
+        assert canvas_input(s, s.pane, hover(at.x + 60.0, at.y + 41.0)) is .Pass
+        assert canvas_input(s, s.pane, hover(at.x - 30.0, at.y + 40.0)) is .Send(.Sight { act: .Unpoint })
+    }
+}
