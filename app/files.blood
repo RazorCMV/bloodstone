@@ -6,6 +6,8 @@ pub enum Question {
     New
     Rename { path: str }
     Delete { path: str }
+    /// A name for the note that gets the chosen text.
+    Extract { embed: bool }
     /// A property that the open note does not have yet.
     NewProperty
     /// A new value for property `at` of the open note.
@@ -38,6 +40,8 @@ pub enum FileJob {
     Rename { from: str, to: str, undo: Vec<Followed> }
     /// Opens the note of this day or week, and makes it if there is none.
     Diary { week: bool }
+    /// Moves the chosen text of the note at `path` to the new note `to`.
+    Extract { path: str, to: str, embed: bool }
     /// Puts a date, a time or a template at the cursor of the note at `path`.
     Fill { path: str, right: bool, what: Fill }
     /// Puts a picture beside the notes, and shows it at the cursor of the note at `path`.
@@ -62,6 +66,7 @@ fn State.ask(mut s: State, q: Question) {
         text: match q {
             .New => if folder.is_empty() { "" } else { "$folder/" }
             .Rename { path } => path[0..path.len() - 3].clone()
+            .Extract { .. } => s.extract_name()
             .Delete { .. } | .NewProperty => ""
             .Number { .. } | .Run { .. } => ""
             .Property { at, .. } => match s.pane.reader.props.get_view(at) { .Some(p) => p.value.shown(), .None => "" }
@@ -146,6 +151,7 @@ fn State.answer(mut s: State) -> bool {
             }
             match q {
                 .Rename { path } => { if path != to { s.jobs.push(.Rename { from: path.clone(), to, undo: [] }) } }
+                .Extract { embed } => s.jobs.push(.Extract { path: s.path(), to, embed })
                 _ => s.jobs.push(.Create { path: to, template: s.ask.kinds.get_cloned(s.ask.kind) ?? "" })
             }
             true
@@ -243,6 +249,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
                 } else { s.say_failed("Cannot make this note", outcome) }
             }
             .Rename { from, to, undo } => { if s.rename_note(from, to, undo) { changed = true } }
+            .Extract { path, to, embed } => { if s.extract(path, to, embed) { changed = true } }
             .Fill { path, right, what } => {
                 s.fill_in(path, right, what)
                 changed = true
@@ -469,6 +476,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
     let (title, hint) = match q {
         .New => ("New note", if s.ask.kinds.is_empty() { "Enter makes the note. A folder in front, such as Projects/Name, puts it there." } else { "Enter makes the note. The arrow keys choose a template." })
         .Rename { .. } => ("Rename or move", s.rename_hint())
+        .Extract { embed } => ("Move this text to a new note", if embed { "Enter makes the note, and shows it here in place of the text." } else { "Enter makes the note, and leaves a link here." })
         .NewProperty => ("Add a property", "A name, a colon and a value, such as status: seed. Enter adds it.")
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")
         .Property { at, name } => ("Change $name", s.prop_hint(at))

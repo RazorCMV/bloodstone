@@ -1,0 +1,80 @@
+/// Hands the open note to `lib/export`, with its pictures drawn, and says where the page went.
+namespace bloodsidian
+
+/// The page is made for paper and other people's screens, so it always wears the light look, with the user's sizes.
+priv fn State.page_look(s: State) -> theme.Theme {
+    match theme.with_changes(theme.merge(s.looks.changes, theme.ready_changes(.Light))) { .Ok(t) => t, .Err(_) => theme.Theme.plain() }
+}
+
+/// How wide pictures are drawn in the page.
+const PAGE_WIDE: f32 = 760.0
+
+/// All pictures of one page together may have this many bytes. Later ones are named instead.
+const PAGE_BYTES: u64 = 48 * 1024 * 1024
+
+/// The kind of a picture file, as a web page calls it.
+priv fn kind_of_picture(path: str) -> str {
+    let low = std.text.lower(path)
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return "image/jpeg" }
+    if low.ends_with(".svg") { return "image/svg+xml" }
+    for k in ["png", "gif", "webp", "bmp", "avif"] { if low.ends_with(".$k") { return "image/$k" } }
+    ""
+}
+
+/// The open note as a web page that needs no other file.
+fn State.web_page(s: State) -> str needs { vault.Files } {
+    let path = s.pane.reader.page.path
+    let src = s.source_of(path) ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
+    let shown = read_page(src, path, s.lib)
+    let look = s.page_look()
+    let kit = draw.Kit { look: look.clone(), ..s.kind.kit.clone() }
+    let art = export.Art {}
+    let size: u64 = 0
+    for i in 0..shown.note.blocks.len() {
+        let b = shown.note.blocks[i].clone()
+        let ready = ""
+        if draws_picture(b) {
+            // One that cannot be drawn shows its code, as in the app.
+            if picture_of(shown.note, i, PAGE_WIDE, kit) is .Ok(d) { ready = export.svg(d, if b.info == "math" { b.text.plain } else { b.info }, "") }
+        } else if b.kind is .Embed && !b.target.is_empty() {
+            let kind = kind_of_picture(b.target)
+            if !kind.is_empty() && vault.read_picture(s.lib.root, b.target) is .Ok(bytes) && size + bytes.len() <= PAGE_BYTES {
+                size += bytes.len()
+                let wide = points_in(b.info.split("x")[0])
+                ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
+            } else { ready = "<p>${export.escaped(b.target)}</p>" }
+        }
+        art.blocks.push(ready)
+        add_formulas(b.text, look.text.body.size, kit, mut art)
+        for c in b.cells { add_formulas(c, look.text.table.size, kit, mut art) }
+    }
+    export.page(shown.note, file_title(path), art, look)
+}
+
+priv fn add_formulas(t: note.Text, size: f32, kit: draw.Kit, mut art: export.Art) {
+    for m in t.marks {
+        if !m.style.math { continue }
+        let tex = t.plain[m.start..m.end].clone()
+        if art.formulas.contains(tex) { continue }
+        if draw.formula(tex, size, false, draw.ink(kit.look.color.text), kit) is .Ok(f) { art.formulas.insert(tex.clone(), export.svg(f.drawing, tex, "vertical-align:${-(f.drawing.h - f.base).round().to_i64()}px")) }
+    }
+}
+
+/// Writes the page that was asked for. True when there was one.
+pub fn State.run_export(mut s: State) -> bool needs { vault.Files, export.Outbox } {
+    if !s.more.exports { return false }
+    s.more.exports = false
+    let path = s.pane.reader.page.path.clone()
+    if path.is_empty() { return true }
+    s.notice = match export.Outbox.put(file_title(path), s.web_page()) {
+        .Ok(at) => "Saved as ${std.path.file_name(at) ?? at} in ${std.path.file_name(std.path.parent(at) ?? "") ?? "the folder for downloads"}. A browser opens it, and prints it or makes a PDF."
+        .Err(why) => "Cannot export this note: $why."
+    }
+    true
+}
+
+/// Where exported pages go. `BLOODSTONE_EXPORTS` names another folder, for checks.
+fn export_folder() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BLOODSTONE_EXPORTS") is .Some(p) && p.starts_with("/") { return p }
+    "${std.sys.Env.var_non_empty("HOME") ?? ""}/Downloads"
+}

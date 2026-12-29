@@ -4,6 +4,7 @@
 /// the command palette, with `--show commands`, another look, with `--show light` or `dark`, or `light-` before another name,
 /// a picture as large as the window, with `--show large`, what the pointer is told about one, with `--show told`,
 /// or with `--edit` the cursor in front of some words, with `--at TEXT`,
+/// what helps with writing, with `--show folded|folds|slash|tags|templates|stars|focus|extract`, a page for the web with `--show export`,
 /// and one of the boxes with `--show new|newprop|rename|delete|names|here|conflict|selection|property|agent`.
 namespace bloodsidian
 

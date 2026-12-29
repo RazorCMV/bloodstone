@@ -1,0 +1,58 @@
+/// Moving the chosen text to a new note, and the open note as a web page.
+namespace bloodsidian
+
+test "a new note gets its name from its text" {
+    assert name_from("\n## A *big* [[plan|Plan]]: go?\n\ntext") == "A big Plan go"
+    assert name_from("- [ ] Buy nails.") == "Buy nails" && name_from("| a |\n|---|\n") == "a" && name_from("") == ""
+    assert name_from("one two three four five six seven eight nine ten eleven twelve").len() <= 50
+}
+
+test "the chosen text moves to a new note, in one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = linked_desk()
+            round(mut s, .Begin)
+            let before = said("/e/n.md")
+            assert s.chosen_text() is .None
+            round(mut s, .Edit { op: .Select { from: 4, to: 18 } })
+            assert s.chosen_text() == .Some("[[other]] one ")
+            round(mut s, .Ask { question: .Extract { embed: false } })
+            assert s.ask.text == "other one"
+            round(mut s, .AskType { text: "sub/Part" })
+            round(mut s, .AskEnter)
+            assert said("/e/sub/Part.md") == "[[other]] one\n"
+            s.now += 5000000000
+            round(mut s, .Noted)
+            let i = s.open_draft() ?? 0
+            assert s.drafts[i].text().starts_with("One [[Part]] ONE\n")
+            round(mut s, .Edit { op: .Undo })
+            assert s.drafts[i].text() == before && said("/e/sub/Part.md") == "[[other]] one\n"
+            // A name that is taken changes nothing.
+            round(mut s, .Edit { op: .Select { from: 0, to: 3 } })
+            round(mut s, .Ask { question: .Extract { embed: true } })
+            round(mut s, .AskType { text: "sub/Part" })
+            round(mut s, .AskEnter)
+            assert s.drafts[i].text() == before && said("/e/sub/Part.md") == "[[other]] one\n"
+        }
+    }
+}
+
+test "the open note is exported with what is typed, and never over a file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b"), export.Outbox.Disk("/out") } {
+            std.sys.Fs.make_dir_all("/out")?
+            let s = linked_desk()
+            round(mut s, .Begin)
+            s.add_op(.Type { text: "Fresh <b> " })
+            s.run_ops()
+            assert !s.run_export()
+            for _ in 0..2 {
+                send(mut s, .More { act: .Export })
+                assert s.run_export()
+            }
+            let page = std.sys.Fs.read_text("/out/n.html")?
+            assert page.contains("Fresh &lt;b&gt;") && page.contains("one more") && page.starts_with("<!doctype html>")
+            assert std.sys.Fs.read_text("/out/n 2.html")? == page && s.notice.contains("n 2.html")
+        }
+    }
+}
