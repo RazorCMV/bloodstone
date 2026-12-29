@@ -406,7 +406,7 @@ pub fn draw_reader(s: State, p: Pane, mut v: ui.View<Msg>, worn: Option<theme.Th
     let r = p.reader
     if !r.message.is_empty() {
         v.stack("message", ui.Box { h: .Fill }) { mut v =>
-            let mark = mark_at(0.0, std.num.max(p.reader.width, 300.0), look.text.body, rgb(look.color.muted), .Body)
+            let mark = mark_at(0.0, std.num.max(p.reader.width, 480.0), look.text.body, rgb(look.color.muted), .Body)
             let _ = v.paint_text(r.message, ui.PaintText { at: ui.Rect { y: look.space.note_top + r.head, ..mark.at }, ..mark })
             draw_props(s, r, 0.0, mut v)
         }

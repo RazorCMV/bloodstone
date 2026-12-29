@@ -38,6 +38,29 @@ pub struct Git {
     trouble: str = ""
     busy: bool = false
     jobs: Vec<GitJob> = []
+    /// The question is on show, and nobody has looked yet whether there is a repository at all.
+    unsure: bool = false
+}
+
+/// Whether `root` lies in a git repository. It only looks for a name, and never starts git.
+fn in_repo(root: str) -> bool needs { vault.Files } {
+    let at = root.clone()
+    for _ in 0..100 {
+        if try { let _ = vault.Files.about("$at/.git")?
+            true } catch { std.sys.IoError { .. } => false } { return true }
+        at = std.path.parent(at) ?? return false
+        if at.is_empty() || at == "/" { return false }
+    }
+    false
+}
+
+/// Without a repository there is nothing to ask.
+fn State.look_for_repo(mut s: State) needs { vault.Files } {
+    if !s.git.unsure { return }
+    s.git.unsure = false
+    if !s.git.on || !(s.git.part is .Ask) || in_repo(s.lib.root) { return }
+    s.git.on = false
+    s.notice = "This vault is not in a git repository. Notes keep their own versions: ${keys("Ctrl+Shift+Y")}."
 }
 
 const GIT_ROWS: u64 = 10
@@ -96,6 +119,7 @@ fn State.act_on_git(mut s: State, act: GitAct) {
             s.git.trouble = ""
             if !s.more.git_mine {
                 s.git.part = .Ask
+                s.git.unsure = true
                 return
             }
             s.git.part = .Changes

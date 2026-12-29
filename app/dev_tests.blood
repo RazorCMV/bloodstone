@@ -184,3 +184,16 @@ test "git is not started before the user says that the repository is theirs" {
         assert t.git.part is .Changes && t.git.jobs.len() == 1
     }
 }
+
+test "a vault without git is not asked whose repository it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/d", "/b") } {
+        let s = dev_desk()
+        ask_for(mut s, .Git { act: .Open })
+        let _ = s.run_jobs()
+        assert !s.git.on && s.notice.contains("not in a git repository") && !s.more.git_mine
+        put("/d/.git", "gitdir: elsewhere\n")
+        ask_for(mut s, .Git { act: .Open })
+        let _ = s.run_jobs()
+        assert s.git.on && s.git.part is .Ask && s.git.jobs.is_empty()
+    }
+}
