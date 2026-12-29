@@ -45,6 +45,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("New canvas", "", .Ask { question: .NewCanvas }))
+    out.push(command("New drawing", "", .Ask { question: .NewDrawing }))
     out.push(command("Today's note", "", .Diary { week: false }))
     out.push(command("This week's note", "Ctrl+Shift+D", .Diary { week: true }))
     out.push(command("Replace in all notes", "Ctrl+Shift+H", .Sweep { act: .Open { kind: .Words } }))

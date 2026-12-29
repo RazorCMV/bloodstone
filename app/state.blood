@@ -150,6 +150,8 @@ pub struct State {
     pane: Pane
     other: Option<Pane> = .None
     right: bool = false
+    /// Changes of drawings that wait for the next frame.
+    sketching: Vec<SketchWish> = []
     /// How much of the room the left side gets.
     share: f32 = 0.5
     /// Where reading stopped in each note, and the notes in the order they were last open.
@@ -809,7 +811,10 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
         .Peek { act } => s.act_on_peek(act)
-        .Sketch { act } => s.act_on_sketch(act)
+        .Sketch { act } => {
+            s.act_on_sketch(act)
+            if s.ask_drawn_words() { cmds.focus(ask_field()) }
+        }
         .Canvas { act } => {
             let was = s.pane.canvas.writing is .Some(_)
             s.act_on_canvas(act)
@@ -940,7 +945,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.add_op(op)
         }
         .Begin => {
-            if s.may_edit && !s.path().is_empty() {
+            if s.pane.sheet() is .Sketch { s.start_drawing(!s.pane.easel.edit) } else if s.may_edit && !s.path().is_empty() {
                 s.add_op(.Begin)
                 cmds.focus(s.note_field())
             }
@@ -1120,7 +1125,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     if s.may_unlink() { v.key(.Char { ch: 'z' }, ctrl, .Around { act: .Unlink }) }
     if s.pane.sheet() is .Canvas { draw_canvas_keys(s, mut v) }
-    if s.pane.sheet() is .Sketch { draw_sketch_keys(mut v) }
+    if s.pane.sheet() is .Sketch { draw_sketch_keys(s, mut v) }
     if s.may_edit {
         v.key(.Char { ch: 'e' }, ctrl, .Begin)
         v.key(.Char { ch: 'n' }, ctrl, .Ask { question: .New })

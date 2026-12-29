@@ -113,9 +113,9 @@ test "search finds the words of a drawing and not its packed part, and replacing
         provide { save.Notes.Disk("/e", "/b") } {
             let s = easel_desk("See one")
             settle_all(mut s)
-            assert s.books.docs.any({ d => d.path == "p.excalidraw.md" && d.low.contains("see [[other]]") && !d.low.contains("compressed") })
             let before = on_disk("/e/p.excalidraw.md")
             sweep(mut s, .Words, "See", "Look at")
+            assert s.books.docs.any({ d => d.path == "p.excalidraw.md" && d.low.contains("see [[other]]") && !d.low.contains("compressed") })
             assert s.sweep.odd.contains("p.excalidraw.md")
             ask_and_wait(mut s, .Sweep { act: .Go })
             assert on_disk("/e/n.md") is .Some(t) && t == "Look at one"
@@ -134,6 +134,183 @@ test "a new name for a note changes the words of a drawing, and no byte of its p
             assert on_disk("/e/new.md") is .Some(_)
             assert on_disk("/e/p.excalidraw.md") is .Some(t) && t == drawn_note(ART).replace("See [[other]]", "See [[new]]")
             assert on_disk("/e/d.excalidraw") is .Some(u) && u == ART
+        }
+    }
+}
+
+priv fn drawing_desk(path: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let s = easel_desk("text")
+    s.open(path, "", false)
+    load_all(mut s)
+    tell(mut s, .Sketch { act: .Edit })
+    s
+}
+
+/// Pulls the pointer from one point of the drawing to another.
+priv fn drag(mut s: State, x: f32, y: f32, to_x: f32, to_y: f32) needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (w, h) = s.canvas_room(s.right)
+    let cam = s.pane.easel.cam
+    let (p, q) = (cam.shown(canvas.Spot { x, y }, w, h), cam.shown(canvas.Spot { x: to_x, y: to_y }, w, h))
+    tell(mut s, .Sketch { act: .Down { x: p.x, y: p.y } })
+    if p != q {
+        tell(mut s, .Sketch { act: .Move { x: (p.x + q.x) / 2.0, y: (p.y + q.y) / 2.0 } })
+        tell(mut s, .Sketch { act: .Move { x: q.x, y: q.y } })
+    }
+    tell(mut s, .Sketch { act: .Up { tab: false } })
+    drawn_now(mut s)
+}
+
+/// Makes the changes, and saves.
+priv fn drawn_now(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let _ = s.run_sketches()
+    for d in mut s.drafts { if d.due_ns > 0 { d.due_ns = 1 } }
+    tell(mut s, .Sketch { act: .Leave })
+}
+
+priv fn art_of(s: State) -> view sketch.Sketch from { s } {
+    let i = s.pics.scene_at(s.path()) ?? 0
+    s.pics.scenes[i].art
+}
+
+priv fn read_back(path: str) -> sketch.Sketch needs { std.sys.Fs } {
+    match sketch.read(on_disk("/e/$path") ?? "", path.ends_with(".md")) { .Ok(a) => move a, .Err(_) => sketch.Sketch { holder: sketch.Holder { src: "", json: "" } } }
+}
+
+test "without the button nothing in a drawing can be moved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            s.open("d.excalidraw", "", false)
+            load_all(mut s)
+            drag(mut s, 60.0, 70.0, 160.0, 170.0)
+            tell(mut s, .Sketch { act: .Delete })
+            drawn_now(mut s)
+            assert on_disk("/e/d.excalidraw") is .Some(t) && t == ART && s.drafts.find_index({ d => d.path == "d.excalidraw" }) is .None
+        }
+    }
+}
+
+test "things are moved, pulled, painted, deleted and brought back, each with one undo" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for path in ["d.excalidraw", "p.excalidraw.md"] {
+                let s = drawing_desk(path)
+                let before = on_disk("/e/$path") ?? ""
+                drag(mut s, 2.0, 100.0, 52.0, 130.0)
+                let a = read_back(path)
+                assert a.elements.len() == 3 && std.f32.abs(a.elements[0].at.x - 50.0) < 0.1 && std.f32.abs(a.elements[0].at.y - 30.0) < 0.1
+                assert a.elements[1].at.x == 40.0 && (on_disk("/e/$path") ?? "").contains("later") == (path == "d.excalidraw")
+                // The corner makes it larger.
+                drag(mut s, 450.0, 230.0, 500.0, 280.0)
+                assert std.f32.abs(read_back(path).elements[0].at.w - 450.0) < 0.1
+                tell(mut s, .Sketch { act: .Ink { ink: "#e03131" } })
+                drawn_now(mut s)
+                assert read_back(path).elements[0].ink.rgb == 0xe03131
+                tell(mut s, .Sketch { act: .Delete })
+                drawn_now(mut s)
+                assert read_back(path).elements.len() == 2 && art_of(s).elements.len() == 2
+                for want in [3u64, 3, 3, 3] {
+                    tell(mut s, .Sketch { act: .Undo })
+                    drawn_now(mut s)
+                    assert art_of(s).elements.len() == want
+                }
+                assert on_disk("/e/$path") == .Some(before.clone())
+                tell(mut s, .Sketch { act: .Undo })
+                drawn_now(mut s)
+                assert on_disk("/e/$path") == .Some(before.clone())
+                for _ in 0..4 { tell(mut s, .Sketch { act: .Redo }) }
+                drawn_now(mut s)
+                assert read_back(path).elements.len() == 2
+            }
+        }
+    }
+}
+
+test "new shapes, strokes and words" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = drawing_desk("p.excalidraw.md")
+            for tool in [SketchTool.Box, .Ellipse, .Arrow, .Pen] {
+                tell(mut s, .Sketch { act: .Take { tool } })
+                drag(mut s, 450.0, 150.0, 520.0, 190.0)
+            }
+            let a = read_back("p.excalidraw.md")
+            assert a.elements.len() == 7 && a.elements[3].kind is .Box && a.elements[4].kind is .Ellipse && a.elements[5].kind is .Arrow && a.elements[6].kind is .Pen
+            assert a.elements[5].end is .Some(.Arrow) && a.elements[6].points.len() == 3
+            // Too small to be meant.
+            tell(mut s, .Sketch { act: .Take { tool: .Box } })
+            drag(mut s, 450.0, 150.0, 450.0, 150.0)
+            assert read_back("p.excalidraw.md").elements.len() == 7
+            tell(mut s, .Sketch { act: .Take { tool: .Text } })
+            drag(mut s, 450.0, 20.0, 450.0, 20.0)
+            assert s.ask.on is .Some(.DrawWords { .. })
+            tell(mut s, .AskType { text: "50 %% off" })
+            tell(mut s, .AskEnter)
+            assert !s.ask.trouble.is_empty()
+            tell(mut s, .AskType { text: "Peas" })
+            tell(mut s, .AskEnter)
+            drawn_now(mut s)
+            let b = read_back("p.excalidraw.md")
+            assert s.ask.on is .None && b.elements.len() == 8 && b.elements[7].text == "Peas" && b.holder.packed
+            assert (on_disk("/e/p.excalidraw.md") ?? "").contains("See [[other]] ^b\n\nPeas ^${b.elements[7].id}") || (on_disk("/e/p.excalidraw.md") ?? "").contains("Peas ^${b.elements[7].id}")
+        }
+    }
+}
+
+test "another program's version is never written over" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = drawing_desk("d.excalidraw")
+            // It changed before our first change: that one is left out, and the new version is shown.
+            let other = ART.replace("\"width\":400", "\"width\":380")
+            put("/e/d.excalidraw", other)
+            drag(mut s, 2.0, 100.0, 52.0, 130.0)
+            assert on_disk("/e/d.excalidraw") == .Some(other.clone()) && !s.notice.is_empty() && art_of(s).elements[0].at.w == 380.0
+            // It changes after ours, and before ours is saved.
+            tell(mut s, .Sketch { act: .Edit })
+            tell(mut s, .Sketch { act: .Edit })
+            drag(mut s, 2.0, 100.0, 52.0, 130.0)
+            let mine = on_disk("/e/d.excalidraw") ?? ""
+            assert mine != other
+            let theirs = mine.replace("\"width\":380", "\"width\":300")
+            tell(mut s, .Sketch { act: .Ink { ink: "#1971c2" } })
+            put("/e/d.excalidraw", theirs)
+            drawn_now(mut s)
+            assert on_disk("/e/d.excalidraw") == .Some(theirs.clone())
+            if s.open_clash() is .Some(_) {
+                tell(mut s, .Settle { choice: .Both })
+                assert on_disk("/e/d.excalidraw") == .Some(theirs.clone()) && on_disk("/e/d (my version).excalidraw") is .Some(_)
+            }
+        }
+    }
+}
+
+test "a new drawing is made and drawn in, and a large or damaged one is not changed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            tell(mut s, .Ask { question: .NewDrawing })
+            tell(mut s, .AskType { text: "New one" })
+            tell(mut s, .AskEnter)
+            assert s.notice == "" && s.ask.trouble == ""
+            load_all(mut s)
+            assert s.path() == "New one.excalidraw.md" && s.pane.easel.edit
+            tell(mut s, .Sketch { act: .Take { tool: .Ellipse } })
+            drag(mut s, 0.0, 0.0, 100.0, 60.0)
+            assert read_back("New one.excalidraw.md").elements.len() == 1
+            put("/e/bad.excalidraw", "{\"elements\":[")
+            let big = "{\"elements\":["
+            for i in 0..2100 { big.push("${if i > 0 { "," } else { "" }}{\"id\":\"e$i\",\"type\":\"rectangle\",\"x\":$i,\"y\":0,\"width\":5,\"height\":5}") }
+            big.push("]}")
+            put("/e/big.excalidraw", big)
+            s.refresh(vault.list_all("/e"))
+            for path in ["bad.excalidraw", "big.excalidraw"] {
+                s.open(path, "", false)
+                load_all(mut s)
+                s.notice = ""
+                tell(mut s, .Sketch { act: .Edit })
+                assert !s.pane.easel.edit && !s.notice.is_empty()
+            }
         }
     }
 }

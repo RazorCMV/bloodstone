@@ -20,7 +20,7 @@ fn is_drawn_note(path: str) -> bool { std.text.lower(path).ends_with(DRAWN_NOTE)
 fn link_name(path: str) -> str { if is_drawn_note(path) { path[0..path.len() - 3].clone() } else { without_ending(path) } }
 
 /// A path without `.md` or another ending that the app knows.
-fn without_ending(path: str) -> str { path[0..path.len() - (if is_drawn_note(path) { DRAWN_NOTE } else { save.ending(path) ?? match sheet_of(path) { .Base => ".base", .Sketch => ".excalidraw", _ => "" } }).len()].clone() }
+fn without_ending(path: str) -> str { path[0..path.len() - (if is_drawn_note(path) { DRAWN_NOTE } else { save.ending(path) ?? if sheet_of(path) is .Base { ".base" } else { "" } }).len()].clone() }
 
 /// Everything a tab can show: the notes, and then the others.
 fn State.openable(s: State) -> Vec<str> {

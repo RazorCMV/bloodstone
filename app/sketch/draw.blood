@@ -25,8 +25,13 @@ priv fn sketch_ground(c: Scene, look: theme.Theme) -> u32 {
     if is_dark(look) { g.dark().rgb } else { g.rgb }
 }
 
+/// What the pointer moves, and how far, in points of the drawing.
+struct Going { who: Vec<u64> = [], x: f32 = 0.0, y: f32 = 0.0 }
+
+priv fn Going.lens(g: Going, n: u64, l: Lens) -> Lens { if g.who.contains(n) { Lens { x: l.x + g.x * l.z, y: l.y + g.y * l.z, ..l } } else { l } }
+
 /// Paints what can be seen of a drawing.
-fn draw_scene(s: State, c: Scene, place: str, l: Lens, mut v: ui.View<Msg>) {
+fn draw_scene(s: State, c: Scene, place: str, l: Lens, going: Going, mut v: ui.View<Msg>) {
     let look = s.look
     let dark = is_dark(look)
     let ground = sketch_ground(c, look)
@@ -53,13 +58,13 @@ fn draw_scene(s: State, c: Scene, place: str, l: Lens, mut v: ui.View<Msg>) {
                 let on = window_on(part, l.w, l.h).seen
                 let mine = Lens { x: l.x - on.x, y: l.y - on.y, z: l.z, w: on.w, h: on.h }
                 let tris: Vec<ui.engine.TriInst> = []
-                for n in here[k..last] { cut_tris(c, cut.parts[n], n, mine, dark, ground, mut tris) }
+                for n in here[k..last] { cut_tris(c, cut.parts[n], n, going.lens(n, mine), dark, ground, mut tris) }
                 let style = if frame is .Some(_) { v.style(ui.Style { clip_children: true }) } else { ui.StyleId.none() }
                 v.stack("s$from-$k", around(on)) { mut v => v.stack("on", within(on, style)) { mut v => v.tris(tris) } }
                 k = last
             }
-            for n in here { if c.art.elements[n].kind is .Picture { draw_sketch_picture(s, c, n, l, mut v) } }
-            v.stack("t$from", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => for n in here { draw_sketch_words(s, c, n, l, dark, mut v) } }
+            for n in here { if c.art.elements[n].kind is .Picture { draw_sketch_picture(s, c, n, going.lens(n, l), mut v) } }
+            v.stack("t$from", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => for n in here { draw_sketch_words(s, c, n, going.lens(n, l), dark, mut v) } }
         }
         from = end
     }
@@ -223,16 +228,20 @@ fn draw_sketch(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     v.stack("sketch", ui.Box { w: .Fixed(w), h: .Fixed(h), style: whole }) { mut v =>
         let path = p.path()
         let trouble = s.pics.scene_trouble(path)
-        if !trouble.is_empty() {
-            let bad = s.pics.scene_at(path) is .Some(i) && !s.pics.scenes[i].why.is_empty()
-            draw_canvas_words(trouble, if bad { "The file was left as it is." } else { "" }, w, h, s.look, mut v)
-            return
+        if !trouble.is_empty() && !p.easel.edit {
+            let (bad, empty) = match s.pics.scene_at(path) { .Some(i) => (!s.pics.scenes[i].why.is_empty(), s.pics.scenes[i].why.is_empty()), .None => (false, false) }
+            draw_canvas_words(trouble, if bad { "The file was left as it is." } else if empty && s.may_edit { keys("Press Ctrl+E to draw.") } else { "" }, w, h, s.look, mut v)
+            if !empty { return }
         }
         let c = s.pics.scenes.get_view(s.pics.scene_at(path) ?? 0) ?? return
         if p.easel.placed != path { return }
         let cam = p.easel.cam
-        draw_scene(s, c, if right { "r" } else { "l" }, Lens { x: w / 2.0 - cam.x * cam.scale, y: h / 2.0 - cam.y * cam.scale, z: cam.scale, w, h }, mut v)
+        let l = Lens { x: w / 2.0 - cam.x * cam.scale, y: h / 2.0 - cam.y * cam.scale, z: cam.scale, w, h }
+        let going = match p.easel.grip { .Things { from, to } if p.easel.moved => Going { who: p.easel.chosen(c), x: to.x - from.x, y: to.y - from.y }, _ => Going {} }
+        draw_scene(s, c, if right { "r" } else { "l" }, l, going, mut v)
+        if p.easel.edit { draw_sketch_hand(s, p, c, l, going, mut v) }
         draw_sketch_bar(s, p, c, w, h, mut v)
+        if p.easel.edit { draw_sketch_tools(s, p, w, mut v) }
     }
 }
 
@@ -245,6 +254,7 @@ priv fn draw_sketch_bar(s: State, p: Pane, c: Scene, w: f32, h: f32, mut v: ui.V
     let words = if p.easel.over is .Some(n) && n < c.art.elements.len() { "Opens ${bare_link(link_of(c.art.elements[n]))}" } else { c.lacks.clone() }
     let tools: Vec<(str, f32, SketchAct)> = [("–", 28.0, .Grow { by: 0.8 }), ("${(p.easel.cam.scale * 100.0).round().to_u64()}%", 50.0, .Fit), ("+", 28.0, .Grow { by: 1.25 })]
     if !slim { tools.push(("Show all", 72.0, .Fit)) }
+    if s.may_edit { tools.push((if p.easel.edit { "Done" } else { "Edit" }, 48.0, .Edit)) }
     let all: f32 = 0.0
     for (_, wide, _) in tools { all += wide }
     let y = h - line - 2.0 * pad - look.space.sidebar_pad
@@ -288,7 +298,7 @@ fn draw_sketch_block(s: State, p: Pane, b: note.Block, block: u64, at: ui.Rect, 
             } else if s.pics.scenes.get_view(s.pics.scene_at(t.name) ?? 0) is .Some(c) {
                 let part = c.part(t.part)
                 let z = w / std.num.max(part.w, 1.0)
-                draw_scene(s, c, "${place_of(p)}$block", Lens { x: -part.x * z, y: -part.y * z, z, w, h }, mut v)
+                draw_scene(s, c, "${place_of(p)}$block", Lens { x: -part.x * z, y: -part.y * z, z, w, h }, Going {}, mut v)
             }
         }
         v.on_input() { move e =>
@@ -298,5 +308,67 @@ fn draw_sketch_block(s: State, p: Pane, b: note.Block, block: u64, at: ui.Rect, 
                 _ => .Pass
             }
         }
+    }
+}
+
+/// What is chosen, and what the pointer is drawing.
+priv fn draw_sketch_hand(s: State, p: Pane, c: Scene, l: Lens, going: Going, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = rgb(look.color.blue)
+    let picks = p.easel.chosen(c)
+    if p.easel.drawn_so_far() is .Some(new) {
+        let dark = is_dark(look)
+        let ink = shown_ink(sketch.ink_of(new.ink) ?? sketch.Ink {}, dark, 1.0)
+        let tris: Vec<ui.engine.TriInst> = []
+        for m in new.preview(l.z) { put_tris(m.tris, l, ink, false, mut tris) }
+        v.stack("new", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => v.tris(tris) }
+    }
+    v.stack("chosen", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v =>
+        if c.room_of(picks) is .Some(a) {
+            let at = going_rect(l, a, going)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x - 5.0, y: at.y - 5.0, w: at.w + 10.0, h: at.h + 10.0 }, fill: ui.Color.clear(), radius: look.space.row_corner, border_w: look.space.rule, border_color: line })
+        }
+        if c.corner_of(picks) is .Some(a) && !p.easel.moved {
+            let at = l.rect(a)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x + at.w - 1.0, y: at.y + at.h - 1.0, w: 11.0, h: 11.0 }, fill: rgb(look.color.ground), radius: 3.0, border_w: 1.5, border_color: line })
+        }
+        if p.easel.grip is .Corner { was, to } && p.easel.moved {
+            let even = picks.any({ n => c.art.elements[n].kind is .Picture })
+            let _ = v.paint_rect(ui.PaintRect { at: l.rect(pulled(was, to, even)), fill: ui.Color.clear(), border_w: 1.5, border_color: line })
+        }
+    }
+}
+
+priv fn going_rect(l: Lens, a: sketch.Area, g: Going) -> ui.Rect { l.rect(sketch.Area { x: a.x + g.x, y: a.y + g.y, ..a }) }
+
+/// The tools, colours and widths, above the drawing. In a narrow window they take two lines.
+priv fn draw_sketch_tools(s: State, p: Pane, w: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let line = look.text.small.line
+    let pad: f32 = 6.0
+    let tools: Vec<(str, f32, SketchTool)> = [("Choose", 56.0, .Choose), ("Pen", 36.0, .Pen), ("Box", 36.0, .Box), ("Ellipse", 54.0, .Ellipse), ("Arrow", 48.0, .Arrow), ("Words", 50.0, .Text)]
+    let first: f32 = 0.0
+    for (_, wide, _) in tools { first += wide }
+    let inks: f32 = 24.0 * sketch.INKS.len.to_f32()
+    let second: f32 = inks + 3.0 * 46.0 + 12.0
+    let one = first + second + 2.0 * pad <= w - 16.0
+    let box = ui.Rect { x: std.num.max((w - (if one { first + second } else { std.num.max(first, second) }) - 2.0 * pad) / 2.0, 0.0), y: look.space.sidebar_pad, w: (if one { first + second } else { std.num.max(first, second) }) + 2.0 * pad, h: (if one { line } else { 2.0 * line + pad }) + 2.0 * pad }
+    v.stack("tools", around(box)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.corner, bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)), pad: ui.Insets.all(pad) })
+        v.stack("in", within(box, style)) { mut v =>
+            v.row("a", ui.Box { w: .Fixed(first), h: .Fixed(line) }) { mut v => for (label, wide, tool) in tools { draw_tool(label, label, wide, p.easel.tool == tool, look, mut v, .Sketch { act: .Take { tool } }) } }
+            v.row("b", ui.Box { w: .Fill, h: .Fixed(if one { line } else { 2.0 * line + pad }), pad: ui.Insets { left: if one { first + 12.0 } else { 0.0 }, top: if one { 0.0 } else { line + pad } } }) { mut v =>
+                for ink in sketch.INKS {
+                    v.stack(ink, ui.Box { w: .Fixed(24.0), h: .Fixed(line) }) { mut v =>
+                        let on = p.easel.ink == ink
+                        let r: f32 = if on { 9.0 } else { 7.0 }
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 12.0 - r, y: line / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, fill: shown_ink(sketch.ink_of(ink) ?? sketch.Ink {}, is_dark(look), 1.0), radius: r, border_w: if on { 2.0 } else { 0.0 }, border_color: rgb(look.color.muted) })
+                        v.on_click(.Sketch { act: .Ink { ink: ink.clone() } })
+                    }
+                }
+                for (label, width) in SKETCH_WIDTHS { draw_tool(label, label, 46.0, p.easel.width == width, look, mut v, .Sketch { act: .Width { width } }) }
+            }
+        }
+        v.on_input() { move e => if e.kind is .Down { .. } | .Up { .. } | .Move { .Take } else { .Pass } }
     }
 }

@@ -152,7 +152,7 @@ priv fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.
 }
 
 /// The draft of a note that a cell changes. It is made when there is none, and hears first what is on disk.
-priv fn State.draft_for(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
+fn State.draft_for(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
     let src = match vault.read_note(s.lib.root, path) {
         .Ok(t) => t
         .Err(why) => {

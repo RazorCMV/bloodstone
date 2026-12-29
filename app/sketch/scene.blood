@@ -140,9 +140,9 @@ fn State.picture_in(s: State, scene: Scene, n: u64) -> Result<str, str> {
     let what = match from {
         .Web { .. } => return .Err("Pictures from the web are not loaded.")
         .Formula { text } => return .Err(text.clone())
-        .Data { kind, .. } => {
+        .Data { kind, from: a, to: b } => {
             let end = if kind.contains("svg") { ".svg" } else { ".png" }
-            "data\n${scene.path}\n${e.file}$end\n${scene.print.1}"
+            "data\n${scene.path}\n${e.file}$end\n${b - a}"
         }
         .Link { target } => {
             let t = index.split_target(target)
