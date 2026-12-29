@@ -22,6 +22,9 @@ pub struct Piece { tone: Tone, share: f32 = 1.0, form: Form }
 /// `room` is where something of it can be seen.
 pub struct Shape { pieces: Vec<Piece> = [], room: Area = Area {} }
 
+/// About so many points are made for one element, however long it is. A longer line has fewer bends and shakes less.
+const MOST_MADE: u64 = 24_000
+
 const TURN: f32 = 6.2831853
 
 priv struct Dice { state: u64 }
@@ -62,10 +65,13 @@ pub fn room_of(points: Vec<Pt>) -> Area {
 /// Into how many straight parts a bend of this length is cut, when one point of the drawing is `fine` points of the screen.
 priv fn parts(long: f32, fine: f32) -> u64 { std.num.clamp(std.f32.sqrt(long * fine) * 0.7, 1.0, 40.0).to_u64() + 1 }
 
+/// Into how many pieces each of `n` parts may be cut.
+priv fn each_of(n: u64) -> u64 { std.num.max(MOST_MADE / std.num.max(n, 1), 1) }
+
 /// Adds a bend from the last point to `b`, with its two handles.
-priv fn bend(mut out: Vec<Pt>, p: Pt, q: Pt, b: Pt, fine: f32) {
+priv fn bend(mut out: Vec<Pt>, p: Pt, q: Pt, b: Pt, fine: f32, most: u64 = 41) {
     let a = out[out.len() - 1]
-    let n = parts(a.far(p) + p.far(q) + q.far(b), fine)
+    let n = std.num.min(parts(a.far(p) + p.far(q) + q.far(b), fine), most)
     for i in 1..=n {
         let t = i.to_f32() / n.to_f32()
         let u = 1.0 - t
@@ -135,7 +141,7 @@ priv fn way(e: Element, fine: f32) -> Vec<Pt> {
             }
             let (a, b) = (p[i].to(p[i - 1], r / p[i].far(p[i - 1])), p[i].to(p[i + 1], r / p[i].far(p[i + 1])))
             out.push(a)
-            bend(mut out, a.to(p[i], 0.6667), b.to(p[i], 0.6667), b, fine)
+            bend(mut out, a.to(p[i], 0.6667), b.to(p[i], 0.6667), b, fine, each_of(n))
         }
         out.push(p[n - 1])
         return out
@@ -144,7 +150,7 @@ priv fn way(e: Element, fine: f32) -> Vec<Pt> {
     for i in 0..n - 1 {
         let before = if i == 0 { p[0] } else { p[i - 1] }
         let after = if i + 2 < n { p[i + 2] } else { p[n - 1] }
-        bend(mut out, p[i].plus(p[i + 1].less(before).by(0.16667)), p[i + 1].less(after.less(p[i]).by(0.16667)), p[i + 1], fine)
+        bend(mut out, p[i].plus(p[i + 1].less(before).by(0.16667)), p[i + 1].less(after.less(p[i]).by(0.16667)), p[i + 1], fine, each_of(n))
     }
     out
 }
@@ -152,8 +158,8 @@ priv fn way(e: Element, fine: f32) -> Vec<Pt> {
 /// How far apart the places are where a line changes its mind.
 const KNOTS: f32 = 48.0
 
-/// The same way, drawn by hand.
-priv fn wobbled(points: Vec<Pt>, amount: f32, fine: f32, mut dice: Dice) -> Vec<Pt> {
+/// The same way, drawn by hand. `of` is how many points the element has in all its ways.
+priv fn wobbled(points: Vec<Pt>, amount: f32, fine: f32, mut dice: Dice, of: u64 = 0) -> Vec<Pt> {
     if amount <= 0.0 || points.len() < 2 { return points.clone() }
     let long: f32 = 0.0
     for i in 1..points.len() { long += points[i].far(points[i - 1]) }
@@ -168,7 +174,7 @@ priv fn wobbled(points: Vec<Pt>, amount: f32, fine: f32, mut dice: Dice) -> Vec<
     for i in 0..points.len() {
         let (a, b) = (if i == 0 { points[0] } else { points[i - 1] }, points[i])
         let part = a.far(b)
-        let n = if i == 0 { 1 } else { std.num.clamp(part / step, 0.0, 600.0).to_u64() + 1 }
+        let n = if i == 0 { 1 } else { std.num.min(std.num.clamp(part / step, 0.0, 600.0).to_u64() + 1, each_of(std.num.max(points.len(), of))) }
         for k in 1..=n {
             let share = k.to_f32() / n.to_f32()
             let at = std.num.clamp((done + part * share) / long, 0.0, 1.0) * knots.to_f32()
@@ -192,7 +198,7 @@ priv fn Shape.dashes(mut s: Shape, points: Vec<Pt>, width: f32, on: f32, off: f3
     let long: f32 = 0.0
     for i in 1..points.len() { long += points[i].far(points[i - 1]) }
     // Dashes that nobody could tell apart are one faint line.
-    if off * fine < 2.0 || long / (on + off) > 3000.0 {
+    if off * fine < 2.0 || long / (on + off) > 3000.0 || s.pieces.len() > 3000 {
         s.stroke(points, width, false, .Ink, (on + width) / (on + off))
         return
     }
@@ -220,21 +226,21 @@ priv fn Shape.dashes(mut s: Shape, points: Vec<Pt>, width: f32, on: f32, off: f3
 }
 
 /// Draws one way with the element's own line, once or twice as a hand would.
-priv fn Shape.draw(mut s: Shape, e: Element, points: Vec<Pt>, closed: bool, fine: f32, mut dice: Dice) {
+priv fn Shape.draw(mut s: Shape, e: Element, points: Vec<Pt>, closed: bool, fine: f32, mut dice: Dice, of: u64 = 0) {
     if e.ink.alpha <= 0.0 { return }
     let amount = e.rough * 1.1
     if !(e.dash is .Solid) {
         let (on, off) = if e.dash is .Dashed { (8.0f32, 8.0 + e.width) } else { (1.5f32, 6.0 + e.width) }
-        s.dashes(wobbled(points, amount, fine, mut dice), e.width, on, off, fine)
+        s.dashes(wobbled(points, amount, fine, mut dice, of), e.width, on, off, fine)
         return
     }
     if amount <= 0.0 {
         s.stroke(points, e.width, closed)
         return
     }
-    s.stroke(wobbled(points, amount, fine, mut dice), e.width, false)
+    s.stroke(wobbled(points, amount, fine, mut dice, of), e.width, false)
     // From afar the two lines are one. What is seen through would be darker where they meet.
-    if amount * fine > 0.3 && e.opacity * e.ink.alpha > 0.99 { s.stroke(wobbled(points, amount * 1.3, fine, mut dice), e.width, false) }
+    if std.num.max(points.len(), of) < MOST_MADE / 4 && amount * fine > 0.3 && e.opacity * e.ink.alpha > 0.99 { s.stroke(wobbled(points, amount * 1.3, fine, mut dice, of), e.width, false) }
 }
 
 /// Fills a way that ends where it began.
@@ -244,7 +250,10 @@ priv fn Shape.paint(mut s: Shape, e: Element, points: Vec<Pt>, round: bool, fine
     let thin = std.num.max(e.width * 0.7, 0.2)
     let room = room_of(points)
     let lines = (room.w + room.h) / gap
-    let faint = !(e.filling is .Solid) && (gap * fine < 3.0 || lines > 1500.0)
+    // Each side is met by about its length over the gap.
+    let long: f32 = 0.0
+    for i in 1..points.len() { long += points[i].far(points[i - 1]) }
+    let faint = !(e.filling is .Solid) && (gap * fine < 3.0 || lines > 1500.0 || long / gap > (MOST_MADE / 4).to_f32())
     if e.filling is .Solid || faint {
         let tris = if round { fan(points) } else { slabs(points) }
         if !tris.is_empty() { s.pieces.push(Piece { tone: .Fill, share: if !faint { 1.0 } else if e.filling is .Cross { 0.36 } else { 0.2 }, form: .Area { tris } }) }
@@ -274,6 +283,8 @@ priv fn Shape.hatch(mut s: Shape, points: Vec<Pt>, angle: f32, gap: f32, thin: f
         }
     }
     let last: Option<Pt> = .None
+    let ends: u64 = 0
+    for c in cross { ends += c.len() }
     for n in 0..count {
         cross[n].sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
         let y = first + n.to_f32() * gap
@@ -283,7 +294,7 @@ priv fn Shape.hatch(mut s: Shape, points: Vec<Pt>, angle: f32, gap: f32, thin: f
             k += 2
             if a.far(b) < 0.5 { continue }
             if e.filling is .Zigzag && last is .Some(p) && p.far(a) < gap * 3.0 { s.stroke([p, a], thin, false, .Fill) }
-            s.stroke(wobbled([a, b], e.rough * 0.7, fine, mut dice), thin, false, .Fill)
+            s.stroke(wobbled([a, b], e.rough * 0.7, fine, mut dice, ends), thin, false, .Fill)
             last = .Some(b)
         }
     }
@@ -517,7 +528,8 @@ pub fn Sketch.shape(s: Sketch, n: u64, fine: f32) -> Shape {
             let loops = e.points.len() > 2 && a.far(b) <= 8.0
             if loops { out.paint(e, line, false, fine, mut dice) }
             let parts: Vec<Vec<Pt>> = [line.clone()]
-            for t in s.labels[n] {
+            // One is usual. Looking for the place of many would take too long.
+            for t in s.labels[n][0..std.num.min(s.labels[n].len(), 2)] {
                 // The words keep their place when the arrow is turned.
                 if s.elements[t].text.trim_view().is_empty() { continue }
                 let box = s.elements[t].at.wider(4.0)
@@ -525,7 +537,9 @@ pub fn Sketch.shape(s: Sketch, n: u64, fine: f32) -> Shape {
                 for p in parts { for q in outside(p, box) { left.push(q.clone()) } }
                 parts = move left
             }
-            for p in parts { if p.len() > 1 { out.draw(e, p, loops && parts.len() == 1, fine, mut dice) } }
+            let of: u64 = 0
+            for p in parts { of += p.len() }
+            for p in parts { if p.len() > 1 { out.draw(e, p, loops && parts.len() == 1, fine, mut dice, of) } }
             if e.ink.alpha > 0.0 && line.len() > 1 {
                 let k = e.points.len()
                 if e.start is .Some(h) { out.head(e, h, line, e.points[0].far(e.points[1]), fine, mut dice) }

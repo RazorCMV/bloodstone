@@ -24,7 +24,15 @@ pub struct Holder {
     words_end: u64 = 0
     /// What the pictures of the drawing are: a name in the drawing, and a link, an address or a formula.
     files: Vec<(str, str)> = []
+    /// Where elements lead. The plugin believes these more than the drawing, because Obsidian changes them when a note gets another name.
+    links: Vec<Linked> = []
+    /// The note has more than one drawing.
+    twice: bool = false
 }
+
+/// A line such as `id: [[Note]]`, in bytes `from` up to `to`.
+@derive(Eq, Show)
+pub struct Linked { id: str, link: str, from: u64, to: u64 }
 
 /// A larger file is not read.
 pub const MOST_BYTES: u64 = 48 * 1024 * 1024
@@ -91,9 +99,11 @@ pub fn open(src: str, is_note: bool) -> Result<Holder, str> {
             words_end = src.len()
         } else if part == "words" && (is_heading(line, "element links") || is_heading(line, "embedded files") || line.trim_view() == "%%") {
             words_end = at
-            part = if is_heading(line, "embedded files") { "files" } else { "" }
-        } else if is_heading(line, "embedded files") { part = "files" }
-        else if part == "files" && starts_heading(line) { part = "" }
+            part = if is_heading(line, "embedded files") { "files" } else if is_heading(line, "element links") { "links" } else { "" }
+        } else if is_heading(line, "element links") { part = "links" }
+        else if is_heading(line, "embedded files") { part = "files" }
+        else if (part == "files" || part == "links") && starts_heading(line) { part = "" }
+        else if part == "links" { if file_in(line) is .Some((id, link)) && link.starts_with("[[") { h.links.push(Linked { id, link, from: at, to: next }) } }
         else if part == "files" { if file_in(line) is .Some(f) { h.files.push(f.clone()) } }
         else if part == "drawing" && line.starts_with("```") {
             let kind = line[3..].trim()
@@ -101,6 +111,7 @@ pub fn open(src: str, is_note: bool) -> Result<Holder, str> {
                 let end = next
                 while end < src.len() && !src[end..].starts_with("```") { end = next_line(src, end) }
                 if end >= src.len() { return .Err("Its drawing ends too early.") }
+                h.twice = block is .Some(_)
                 block = .Some((next, end, kind != "json"))
                 next = next_line(src, end)
             }
@@ -137,6 +148,8 @@ pub fn open(src: str, is_note: bool) -> Result<Holder, str> {
 
 /// A line such as `3f…: [[picture.png]]`.
 priv fn file_in(line: str) -> Option<(str, str)> {
+    // Nobody writes a longer one, and it would be measured for each frame.
+    if line.len() > MOST_WORDS { return .None }
     let i = line.find(":") ?? return .None
     let id = line[0..i].trim()
     if id.len() < 8 || id.contains(" ") { return .None }

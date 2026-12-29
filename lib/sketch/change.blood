@@ -23,6 +23,41 @@ priv fn short(v: f32) -> str {
     if rest == 0 { "$sign${all / 100}" } else if rest % 10 == 0 { "$sign${all / 100}.${rest / 10}" } else { "$sign${all / 100}.${rest / 10}${rest % 10}" }
 }
 
+/// How much a number changes, with two decimals.
+priv fn cents(v: f32) -> f64 { (v.to_f64() * 100.0).round() / 100.0 }
+
+/// A number that was changed a little: it keeps the decimals that it had, up to eight.
+priv fn exact(v: f64) -> str {
+    let n = (std.f64.abs(v) * 100_000_000.0).round().to_u64()
+    let rest = "${100_000_000 + n % 100_000_000}"
+    let end = rest.len()
+    while end > 1 && rest.byte(end - 1) == '0' { end -= 1 }
+    let sign = if v < 0.0 && n > 0 { "-" } else { "" }
+    "$sign${n / 100_000_000}${if end > 1 { "." } else { "" }}${rest[1..end]}"
+}
+
+/// Adds to a number of an element. A number that stays the same keeps its bytes.
+priv fn Sketch.shift(s: Sketch, n: u64, name: str, by: f64, mut out: Vec<index.Edit>) {
+    if by == 0.0 { return }
+    let j = s.item(n)
+    if field(j, name) is .Some(v) && v.kind is .Number { n: old } { canvas.set(s.holder.json, j, name, .Some(exact(old + by)), mut out) }
+}
+
+/// Whether a change of these would touch something that was read only in part. `far` says that it also changes what is tied to them.
+pub fn Sketch.stuck(s: Sketch, picks: Vec<u64>, far: bool) -> bool {
+    let ids = [s.elements[n].id.clone() for n in picks if n < s.elements.len()]
+    for n in picks {
+        let e = s.elements.get_view(n) ?? return true
+        if e.partly { return true }
+        if far && (s.unread.contains(e.id) || e.groups.any({ g => s.unread.contains(g) })) { return true }
+    }
+    if !far { return false }
+    for e in s.elements { if e.partly && (ids.contains(e.from) || ids.contains(e.to) || ids.contains(e.on) || ids.contains(e.frame)) { return true } }
+    // An arrow that leaves takes its name out of the shape it was tied to.
+    for n in picks { for id in [s.elements[n].from.clone(), s.elements[n].to.clone()] { if s.called(id) is .Some(m) && s.elements[m].partly { return true } } }
+    false
+}
+
 priv fn points_text(all: Vec<Pt>) -> str { "[${std.text.join(["[${short(p.x)},${short(p.y)}]" for p in all], ",")}]" }
 
 priv fn Sketch.item(s: Sketch, n: u64) -> view canvas.Json from { s } {
@@ -44,11 +79,15 @@ priv fn in_order(mut all: Vec<index.Edit>) {
     // Two new fields at one place stay in the order in which they came.
     let rows = [(all[i].from, i) for i in 0..all.len()]
     rows.sort_by { a, b => if a.0 != b.0 { std.Ord.cmp(a.0, b.0) } else { std.Ord.cmp(a.1, b.1) } }
-    all = [all[i].clone() for (_, i) in rows]
+    let out: Vec<index.Edit> = []
+    // An element that changes for two reasons counts up only once.
+    for (_, i) in rows { if out.is_empty() || out[out.len() - 1] != all[i] { out.push(all[i].clone()) } }
+    all = move out
 }
 
 /// Whether this can be changed at all here.
 pub fn Sketch.may_change(s: Sketch) -> Result<bool, str> {
+    if s.holder.twice { return .Err("This note holds more than one drawing, so it can only be looked at.") }
     if s.holder.json.len() > MOST_CHANGED || s.holder.src.len() > MOST_CHANGED || s.elements.len() > MOST_CHOSEN_FROM { return .Err("This drawing is too large to change here.") }
     let f = s.root.find("elements") ?? return .Err("This drawing has no list of elements, so it cannot be changed here.")
     if !(s.root.fields[f].value.kind is .List) { return .Err("This drawing has no list of elements, so it cannot be changed here.") }
@@ -120,14 +159,14 @@ pub fn Sketch.may_resize(s: Sketch, n: u64) -> bool {
 
 /// Moves elements. What is written on them comes along, and an arrow that is tied to one of them follows with that end.
 pub fn Sketch.move_by(s: Sketch, picks: Vec<u64>, dx: f32, dy: f32, t: Stamp) -> Vec<index.Edit> {
+    if s.stuck(picks, true) { return [] }
     let out: Vec<index.Edit> = []
     // Shapes that lose an arrow, and which.
     let left: Vec<(u64, str)> = []
     for n in picks {
         let j = s.item(n)
-        let (x, y) = (j.number("x") ?? 0.0, j.number("y") ?? 0.0)
-        canvas.set(s.holder.json, j, "x", .Some(short(x + dx)), mut out)
-        canvas.set(s.holder.json, j, "y", .Some(short(y + dy)), mut out)
+        s.shift(n, "x", cents(dx), mut out)
+        s.shift(n, "y", cents(dy), mut out)
         let e = s.elements.get_view(n) ?? continue
         // An arrow that is taken away from what it was tied to is tied to it no more.
         for (name, to) in [("startBinding", e.from.clone()), ("endBinding", e.to.clone())] {
@@ -163,42 +202,63 @@ priv fn Sketch.follow(s: Sketch, picks: Vec<u64>, mut out: Vec<index.Edit>, t: S
         let (a, b) = (s.called(e.from), s.called(e.to))
         let (pull_a, pull_b) = (a is .Some(m) && picks.contains(m), b is .Some(m) && picks.contains(m))
         if !pull_a && !pull_b { continue }
-        let all = [Pt { x: e.at.x + p.x, y: e.at.y + p.y } for p in e.points]
-        let last = all.len() - 1
-        let was = [all[0], all[last]]
-        if pull_a { all[0] = f.of(all[0]) }
-        if pull_b { all[last] = f.of(all[last]) }
-        let (first, r) = (all[0], room_of(all))
-        let j = s.item(n)
-        canvas.set(s.holder.json, j, "x", .Some(short(first.x)), mut out)
-        canvas.set(s.holder.json, j, "y", .Some(short(first.y)), mut out)
-        canvas.set(s.holder.json, j, "width", .Some(short(r.w)), mut out)
-        canvas.set(s.holder.json, j, "height", .Some(short(r.h)), mut out)
-        canvas.set(s.holder.json, j, "points", .Some(points_text([Pt { x: p.x - first.x, y: p.y - first.y } for p in all])), mut out)
+        let last = e.points.len() - 1
+        let ends = [Pt { x: e.at.x + p.x, y: e.at.y + p.y } for p in [e.points[0], e.points[last]]]
+        let (to_a, to_b) = (f.of(ends[0]), f.of(ends[1]))
+        let (ax, ay) = if pull_a { (cents(to_a.x - ends[0].x), cents(to_a.y - ends[0].y)) } else { (0.0f64, 0.0f64) }
+        let (bx, by) = if pull_b { (cents(to_b.x - ends[1].x), cents(to_b.y - ends[1].y)) } else { (0.0f64, 0.0f64) }
+        s.shift(n, "x", ax, mut out)
+        s.shift(n, "y", ay, mut out)
+        if ax != bx || ay != by {
+            let j = s.item(n)
+            let list = field(j, "points") ?? continue
+            let all: Vec<Pt> = []
+            // Points count from the first one. All that a point holds besides its place stays as it is.
+            for i in 0..list.items.len() {
+                let (dx, dy) = if i == 0 { (0.0f64, 0.0f64) } else if i == last { (bx - ax, by - ay) } else { (-ax, -ay) }
+                all.push(Pt { x: e.points[i].x + dx.to_f32(), y: e.points[i].y + dy.to_f32() })
+                for k in 0..2 {
+                    let d = if k == 0 { dx } else { dy }
+                    if d != 0.0 && list.items[i].items[k].kind is .Number { n: old } { out.push(index.Edit { from: list.items[i].items[k].from, to: list.items[i].items[k].to, text: exact(old + d) }) }
+                }
+            }
+            let r = room_of(all)
+            canvas.set(s.holder.json, j, "width", .Some(short(r.w)), mut out)
+            canvas.set(s.holder.json, j, "height", .Some(short(r.h)), mut out)
+        }
         s.stamp(n, t, mut out)
         // Its words stay in the middle.
-        let (mx, my) = ((all[0].x - was[0].x + all[last].x - was[1].x) / 2.0, (all[0].y - was[0].y + all[last].y - was[1].y) / 2.0)
         for w in s.labels[n] {
             if picks.contains(w) { continue }
-            canvas.set(s.holder.json, s.item(w), "x", .Some(short(s.elements[w].at.x + mx)), mut out)
-            canvas.set(s.holder.json, s.item(w), "y", .Some(short(s.elements[w].at.y + my)), mut out)
+            s.shift(w, "x", ((ax + bx) * 50.0).round() / 100.0, mut out)
+            s.shift(w, "y", ((ay + by) * 50.0).round() / 100.0, mut out)
             s.stamp(w, t, mut out)
         }
     }
 }
 
+/// An element and the words on it.
+pub fn Sketch.with_words(s: Sketch, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = [n]
+    for w in s.labels[n] { out.push(w) }
+    out
+}
+
+/// Whether one of these is where numbers are no longer written.
+priv fn is_far(all: Vec<f32>) -> bool { all.any({ v => std.f32.abs(v) > 900_000.0 }) }
+
 /// Gives a shape another size. Its words stay in its middle.
 pub fn Sketch.resize(s: Sketch, n: u64, to: Area, t: Stamp) -> Vec<index.Edit> {
-    if !s.may_resize(n) || to.w < 1.0 || to.h < 1.0 { return [] }
+    if !s.may_resize(n) || to.w < 1.0 || to.h < 1.0 || is_far([to.x, to.y, to.right(), to.bottom()]) || s.stuck(s.with_words(n), true) { return [] }
     let was = s.elements[n].at
     let out: Vec<index.Edit> = []
     let j = s.item(n)
-    for (name, v) in [("x", to.x), ("y", to.y), ("width", to.w), ("height", to.h)] { canvas.set(s.holder.json, j, name, .Some(short(v)), mut out) }
+    for (name, v) in [("x", to.x), ("y", to.y), ("width", to.w), ("height", to.h)] { if j.number(name) != .Some(v) { canvas.set(s.holder.json, j, name, .Some(short(v)), mut out) } }
     s.stamp(n, t, mut out)
     let (a, b) = (was.middle(), to.middle())
     for w in s.labels[n] {
-        canvas.set(s.holder.json, s.item(w), "x", .Some(short(s.elements[w].at.x + b.x - a.x)), mut out)
-        canvas.set(s.holder.json, s.item(w), "y", .Some(short(s.elements[w].at.y + b.y - a.y)), mut out)
+        s.shift(w, "x", cents(b.x - a.x), mut out)
+        s.shift(w, "y", cents(b.y - a.y), mut out)
         s.stamp(w, t, mut out)
     }
     let (kx, ky) = (to.w / was.w, to.h / was.h)
@@ -217,6 +277,7 @@ priv fn Sketch.forget(s: Sketch, n: u64, ids: Vec<str>, mut out: Vec<index.Edit>
 /// Takes elements out of the drawing, and every mention of them. The second list is for the file: their words in the note.
 pub fn Sketch.remove(s: Sketch, picks: Vec<u64>, t: Stamp) -> (Vec<index.Edit>, Vec<index.Edit>) {
     let f = s.root.find("elements") ?? return ([], [])
+    if s.stuck(picks, true) { return ([], []) }
     let all = s.root.fields[f].value.items
     let gone = [false for _ in all]
     for n in picks { gone[s.elements[n].item] = true }
@@ -247,11 +308,14 @@ pub fn Sketch.remove(s: Sketch, picks: Vec<u64>, t: Stamp) -> (Vec<index.Edit>, 
         }
         words.push(index.Edit { from: w.from, to: end, text: "" })
     }
+    for l in s.holder.links { if ids.contains(l.id) { words.push(index.Edit { from: l.from, to: l.to, text: "" }) } }
+    in_order(mut words)
     (out, words)
 }
 
 /// Gives elements another colour or another width of the line. Words have a colour only.
 pub fn Sketch.paint(s: Sketch, picks: Vec<u64>, ink: Option<str>, width: Option<f32>, t: Stamp) -> Vec<index.Edit> {
+    if s.stuck(picks, false) { return [] }
     let out: Vec<index.Edit> = []
     for n in picks {
         let before = out.len()
@@ -291,6 +355,7 @@ pub fn Sketch.may_say(s: Sketch, text: str) -> Result<bool, str> {
 /// Adds an element on top. The second list is for the file: its words in the note.
 pub fn Sketch.add(s: Sketch, given: New, t: Stamp) -> (Vec<index.Edit>, Vec<index.Edit>) {
     let f = s.root.find("elements") ?? return ([], [])
+    if is_far([given.at.x, given.at.y, given.at.right(), given.at.bottom()]) { return ([], []) }
     let id = s.free_id(t.nonce)
     let name = match given.kind { .Box => "rectangle", .Diamond => "diamond", .Ellipse => "ellipse", .Line => "line", .Arrow => "arrow", .Pen => "freedraw", .Text => "text", _ => return ([], []) }
     let (seed, nonce) = (given.seed & 0x7fffffff, t.nonce & 0x7fffffff)

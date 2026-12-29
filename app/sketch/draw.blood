@@ -85,18 +85,21 @@ priv fn cut_tris(c: Scene, cut: Cut, n: u64, l: Lens, dark: bool, ground: u32, m
     // With all of it in sight, no triangle has to be looked at.
     let on = l.rect(c.rooms[n])
     let whole = on.x >= 0.0 && on.y >= 0.0 && on.x + on.w <= l.w && on.y + on.h <= l.h
+    let left = cut.most
     for m in cut.meshes {
+        if left == 0 { break }
         let ink = match m.tone {
             .Ink => shown_ink(if e.kind is .Frame { frame } else { e.ink }, dark && !(e.kind is .Frame), e.opacity * m.share)
             .Fill => shown_ink(e.fill, dark, e.opacity * m.share)
             .Ground => ui.Color.from_rgb(ground, e.opacity)
         }
-        put_tris(m.tris, l, ink, whole, mut out)
+        put_tris(m.tris[0..std.num.min(left, m.tris.len())], l, ink, whole, mut out)
+        left -= std.num.min(left, m.tris.len())
     }
-    if c.leaning.get_view(n) is .Some(tris) { put_tris(tris, l, shown_ink(e.ink, dark, e.opacity), whole, mut out) }
+    if c.leaning.get_view(n) is .Some(tris) { put_tris(tris[0..], l, shown_ink(e.ink, dark, e.opacity), whole, mut out) }
 }
 
-priv fn put_tris(tris: Vec<sketch.Tri>, l: Lens, ink: ui.Color, whole: bool, mut out: Vec<ui.engine.TriInst>) {
+priv fn put_tris(tris: [sketch.Tri], l: Lens, ink: ui.Color, whole: bool, mut out: Vec<ui.engine.TriInst>) {
     // Getting a colour ready takes longer than the rest, so it is done once.
     let like = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ink, 1.0, ui.engine.NO_CLIP, 0)
     for t in tris {
@@ -251,7 +254,7 @@ priv fn draw_sketch_bar(s: State, p: Pane, c: Scene, w: f32, h: f32, mut v: ui.V
     let line = look.text.small.line
     let pad: f32 = 6.0
     let slim = s.is_slim()
-    let words = if p.easel.over is .Some(n) && n < c.art.elements.len() { "Opens ${bare_link(link_of(c.art.elements[n]))}" } else { c.lacks.clone() }
+    let words = if p.easel.over is .Some(n) && n < c.art.elements.len() { "Opens ${bare_link(link_of(c.art.elements[n]))}" } else if c.full { "Not everything here can be shown at once. Zoom in to see more." } else { c.lacks.clone() }
     let tools: Vec<(str, f32, SketchAct)> = [("–", 28.0, .Grow { by: 0.8 }), ("${(p.easel.cam.scale * 100.0).round().to_u64()}%", 50.0, .Fit), ("+", 28.0, .Grow { by: 1.25 })]
     if !slim { tools.push(("Show all", 72.0, .Fit)) }
     if s.may_edit { tools.push((if p.easel.edit { "Done" } else { "Edit" }, 48.0, .Edit)) }
@@ -320,7 +323,7 @@ priv fn draw_sketch_hand(s: State, p: Pane, c: Scene, l: Lens, going: Going, mut
         let dark = is_dark(look)
         let ink = shown_ink(sketch.ink_of(new.ink) ?? sketch.Ink {}, dark, 1.0)
         let tris: Vec<ui.engine.TriInst> = []
-        for m in new.preview(l.z) { put_tris(m.tris, l, ink, false, mut tris) }
+        for m in new.preview(l.z) { put_tris(m.tris[0..], l, ink, false, mut tris) }
         v.stack("new", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v => v.tris(tris) }
     }
     v.stack("chosen", ui.Box { w: .Fixed(l.w), h: .Fixed(l.h) }) { mut v =>

@@ -64,6 +64,8 @@
 - **Drawings:** `lib/sketch` reads Excalidraw files (`holder` finds the drawing in a note, `packed` is LZ-String), turns elements into
   triangles, and gives changes as byte edits (`change`). `app/sketch/scene.blood` reads them on the thread for pictures, `desk.blood` moves
   the view, `hand.blood` changes a drawing through its `Draft`, after reading the result again. `--show near|far|link` and `--check` cover it.
+  What is read only in part is marked `partly` and never changed; a change edits single numbers, and `random_tests` checks that all other
+  bytes stay. One element makes a limited number of triangles (`MOST_MADE`), and one frame a limited area of them (`MOST_BOXES`).
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.

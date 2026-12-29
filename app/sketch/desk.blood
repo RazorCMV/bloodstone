@@ -34,6 +34,7 @@ pub enum SketchAct {
     Move { x: f32, y: f32 }
     Up { tab: bool }
     Leave
+    Cancel
     Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
     Grow { by: f32 }
     Pan { x: f32, y: f32 }
@@ -126,6 +127,13 @@ fn State.act_on_sketch(mut s: State, act: SketchAct) {
             if held is .Some((x, y)) && !s.pane.easel.moved && s.linked_at(path, cam.under(x, y, w, h)) is .Some(n) { s.follow_sketch(path, n, tab) }
         }
         .Leave => { s.pane.easel.over = .None }
+        // The system took the pointer away, so what it held stays as it was.
+        .Cancel => {
+            s.pane.easel.held = .None
+            s.pane.easel.grip = .None
+            s.pane.easel.moved = false
+            s.pane.easel.over = .None
+        }
         .Edit => s.start_drawing(!s.pane.easel.edit)
         .Take { tool } => {
             if !s.pane.easel.edit { s.start_drawing(true) }
@@ -300,7 +308,7 @@ fn Reader.lay_drawings(mut r: Reader, path: str) {
 fn State.scene_came(mut s: State, job: str) {
     let parts = job.split("\n")
     if parts.len() < 6 { return }
-    let path = parts[5].clone()
+    let path = out_of_line(parts[5])
     s.pane.reader.lay_drawings(path)
     if s.peek.on { s.peek.pane.reader.lay_drawings(path) }
     if s.other is .None { return }
@@ -364,7 +372,8 @@ fn sketch_input(s: State, p: Pane, e: ui.InputEvent) -> ui.Reply<Msg> {
         .Down { button: .Left, .. } => .Send(.Sketch { act: .Down { x: e.x, y: e.y, more: e.mods.shift } })
         .Move => .Send(.Sketch { act: .Move { x: e.x, y: e.y } })
         .Up { .. } => .Send(.Sketch { act: .Up { tab: e.mods.cmd } })
-        .Cancel | .Leave => .Send(.Sketch { act: .Leave })
+        .Leave => .Send(.Sketch { act: .Leave })
+        .Cancel => .Send(.Sketch { act: .Cancel })
         .Wheel { dx, dy, .. } => .Send(.Sketch { act: .Wheel { x: e.x, y: e.y, dx, dy, zoom: e.mods.cmd } })
         _ => .Pass
     }

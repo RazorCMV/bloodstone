@@ -1,0 +1,205 @@
+/// Many random drawings, each changed in every way. What a change does not mean must be the same to the byte, and undo gives back the file.
+/// What is allowed to change is worked out here from the JSON alone, and not with the code that makes the changes.
+namespace sketch
+
+priv struct Luck { at: u64 }
+priv fn Luck.next(mut l: Luck, below: u64) -> u64 {
+    l.at = l.at.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    ((l.at >> 33) ^ (l.at >> 45)) % below
+}
+priv fn Luck.one(mut l: Luck, of: Vec<str>) -> str { let i = l.next(of.len()); of[i].clone() }
+
+priv fn Luck.number(mut l: Luck) -> str {
+    let n = l.next(900)
+    match l.next(8) {
+        0 => "$n.${l.next(1000000000)}1234567"
+        1 => "-$n.5"
+        2 => "${n}e0"
+        3 => "$n.000"
+        4 => "-0"
+        5 => "${n}.12345678901234"
+        _ => "$n"
+    }
+}
+
+priv fn Luck.point(mut l: Luck, odd: bool) -> str {
+    if odd && l.next(6) == 0 { return l.one(["null", "[1]", "[2e6,0]", "[\"1\",2]", "{\"x\":1}", "[1e999,2]"]) }
+    let gap = l.one(["", " "])
+    "[${l.number()},$gap${l.number()}${l.one(["", "", ",0.25", ", \"kept\"", ",null"])}]"
+}
+
+/// One element of any kind, with fields in any order, twice, unknown or missing.
+priv fn Luck.element(mut l: Luck, i: u64, all: u64) -> str {
+    let id = if l.next(25) == 0 { "id${l.next(all)}abcd"[0..7].clone() } else { "id${1000 + i}ab" }
+    let other = "id${1000 + l.next(all)}ab"
+    let third = "id${1000 + l.next(all)}ab"
+    let kind = l.one(["rectangle", "diamond", "ellipse", "arrow", "arrow", "arrow", "line", "freedraw", "text", "text", "image", "frame", "hologram"])
+    let f: Vec<str> = ["\"id\":\"$id\"", "\"type\":\"$kind\"", "\"x\":${l.number()}", "\"y\": ${l.number()}"]
+    if l.next(15) != 0 { f.push("\"width\":${l.number()}") }
+    if l.next(15) != 0 { f.push("\"height\":${l.number()}") }
+    if l.next(3) == 0 { f.push("\"angle\":${l.one(["0", "0.5", "1.2345678901234567"])}") }
+    if l.next(2) == 0 { f.push("\"version\":${l.one(["1", "7", "1e3", "2.5", "99999999999999999999", "\"3\""])},\"versionNonce\":123,\"updated\":1") }
+    if l.next(2) == 0 { f.push("\"strokeColor\":\"${l.one(["#1e1e1e", "transparent", "nonsense"])}\", \"strokeWidth\":${l.one(["1", "2.0", "9999", "null"])}") }
+    if l.next(3) == 0 { f.push("\"groupIds\":[\"g${l.next(3)}\", ${l.one(["\"g9\"", "5", "null"])}]") }
+    if l.next(4) == 0 { f.push("\"frameId\":\"$other\"") }
+    if l.next(20) == 0 { f.push("\"isDeleted\":true") }
+    if l.next(2) == 0 { f.push("\"boundElements\":[{\"id\":\"$other\",\"type\":\"arrow\",\"more\":[1, 2]},{\"id\":\"$third\",\"type\":\"text\"}, 7]") }
+    f.push("\"later\":{\"z\":1.50, \"a\":[1,  2],\"x\":\"\\u00e9 😀\\/\"}")
+    if l.next(20) == 0 { f.push("\"x\":${l.number()}") }
+    if kind == "arrow" || kind == "line" || kind == "freedraw" {
+        let odd = l.next(5) == 0
+        let points = [l.point(odd) for _ in 0..2 + l.next(5)]
+        f.push("\"points\":[ ${std.text.join(points, l.one([",", ", ", ",\n"]))}]")
+        if kind == "freedraw" { f.push("\"pressures\":[0.123456789,0.5,3]") } else {
+            f.push("\"startBinding\":${if l.next(3) == 0 { "null" } else { "{\"elementId\":\"$other\",\"focus\":0.10,\"gap\":1}" }}")
+            f.push("\"endBinding\":${if l.next(3) == 0 { "null" } else { "{\"elementId\":\"$third\",\"fixedPoint\":[0.5,  1]}" }}")
+            if l.next(6) == 0 { f.push("\"elbowed\":true") }
+        }
+    }
+    if kind == "text" {
+        f.push("\"text\":\"Words \\u2014 [[Old]]\\n$i\",\"rawText\":\"Words\",\"fontSize\":${l.one(["20", "20.123", "1e9"])}")
+        if l.next(2) == 0 { f.push("\"containerId\":\"$other\"") }
+    }
+    if kind == "image" { f.push("\"fileId\":\"f\",\"scale\":[1,-1],\"crop\":{\"x\":0.333333333333,\"y\":0,\"width\":5,\"height\":5,\"naturalWidth\":9,\"naturalHeight\":9}") }
+    if l.next(40) == 0 { f = [x.clone() for x in f if !x.starts_with("\"y\"")] }
+    for i in 0..f.len() {
+        let k = l.next(f.len())
+        let (a, b) = (f[i].clone(), f[k].clone())
+        f[i] = b
+        f[k] = a
+    }
+    "{${std.text.join(f, l.one([",", ", ", ",\n  "]))}}"
+}
+
+priv fn Luck.drawing(mut l: Luck) -> (str, bool) {
+    let all = 2 + l.next(14)
+    let list = [l.element(i, all) for i in 0..all]
+    let json = "{\"type\":\"excalidraw\", \"mine\":[1.0,{\"b\":1,\"a\":2}],\n\"elements\":[ ${std.text.join(list, l.one([",", ",\n", " , "]))} ],\"appState\":{\"zoom\":1.10},\"files\":{\"f\":{\"dataURL\":\"data:image/png;base64,AAAA\",\"x\":1}}}"
+    let packed = l.next(2) == 0
+    if l.next(3) == 0 { return (json, false) }
+    let words = ["Words [[New]]\nmore ^id${1000 + i}ab\n\n" for i in 0..all if l.next(3) == 0]
+    let links = ["id${1000 + i}ab: [[New]]\n" for i in 0..all if l.next(4) == 0]
+    let note = "---\nexcalidraw-plugin: parsed\n---\nMine\n\n# Excalidraw Data\n\n## Text Elements\n${std.text.join(words, "")}## Element Links\n${std.text.join(links, "")}\n## Embedded Files\n0123456789abcdef: [[a.png]]\n\n%%\n## Drawing\n```${if packed { "compressed-" } else { "" }}json\n${if packed { pack(json) } else { json.clone() }}\n```\n%%\nAfter  \n"
+    (if l.next(3) == 0 && !packed { note.replace("\n", "\r\n") } else { note }, true)
+}
+
+priv enum What { Move, Size, Paint, Remove, Add }
+
+/// The bytes of a field, or nothing.
+priv fn bytes_of(src: str, j: canvas.Json, name: str) -> str { match field(j, name) { .Some(v) => src[v.from..v.to].clone(), .None => "" } }
+priv fn name_of(j: canvas.Json) -> str { j.text("id") ?? "" }
+priv fn items_of(root: canvas.Json) -> view Vec<canvas.Json> from { root } {
+    let f = root.find("elements") ?? 0
+    root.fields[f].value.items
+}
+priv fn exact_number(j: canvas.Json) -> f64 { match j.kind { .Number { n } => n, _ => 0.0 } }
+
+/// What is wrong about a change, or nothing.
+priv fn wrong_with(old_src: str, new_src: str, what: What, picks: Vec<str>) -> str {
+    let (.Ok(old), .Ok(new)) = (canvas.read_json(old_src), canvas.read_json(new_src)) else { return "damaged" }
+    // All but the elements.
+    for f in old.fields { if f.name != "elements" && bytes_of(old_src, old, f.name) != bytes_of(new_src, new, f.name) { return "the drawing's ${f.name}" } }
+    if old.fields.len() != new.fields.len() { return "the drawing's fields" }
+    let (was, now) = (items_of(old), items_of(new))
+    let at: u64 = 0
+    let tied: Vec<str> = []
+    let left: Vec<str> = []
+    for j in was {
+        let kind = j.text("type") ?? ""
+        let line = kind == "arrow" || kind == "line"
+        let ends = [tied_to(j, "startBinding"), tied_to(j, "endBinding")]
+        if line && ends.any({ e => !e.is_empty() && picks.contains(e) }) && !picks.contains(name_of(j)) { tied.push(name_of(j)) }
+        if line && picks.contains(name_of(j)) { for e in ends { if !picks.contains(e) { left.push(e.clone()) } } }
+    }
+    for j in was {
+        let id = name_of(j)
+        if what is .Remove && picks.contains(id) && !is_true(old_src, j, "isDeleted") { continue }
+        let k = now.get_view(at) ?? return "$id is gone"
+        at += 1
+        if old_src[j.from..j.to] == new_src[k.from..k.to] { continue }
+        if is_true(old_src, j, "isDeleted") { return "deleted $id" }
+        let may: Vec<str> = ["version", "versionNonce", "updated"]
+        let more: Vec<str> = []
+        let words_on = j.text("containerId") ?? ""
+        match what {
+            .Move | .Size => {
+                if picks.contains(id) { more = if what is .Move { ["x", "y", "startBinding", "endBinding"] } else { ["x", "y", "width", "height"] } }
+                else if tied.contains(id) { more = ["x", "y", "width", "height", "points"] }
+                else if (what is .Size && picks.contains(words_on)) || tied.contains(words_on) { more = ["x", "y"] }
+                if left.contains(id) { more.push("boundElements") }
+            }
+            .Paint => { if picks.contains(id) { more = ["strokeColor", "strokeWidth"] } }
+            .Remove => { more = ["startBinding", "endBinding", "frameId", "containerId", "boundElements"] }
+            .Add => ()
+        }
+        if more.is_empty() { return "$id, which has nothing to do with it" }
+        for m in more { may.push(m.clone()) }
+        for i in 0..j.fields.len() {
+            let (a, b) = (j.fields.get_view(i) ?? break, k.fields.get_view(i) ?? return "a field of $id")
+            if a.name != b.name { return "the order of $id" }
+            if old_src[a.value.from..a.value.to] != new_src[b.value.from..b.value.to] && !may.contains(a.name) { return "${a.name} of $id" }
+        }
+        for i in j.fields.len()..k.fields.len() { if !may.contains(k.fields[i].name) { return "a new ${k.fields[i].name} of $id" } }
+        if bytes_of(old_src, j, "points") != bytes_of(new_src, k, "points") {
+            let (.Some(p), .Some(q)) = (field(j, "points"), field(k, "points")) else { return "points" }
+            if p.items.len() != q.items.len() { return "the number of points of $id" }
+            let ends = [tied_to(j, "startBinding"), tied_to(j, "endBinding")]
+            for i in 0..p.items.len() {
+                if p.items[i].items.len() < 2 || p.items[i].items.len() != q.items[i].items.len() { return "a point of $id" }
+                for n in 2..p.items[i].items.len() { if old_src[p.items[i].items[n].from..p.items[i].items[n].to] != new_src[q.items[i].items[n].from..q.items[i].items[n].to] { return "the rest of a point of $id" } }
+                // A point whose end is not tied to what was moved stays where it is.
+                if (i == 0 && picks.contains(ends[0])) || (i + 1 == p.items.len() && picks.contains(ends[1])) { continue }
+                for (n, axis) in [(0u64, "x"), (1u64, "y")] {
+                    let (.Some(a), .Some(b)) = (field(j, axis), field(k, axis)) else { return "axis" }
+                    if std.f64.abs(exact_number(a) + exact_number(p.items[i].items[n]) - exact_number(b) - exact_number(q.items[i].items[n])) > 0.000001 { return "the place of a point of $id" }
+                }
+            }
+        }
+    }
+    if at + (if what is .Add { 1 } else { 0 }) != now.len() { "the number of elements" } else { "" }
+}
+
+test "random drawings keep every byte that a change does not mean, and undo gives back the file" {
+    let l = Luck { at: 20261229 }
+    let bad: Vec<str> = []
+    let (made, stopped): (u64, u64) = (0, 0)
+    for round in 0u64..700 {
+        let (src, is_note) = l.drawing()
+        let s = match read(src, is_note) { .Ok(s) => move s, .Err(why) => { assert why == ""; continue } }
+        if s.elements.is_empty() { continue }
+        for what in [What.Move, What.Size, What.Paint, What.Remove, What.Add] {
+            let n = l.next(s.elements.len())
+            let picks = s.with_all(n)
+            let (dx, dy) = (l.next(4000).to_f32() / 7.0 - 200.0, if l.next(4) == 0 { 0.0 } else { l.next(4000).to_f32() / 13.0 - 100.0 })
+            let (json, words): (Vec<index.Edit>, Vec<index.Edit>) = match what {
+                .Move => (s.move_by(picks, dx, dy, T), [])
+                .Size => {
+                    picks = [n]
+                    let a = s.elements[n].at
+                    (s.resize(n, Area { w: a.w + 3.0 + std.f32.abs(dx), h: a.h + 1.0 + std.f32.abs(dy), ..a }, T), [])
+                }
+                .Paint => (s.paint(picks, .Some("#e03131"), .Some(4.0), T), [])
+                .Remove => s.remove(picks, T)
+                .Add => s.add(New { kind: .Text, at: Area { x: dx, y: dy, w: 50.0, h: 25.0 }, text: "New words" }, T)
+            }
+            if json.is_empty() {
+                stopped += 1
+                continue
+            }
+            let edits = s.write(json, words)
+            if edits.is_empty() { bad.push("round $round: could not be written") }
+            made += 1
+            let after = index.apply(src, edits)
+            if index.apply(after, index.back(src, edits)) != src { bad.push("round $round: undo") }
+            let .Ok(h) = open(after, is_note) else { assert false; continue }
+            let ids = [s.elements[p].id.clone() for p in picks if p < s.elements.len()]
+            let trouble = wrong_with(s.holder.json, h.json, what, ids)
+            if !trouble.is_empty() { bad.push("round $round: $trouble") }
+            // The note around the drawing: its words change only when elements come or go.
+            if what is .Move | .Size | .Paint { assert src[0..s.holder.from] == after[0..h.from] }
+            assert src[s.holder.to..] == after[h.to..]
+        }
+    }
+    assert bad == []
+    assert made > 1500 && stopped > 100
+}

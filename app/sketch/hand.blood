@@ -174,7 +174,7 @@ fn State.drop_sketch(mut s: State, moved: bool) {
     let path = s.path()
     let i = s.pics.scene_at(path) ?? return
     match e {
-        .Things { from, to } => { if moved { s.wish_sketch(.Move { ids: s.pane.easel.picks.clone(), dx: to.x - from.x, dy: to.y - from.y }) } }
+        .Things { from, to } => { if moved && from != to { s.wish_sketch(.Move { ids: s.pane.easel.picks.clone(), dx: to.x - from.x, dy: to.y - from.y }) } }
         .Corner { was, to } => {
             if !moved { return }
             for n in s.pane.easel.chosen(s.pics.scenes[i]) {
@@ -250,6 +250,10 @@ priv fn State.change_sketch(mut s: State, move w: SketchWish) needs { vault.File
             s.notice = "This drawing was changed at the same moment, so this change was left out. Try it again."
             return
         }
+        if is_stuck(s.pics.scenes[k].art, w.change) {
+            s.notice = "Something here, or tied to it, is not fully known to this app, so it can only be looked at."
+            return
+        }
         let before = s.pics.scenes[k].art.elements.len()
         let (edits, want, fresh) = edits_of(s.pics.scenes[k].art, w.change, sketch.Stamp { nonce: s.now ^ (s.drafts[i].doc.rev() << 40), ms: s.bases.clock - s.bases.zone })
         if edits.is_empty() {
@@ -258,7 +262,7 @@ priv fn State.change_sketch(mut s: State, move w: SketchWish) needs { vault.File
         }
         let now = index.apply(s.drafts[i].doc.to_str(), edits)
         let new = make_scene(path, now, s.pics.fonts)
-        if !new.why.is_empty() || new.art.elements.len() + want.1 != before + want.0 || new.art.left_out != s.pics.scenes[k].art.left_out {
+        if !new.why.is_empty() || new.art.elements.len() + want.1 != before + want.0 || new.art.left_out != s.pics.scenes[k].art.left_out || new.art.cut_short > s.pics.scenes[k].art.cut_short {
             s.notice = "This change could not be made safely, so the drawing was left as it is."
             return
         }
@@ -272,6 +276,16 @@ priv fn State.change_sketch(mut s: State, move w: SketchWish) needs { vault.File
         return
     }
     if s.show_drawn(i) { s.drafts[i].touch(s.now) }
+}
+
+/// Whether a change would touch something that was read only in part.
+priv fn is_stuck(art: sketch.Sketch, c: SketchChange) -> bool {
+    match c {
+        .Move { ids, .. } | .Delete { ids } => art.stuck(found(art, ids), true)
+        .Size { id, .. } => art.stuck(match art.called(id) { .Some(n) => art.with_words(n), .None => [] }, true)
+        .Paint { ids, .. } => art.stuck(found(art, ids), false)
+        .Add { .. } | .Undo | .Redo => false
+    }
 }
 
 /// The edits of the file for a change, how many elements come and go, and whether there is a new one to choose.

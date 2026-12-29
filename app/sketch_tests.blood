@@ -359,3 +359,137 @@ priv fn keep_now_of(mut s: State, path: str) -> str needs { std.sys.Fs, save.Not
     for _ in 0..3 { for job in s.take_saves(true) { s.save_done(job.clone(), save.Notes.write(job.path, job.base, job.text, job.keep)) } }
     on_disk("/e/$path") ?? ""
 }
+
+test "names in a drawing cannot break the jobs of the thread" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = easel_desk("text")
+            let dot = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSc0JyBoZWlnaHQ9JzQnPjxyZWN0IHdpZHRoPSc0JyBoZWlnaHQ9JzQnIGZpbGw9J3JlZCcvPjwvc3ZnPg=="
+            for (id, name) in [("éabc\\nx", "d"), ("😀x\\nq", "d"), ("é", "d"), ("\\n\\n\\n", "d"), ("", "d"), ("50%0A%25\\n%", "d"), ("a", "100%0A é\nname")] {
+                put("/e/$name.excalidraw", "{\"elements\":[{\"id\":\"p\",\"type\":\"image\",\"x\":0,\"y\":0,\"width\":40,\"height\":40,\"fileId\":\"$id\"}],\"files\":{\"$id\":{\"mimeType\":\"image/svg+xml\",\"dataURL\":\"$dot\"}}}")
+                let Decoded { scene, .. } = load_picture("/e", "${SCENE_JOB}0\n0\n/f\n${in_line("$name.excalidraw")}")
+                let .Some(b) = move scene else { assert false; continue }
+                let c = b.take()
+                assert c.path == "$name.excalidraw" && c.why.is_empty()
+                let .Ok(key) = s.picture_in(c, 0) else { assert false; continue }
+                assert load_picture("/e", key).result is .Ok(r) && r.w == 4
+            }
+            // Whatever a job says, it only fails.
+            for job in ["\npart\n", "\npart\ndata\nd.excalidraw\né\n\n", "\npart\ndata\nd.excalidraw\né\nsvg\n1 1", "\nscene\n", "\nwhat"] { assert load_picture("/e", job).result is .Err(_) }
+        }
+    }
+}
+
+test "a picture that changed is read again, also where a drawing turns it or has it inside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/a.png", "x")
+            let turned = "{\"id\":\"p\",\"type\":\"image\",\"x\":0,\"y\":0,\"width\":40,\"height\":40,\"angle\":1,\"fileId\":\"0123456789abcdef\"}"
+            put("/e/t.excalidraw.md", "# Excalidraw Data\n\n## Embedded Files\n0123456789abcdef: [[a.png]]\n\n%%\n## Drawing\n```json\n{\"elements\":[$turned]}\n```\n%%")
+            let s = easel_desk("text")
+            s.open("t.excalidraw.md", "", false)
+            load_all(mut s)
+            let i = s.pics.scene_at("t.excalidraw.md") ?? 99
+            let .Ok(key) = s.picture_in(s.pics.scenes[i], 0) else { return assert false }
+            assert key.starts_with(PART_JOB)
+            s.pics.items.insert(key.clone(), .Bad { why: "old" })
+            s.pics.items.insert("a.png", .Bad { why: "old" })
+            s.pics.items.insert("b.png", .Bad { why: "another" })
+            let old = s.pics.made_from("a.png")
+            assert old.len() == 2 && old.contains(key) && old.contains("a.png") && s.pics.made_from("a.pn").is_empty()
+            // A picture inside a drawing has another name when it is another one of the same length.
+            let keys: Vec<str> = []
+            for data in ["AAAA", "AAAB"] {
+                let c = make_scene("q.excalidraw", "{\"elements\":[$turned],\"files\":{\"0123456789abcdef\":{\"dataURL\":\"data:image/png;base64,$data\"}}}", "/f")
+                if s.picture_in(c, 0) is .Ok(k) { keys.push(k.clone()) }
+            }
+            assert keys.len() == 2 && keys[0] != keys[1]
+        }
+    }
+}
+
+test "after a new name for a note, a click in the drawing opens it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let json = "{\"elements\":[{\"id\":\"shape1ab\",\"type\":\"ellipse\",\"x\":0,\"y\":0,\"width\":100,\"height\":100,\"link\":\"[[other]]\"},{\"id\":\"words1ab\",\"type\":\"text\",\"x\":300,\"y\":0,\"width\":100,\"height\":25,\"text\":\"other\",\"rawText\":\"[[other]]\",\"link\":\"[[other]]\"}]}"
+            let note = "# Excalidraw Data\n\n## Text Elements\n[[other]] ^words1ab\n\n## Element Links\nshape1ab: [[other]]\n\n%%\n## Drawing\n"
+            put("/e/l.excalidraw.md", "$note```compressed-json\n${sketch.pack(json)}\n```\n%%")
+            put("/e/k.excalidraw.md", "$note```json\n$json\n```\n%%")
+            let s = easel_desk("text")
+            settle_all(mut s)
+            s.jobs.push(.Rename { from: "other.md", to: "new.md", undo: [] })
+            tell(mut s, .Noted)
+            for path in ["l.excalidraw.md", "k.excalidraw.md"] { for x in [50.0f32, 350.0] {
+                s.open(path, "", false)
+                load_all(mut s)
+                click_sketch(mut s, x, 10.0 + (350.0 - x) / 8.0)
+                assert s.path() == "new.md"
+            } }
+            // The drawing itself is as it was, so the plugin reads it as before.
+            assert read_back("l.excalidraw.md").holder.json == json && read_back("k.excalidraw.md").holder.json == json
+        }
+    }
+}
+
+test "a drag that the system ends changes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = drawing_desk("d.excalidraw")
+            for (tool, x, to_x) in [(SketchTool.Choose, 0.0f32, 50.0f32), (.Box, 700.0, 900.0), (.Pen, 700.0, 900.0)] {
+                tell(mut s, .Sketch { act: .Take { tool } })
+                let (w, h) = s.canvas_room(s.right)
+                let (p, q) = (s.pane.easel.cam.shown(canvas.Spot { x, y: 100.0 }, w, h), s.pane.easel.cam.shown(canvas.Spot { x: to_x, y: 180.0 }, w, h))
+                tell(mut s, .Sketch { act: .Down { x: p.x, y: p.y } })
+                tell(mut s, .Sketch { act: .Move { x: q.x, y: q.y } })
+                assert !(s.pane.easel.grip is .None)
+                assert sketch_input(s, s.pane, ui.InputEvent { kind: .Cancel, x: 0.0, y: 0.0, rect: ui.Rect { x: 0.0, y: 0.0, w: 9.0, h: 9.0 }, mods: ui.Mods {}, time_ns: 0 }) is .Send(.Sketch { act: .Cancel })
+                tell(mut s, .Sketch { act: .Cancel })
+                assert s.pane.easel.held is .None && s.pane.easel.grip is .None && !s.pane.easel.moved
+                // The pointer comes back without its button.
+                let cam = s.pane.easel.cam
+                tell(mut s, .Sketch { act: .Move { x: p.x + 30.0, y: p.y } })
+                tell(mut s, .Sketch { act: .Up { tab: false } })
+                assert s.pane.easel.cam.x == cam.x && s.pane.easel.cam.y == cam.y && s.sketching.is_empty()
+            }
+            drawn_now(mut s)
+            assert on_disk("/e/d.excalidraw") is .Some(t) && t == ART
+        }
+    }
+}
+
+test "a drawing that is known by half says so when it is changed, and its undo gives back the file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let tied = "{\"id\":\"w\",\"type\":\"arrow\",\"x\":400,\"y\":100,\"width\":100,\"height\":0,\"points\":[[0,0],null,[100.123456789,0]],\"startBinding\":{\"elementId\":\"a\"}}"
+            let s = easel_desk("text")
+            for whole in [false, true] {
+                let src = ART.replace("\n]}", ",\n$tied\n]}").replace("null,", if whole { "[1,1]," } else { "null," })
+                let path = "h$whole.excalidraw"
+                put("/e/$path", src)
+                s.heard([path.clone()])
+                s.refresh(vault.list_all("/e"))
+                s.open(path, "", false)
+                load_all(mut s)
+                if !s.pane.easel.edit { tell(mut s, .Sketch { act: .Edit }) }
+                let _ = s.run_sketches()
+                let acts: Vec<SketchChange> = [SketchChange.Move { ids: ["a"], dx: 9.0, dy: 7.0 }, .Size { id: "a", to: sketch.Area { w: 90.0, h: 80.0 } }, .Paint { ids: ["a"], ink: .Some("#e03131"), width: .Some(4.0) }, .Delete { ids: ["a"] }]
+                for act in move acts {
+                    let far = !(act is .Paint { .. })
+                    s.notice = ""
+                    s.wish_sketch(move act)
+                    let _ = s.run_sketches()
+                    if far && !whole {
+                        assert s.notice.contains("only be looked at") && art_of(s).holder.src == src
+                        continue
+                    }
+                    assert s.notice.is_empty() && art_of(s).holder.src != src
+                    s.wish_sketch(.Undo)
+                    let _ = s.run_sketches()
+                    assert art_of(s).holder.src == src
+                }
+                drawn_now(mut s)
+                assert on_disk("/e/$path") is .Some(t) && t == src
+            }
+        }
+    }
+}

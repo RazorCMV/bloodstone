@@ -100,6 +100,8 @@ pub struct Element {
     flip_x: bool = false
     flip_y: bool = false
     crop: Option<Crop> = .None
+    /// Not all of it was understood, so it is shown and never changed.
+    partly: bool = false
     /// Its place in the file's list.
     item: u64 = 0
 }
@@ -110,7 +112,7 @@ pub enum Source {
     /// A name of a file in the vault, as a link has it.
     Link { target: str }
     /// The picture itself, in the drawing.
-    Data { kind: str, from: u64, to: u64 }
+    Data { kind: str, from: u64, to: u64, sign: u32 }
     Formula { text: str }
     Web { url: str }
 }
@@ -120,6 +122,10 @@ pub struct Sketch {
     elements: Vec<Element> = []
     /// The elements that say too little to be drawn, or are of an unknown kind. They stay in the file.
     left_out: u64 = 0
+    /// Names and groups that they mention. What they belong to is not changed without them.
+    unread: std.Map<str, bool> = std.Map.new()
+    /// Elements that are too long to be shown whole.
+    cut_short: u64 = 0
     ground: Ink = Ink { rgb: 0xffffff }
     files: std.Map<str, Source> = std.Map.new()
     place: std.Map<str, u64> = std.Map.new()
@@ -131,6 +137,9 @@ pub struct Sketch {
 /// More would only slow the app down.
 pub const MOST_ELEMENTS: u64 = 60_000
 const MOST_POINTS: u64 = 20_000
+/// So many bytes of the words of one element are shown.
+pub const MOST_WORDS: u64 = 10_000
+const MOST_LINK: u64 = 4_000
 
 /// `#rgb`, `#rrggbb`, both also with an alpha, `rgb(…)`, `transparent` or one of the names of the web.
 pub fn ink_of(text: str) -> Option<Ink> {
@@ -245,6 +254,9 @@ priv fn element_of(src: str, j: canvas.Json, item: u64) -> Option<Element> {
     e.frame = j.text("frameId") ?? ""
     e.locked = is_true(src, j, "locked")
     e.link = j.text("link") ?? ""
+    if e.link.len() > MOST_LINK { e.link = "" }
+    // Half a letter has no sign of its own, so two names could look the same.
+    e.partly = e.kind is .Other { .. } || e.id.is_empty() || e.id.contains("\u{fffd}")
     if e.kind is .Line | .Arrow | .Pen {
         let list = field(j, "points")?
         for p in list.items {
@@ -252,6 +264,7 @@ priv fn element_of(src: str, j: canvas.Json, item: u64) -> Option<Element> {
             e.points.push(Pt { x: number_in(p.items[0]) ?? continue, y: number_in(p.items[1]) ?? continue })
         }
         if e.points.is_empty() { return .None }
+        if e.points.len() < list.items.len() { e.partly = true }
         if field(j, "pressures") is .Some(v) { for p in v.items { e.presses.push(std.num.clamp(number_in(p) ?? 0.5, 0.0, 1.0)) } }
         if is_true(src, j, "simulatePressure") { e.presses = [] }
         if field(j, "customData") is .Some(own) && field(own, "strokeOptions") is .Some(o) {
@@ -321,6 +334,33 @@ pub fn link_in(text: str) -> Option<str> {
     .None
 }
 
+/// Every link between brackets, in order.
+priv fn links_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while seek(text, "[[", at) is .Some(a) {
+        let end = seek(text, "]]", a) ?? break
+        out.push(text[a..end + 2].clone())
+        at = end + 2
+    }
+    out
+}
+
+/// A number that is another one when a picture is another one.
+priv fn sign_of(text: str) -> u32 {
+    let n: u32 = 0x811c9dc5
+    for i in 0..text.len() { n = (n ^ text.byte(i).to_u32()).wrapping_mul(0x01000193) }
+    n
+}
+
+/// Remembers what an element that is not read belongs to.
+priv fn Sketch.note_unread(mut s: Sketch, j: canvas.Json) {
+    for name in ["id", "frameId", "containerId"] { if j.text(name) is .Some(id) { s.unread.insert(id, true) } }
+    for name in ["startBinding", "endBinding"] { s.unread.insert(tied_to(j, name), true) }
+    if field(j, "groupIds") is .Some(v) { for g in v.items { if g.kind is .Text { text } { s.unread.insert(text.clone(), true) } } }
+    let _ = s.unread.remove("")
+}
+
 pub fn read(src: str, is_note: bool) -> Result<Sketch, str> {
     let h = match open(src, is_note) { .Ok(h) => move h, .Err(why) => return .Err(why.clone()) }
     // An empty file is an empty drawing.
@@ -338,13 +378,30 @@ pub fn read(src: str, is_note: bool) -> Result<Sketch, str> {
             if is_true(s.holder.json, root.fields[f].value.items[i], "isDeleted") { continue }
             match element_of(s.holder.json, root.fields[f].value.items[i], i) {
                 .Some(e) => {
-                    if e.kind is .Other { .. } { s.left_out += 1 }
-                    // Of two with one name, the first counts.
-                    if s.place.contains(e.id) { continue }
+                    if e.kind is .Other { .. } {
+                        s.left_out += 1
+                        s.note_unread(root.fields[f].value.items[i])
+                    }
+                    // Of two with one name, the first is shown, and neither is changed.
+                    if s.place.lookup(e.id) is .Some(n) {
+                        s.elements[n].partly = true
+                        s.left_out += 1
+                        s.note_unread(root.fields[f].value.items[i])
+                        continue
+                    }
+                    if e.text.len() > MOST_WORDS {
+                        let end = MOST_WORDS
+                        while e.text.byte(end) >= 0x80 && e.text.byte(end) < 0xc0 { end -= 1 }
+                        e.text = e.text[0..end].clone()
+                        s.cut_short += 1
+                    } else if e.partly && !(e.kind is .Other { .. }) && !e.points.is_empty() { s.cut_short += 1 }
                     s.place.insert(e.id.clone(), s.elements.len())
                     s.elements.push(move e)
                 }
-                .None => s.left_out += 1
+                .None => {
+                    s.left_out += 1
+                    s.note_unread(root.fields[f].value.items[i])
+                }
             }
         }
     }
@@ -352,7 +409,7 @@ pub fn read(src: str, is_note: bool) -> Result<Sketch, str> {
     if field(root, "files") is .Some(all) {
         for f in all.fields {
             if field(f.value, "dataURL") is .Some(d) && d.kind is .Text { text } {
-                s.files.insert(f.name.clone(), if text.starts_with("data:") { Source.Data { kind: f.value.text("mimeType") ?? "", from: d.from + 1, to: d.to - 1 } } else { Source.Web { url: text.clone() } })
+                s.files.insert(f.name.clone(), if text.starts_with("data:") { Source.Data { kind: f.value.text("mimeType") ?? "", from: d.from + 1, to: d.to - 1, sign: sign_of(text) } } else { Source.Web { url: text.clone() } })
             }
         }
     }
@@ -366,18 +423,29 @@ pub fn read(src: str, is_note: bool) -> Result<Sketch, str> {
 
 /// The plugin takes the words of a drawing from the note when they differ, for example after a link in them was renamed.
 priv fn Sketch.take_words(mut s: Sketch) {
-    if s.holder.words.is_empty() { return }
     let f = s.root.find("elements") ?? return
     for w in s.holder.words {
         let i = s.place.lookup(w.id) ?? continue
-        if !(s.elements[i].kind is .Text) { continue }
+        if w.to - w.from > MOST_WORDS { continue }
         let j = s.root.fields[f].value.items[s.elements[i].item]
         let said = s.holder.src[w.from..w.to].clone().replace("\r\n", "\n")
+        if !(s.elements[i].kind is .Text) {
+            // Older versions of the plugin kept the links of shapes here.
+            if said.trim_view().starts_with("[[") && said.trim_view().ends_with("]]") { s.elements[i].link = said.trim() }
+            continue
+        }
         let raw = j.text("rawText") ?? j.text("originalText") ?? s.elements[i].text
-        if s.elements[i].link.is_empty() && link_in(said) is .Some(l) && l.starts_with("[[") { s.elements[i].link = l }
+        let (now, was) = (links_of(said), links_of(raw))
+        if !now.is_empty() {
+            let link = s.elements[i].link.clone()
+            // The link that stands where the element's own one stood before a note got another name.
+            let k = if link.is_empty() || (was.is_empty() && link.starts_with("[[")) { Option<u64>.Some(0) } else { was.find_index() { l => l == link } }
+            if k is .Some(n) && n < now.len() { s.elements[i].link = now[n].clone() }
+        }
         if in_one(said) == in_one(raw) || in_one(said) == in_one(s.elements[i].text) || said.contains("![[") { continue }
         s.elements[i].text = seen_words(said)
     }
+    for l in s.holder.links { if s.place.lookup(l.id) is .Some(i) { s.elements[i].link = l.link.clone() } }
 }
 
 /// Words with single spaces, for comparing.
