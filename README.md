@@ -65,6 +65,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
   there cannot be rewritten, new arrows do not tie to shapes, and drawings over 1 MB or 2,000 elements can only be looked at.
+  So can parts that are not fully known here, and what is tied to them. Very dense drawings are not shown whole, and say so.
+  Renaming a note changes links in the readable part of an `.excalidraw.md` note, which the app and, as far as we know, the plugin
+  follow. Links inside the drawing's own data, and in plain `.excalidraw` files, keep the old name.
 - `dataviewjs` and other scripts in queries are shown, not run. Queries do not know `file.ctime`, `file.starred`, `hash()`, `embed()`,
   `currencyformat()` or `csv()`, nor the settings of the Dataview plugin. `query` blocks know words, `"exact words"`, `path:` and `tag:`.
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
