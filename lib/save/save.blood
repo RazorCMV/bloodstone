@@ -489,9 +489,8 @@ priv fn clear_folder(root: str, backup: str, from: str, to: str) -> Option<str> 
     .Some("$to $n")
 }
 
-/// Whether two names that differ only in capitals are one folder, as on most Macs.
+/// Whether two names are one folder. On most Macs that is so when only capitals differ, or how an accent is written.
 priv fn is_same(a: str, b: str) -> bool needs { std.sys.Fs } {
-    if std.text.lower(a) != std.text.lower(b) { return false }
     try {
         let (x, y) = (std.sys.Fs.stat(a)?, std.sys.Fs.stat(b)?)
         x.inode == y.inode && x.dev == y.dev

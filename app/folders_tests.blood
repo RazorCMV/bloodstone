@@ -245,12 +245,37 @@ test "a folder is not moved through a link, also when the link stays in the vaul
             let s = boat_shelf()
             assert try { std.sys.Fs.symlink("/e/Den", "/e/Alias")?
                 true } catch { std.sys.IoError { .. } => false }
-            assert s.meets_link("alias/Boat") && !s.meets_link("den/Boat")
+            assert s.meets_link("Alias/Boat") && !s.meets_link("Den/Boat")
             for to in ["Alias/Boat", "Alias/new/Boat"] {
                 answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, to)
                 assert s.is_folder("Boat") && on_disk("/e/Boat/Plan.md") is .Some(_) && on_disk("/e/Den/Boat/Plan.md") is .None
             }
         }
+    }
+}
+
+test "a link behind a folder whose accent is written in another way is found" {
+    provide { std.sys.Host, vault.Files.Disk, HalfWide, NoBoard } {
+        let top = "/tmp/bloodstone-links-${std.perf.now_ns()}"
+        assert try {
+            std.sys.Fs.make_dir_all("$top/Caf\u{e9}/Plain")?
+            std.sys.Fs.make_dir_all("$top/Archive")?
+            std.sys.Fs.symlink("$top/Archive", "$top/Caf\u{e9}/Alias")?
+            true
+        } catch { std.sys.IoError { .. } => false }
+        let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+        let s = State.new(top, vault.list_all(top), move kind, 1400.0, 2000.0)
+        // Disks that tell the two spellings apart have no such folder, so nothing leads through a link there.
+        let same = try { std.sys.Fs.exists("$top/Cafe\u{301}")? } catch { std.sys.IoError { .. } => false }
+        assert s.meets_link("Caf\u{e9}/Alias/Boat") && s.meets_link("Cafe\u{301}/Alias/Boat") == same
+        assert !s.meets_link("Cafe\u{301}/Plain/Boat") && !s.meets_link("Cafe\u{301}/New/Boat")
+        let caps = try { std.sys.Fs.exists("$top/archive")? } catch { std.sys.IoError { .. } => false }
+        assert s.meets_link("caf\u{e9}/alias/Boat") == caps
+        // The folder gets the name that it has on the disk.
+        assert s.as_on_disk("archive/Boat.md") == (if caps { "Archive/Boat.md" } else { "archive/Boat.md" })
+        assert s.as_on_disk("Cafe\u{301}/plain/New/x.md") == (if same && caps { "Caf\u{e9}/Plain/New/x.md" } else { s.as_on_disk("Cafe\u{301}/plain/New/x.md") })
+        assert try { std.sys.Fs.remove_tree(top)?
+            true } catch { std.sys.IoError { .. } => false }
     }
 }
 

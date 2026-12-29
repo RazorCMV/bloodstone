@@ -64,6 +64,16 @@ fn State.show_in_tree(mut s: State, path: str) {
 /// The path with the folders in front as the disk spells them. To most Macs `archive` is the folder `Archive`, and only one of the
 /// two may stand in tabs, links and undo.
 fn State.as_on_disk(s: State, path: str) -> str needs { vault.Files } {
+    if s.is_folder(std.path.parent(path) ?? "") { return path.clone() }
+    let parts = [p.clone() for p in path.split("/")]
+    let at = s.lib.root.clone()
+    for i in 0..parts.len() - 1 {
+        let .Some(e) = entry_for(at, parts[i]) else { break }
+        parts[i] = e.name.clone()
+        at = "$at/${e.name}"
+    }
+    let path = std.text.join(parts, "/")
+    // A link that stays in the vault leads to the folder itself.
     let home = vault.real_path(s.lib.root)
     let front = std.path.parent(path) ?? ""
     while !front.is_empty() {
@@ -77,20 +87,28 @@ fn State.as_on_disk(s: State, path: str) -> str needs { vault.Files } {
     path.clone()
 }
 
-/// Whether a folder in front of `path` is a link, whatever its capitals.
+/// The entry of the folder `at` that the disk opens for `part`. To most Macs capitals make no difference, and neither does the way
+/// in which an accent is written, so a name that is not there as such is known by the file that it leads to.
+fn entry_for(at: str, part: str) -> Option<std.sys.DirEntry> needs { vault.Files } {
+    let all = try { vault.Files.list(at)? } catch { std.sys.IoError { .. } => return .None }
+    let exact = all.find_index() { e => e.name == part }
+    if exact is .Some(i) { return .Some(all[i].clone()) }
+    let goal = try { vault.Files.about("$at/$part")? } catch { std.sys.IoError { .. } => return .None }
+    if goal.file == 0 { return .None }
+    let same = [e.clone() for e in all if try { let a = vault.Files.about("$at/${e.name}")?
+        a.file == goal.file && a.disk == goal.disk } catch { std.sys.IoError { .. } => false }]
+    // A link counts first: what might be one is not moved into.
+    let i = same.find_index() { e => e.kind is .Symlink } ?? 0
+    same.get_cloned(i)
+}
+
+/// Whether a folder in front of `path` is a link, whatever way it is written.
 fn State.meets_link(s: State, path: str) -> bool needs { vault.Files } {
     let at = s.lib.root.clone()
     for part in (std.path.parent(path) ?? "").split("/") {
-        let all = try { vault.Files.list(at)? } catch { std.sys.IoError { .. } => return false }
-        let i = all.find_index() { e => e.name == part }
-        if i is .None { i = all.find_index() { e => std.text.lower(e.name) == std.text.lower(part) } }
-        let .Some(n) = i else {
-            // An accent can be written in two ways, so a name that is found all the same may be that of a link.
-            let there = try { !vault.Files.resolve("$at/$part")?.is_empty() } catch { std.sys.IoError { .. } => false }
-            return there && all.any({ e => e.kind is .Symlink })
-        }
-        if all[n].kind is .Symlink { return true }
-        at = "$at/${all[n].name}"
+        let .Some(e) = entry_for(at, part) else { return false }
+        if e.kind is .Symlink { return true }
+        at = "$at/${e.name}"
     }
     false
 }
