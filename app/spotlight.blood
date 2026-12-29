@@ -149,9 +149,10 @@ fn spotlight_click() -> Option<str> needs { SpotClicks } {
 pub struct SpotNote { path: str, size: u64, changed: i64 }
 
 /// What was handed over from one vault. All running copies of the app share it, and it is read anew before every change.
-/// While `owed`, something may still be in Spotlight that has to be taken out.
+/// While `owed`, something may still be in Spotlight, or arrive there late, and every start takes everything out once more.
+/// That ends with the first time it works after `until`, in milliseconds of the calendar.
 @derive(Eq, Show, std.Json)
-pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, owed: bool = false, notes: Vec<SpotNote> = [] }
+pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, owed: bool = false, until: i64 = 0, notes: Vec<SpotNote> = [] }
 
 /// No more notes than this, and no more of a note's text.
 const SPOT_NOTES: u64 = 20_000
@@ -201,17 +202,22 @@ priv fn spot_lock(asks: std.sync.Channel<SpotAsk>, ends: bool) -> Option<i64> ne
 /// Notes that were on their way when something went wrong: they may be in Spotlight or not, or still arrive.
 const ON_ITS_WAY: i64 = -1
 
-fn SpotRecord.is_unsure(r: SpotRecord) -> bool { r.notes.any({ n => n.changed == ON_ITS_WAY }) }
+/// Nobody can say when a note that was handed over arrives, so after it was turned off everything is taken out again for a week.
+const SPOT_OWED_MS: i64 = 7 * 24 * 3_600_000
 
 /// Takes everything out. The record is kept until that worked. False when it did not work or could not be remembered.
-priv fn SpotRecord.empty(mut r: SpotRecord, vault_name: str) -> bool needs { state.Shelf, SpotStore } {
-    let unsure = r.is_unsure()
+priv fn SpotRecord.empty(mut r: SpotRecord, vault_name: str) -> bool needs { state.Shelf, SpotStore, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    // A clock that was set back does not make it longer than a week.
+    if r.on || r.until == 0 || r.until > now + SPOT_OWED_MS { r.until = now + SPOT_OWED_MS }
     r.on = false
     r.owed = true
     if !save_record(vault_name, r) || SpotStore.clear(std.bytes.of_str(vault_name).view_of()) != 0 { return false }
     r.notes = []
-    // What was on its way may arrive after this, so the next start takes it out once more.
-    r.owed = unsure
+    if now >= r.until {
+        r.owed = false
+        r.until = 0
+    }
     save_record(vault_name, r)
 }
 
@@ -254,7 +260,8 @@ priv fn spot_step(vault_name: str, root: str, mut todo: Vec<SpotNote>, first: bo
         }
         if !ids.is_empty() {
             if SpotStore.drop(ids.view_of()) != 0 { return .Failed }
-            r.notes.retain() { n => !was.contains(n.path) }
+            // One that was on its way may arrive after this, so it stays in the record and is taken out at every look.
+            r.notes.retain() { n => n.changed == ON_ITS_WAY || !was.contains(n.path) }
             if !save_record(vault_name, r) { return .Failed }
         }
         todo.reverse()
@@ -322,7 +329,7 @@ priv fn spot_set(on: bool, vault_name: str, root: str, asks: std.sync.Channel<Sp
     if done && !ready { return SpotSaid { on: false, notice: "This cannot be remembered, so nothing was put into Spotlight." } }
     if !done { return SpotSaid { on: kept.on, notice: NO_ANSWER } }
     match spot_look(vault_name, root, asks) {
-        .Fine => SpotSaid { on: true, notice: "${count_of(load_record(vault_name).notes.len(), "note")} can be found in Spotlight now." }
+        .Fine => SpotSaid { on: true, notice: "${count_of([n.path.clone() for n in load_record(vault_name).notes if n.changed != ON_ITS_WAY].len(), "note")} can be found in Spotlight now." }
         .Off => SpotSaid { on: false }
         .Failed => {
             // It stays off, and what went over is taken out.
@@ -342,8 +349,6 @@ priv fn spot_start(vault_name: str, asks: std.sync.Channel<SpotAsk>) -> SpotSaid
     let key = spot_lock(asks, true) ?? return SpotSaid { on: false }
     r = load_record(vault_name)
     if !r.on {
-        // Whatever was on its way has arrived long ago.
-        for n in mut r.notes { n.changed = 0 }
         let _ = r.empty(vault_name)
     }
     let _ = SpotStore.unlock(key)
