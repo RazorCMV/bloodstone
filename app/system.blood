@@ -5,6 +5,7 @@ namespace bloodsidian
 pub extern service Native {
     fn program_path(mut into: [u8]) -> i64 = "bloodstone_program_path";
     fn choose_folder(mut into: [u8]) -> i64 = "bloodstone_choose_folder";
+    fn read_pictures() -> i64 = "bloodstone_read_pictures";
     fn copied_png(mut into: [u8]) -> i64 = "bloodstone_copied_png";
 }
 

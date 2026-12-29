@@ -305,7 +305,11 @@ priv fn draw_block(r: Reader, at: u64, row: Row, b: note.Block, s: State, p: Pan
                 v.stack("picture", around(spot)) { mut v =>
                     v.stack("on", within(spot, ui.StyleId.none())) { mut v =>
                         v.image("i", ui.Size { w: dw, h: dh }, picture)
+                        draw_copy_words(b.target, dw, dh, s, mut v)
                     }
+                    let (path, known) = (b.target.clone(), s.sight.pointed == b.target || !s.sight.on)
+                    // Going on to the button is no leaving.
+                    v.on_input() { move e => match e.kind { .Move if !known => .Send(.Sight { act: .Point { path } }), .Leave if e.x < 0.0 || e.y < 0.0 || e.x >= dw || e.y >= dh => .Send(.Sight { act: .Unpoint }), _ => .Pass } }
                 }
             }
             _ => { if row.placed.len() == 1 { paint_runs(row.placed[0], note.Text { plain: picture_note(b, s.pics) }, Pen { ink: c.muted, ..here }, set, kind, look, mut v) } }

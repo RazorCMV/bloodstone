@@ -23,6 +23,8 @@ pub fn State.forget_books(mut s: State) -> bool {
     s.books.close()
     s.find.unread = []
     s.find.check = true
+    s.sight.books.close()
+    s.sight.check = true
     s.forget_map()
     true
 }
