@@ -1,0 +1,236 @@
+/// Changes of whole lanes of a board, and of all lines of a card. The words of a note are only moved, never dropped.
+namespace note
+
+/// Replaces `from..to` by `new`, but only the part that differs.
+fn narrowed(src: str, from: u64, to: u64, new: str) -> Patch {
+    let old = src[from..to].clone()
+    let least = std.num.min(old.len(), new.len())
+    let a: u64 = 0
+    while a < least && old.byte(a) == new.byte(a) { a += 1 }
+    while !old.is_char_boundary(a) || !new.is_char_boundary(a) { a -= 1 }
+    let z: u64 = 0
+    while z < least - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+    while !old.is_char_boundary(old.len() - z) || !new.is_char_boundary(new.len() - z) { z -= 1 }
+    Patch { from: from + a, to: to - z, text: new[a..new.len() - z].clone() }
+}
+
+/// The text after some changes, which are in order.
+fn with_all(src: str, all: Vec<Patch>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for p in all {
+        out.push(src[at..p.from].clone())
+        out.push(p.text)
+        at = p.to
+    }
+    out.push(src[at..].clone())
+    out
+}
+
+/// Where each lane starts, where the last one ends, and where what belongs to the archive ends.
+priv struct Ground { heads: Vec<u64>, end: u64, archive: Option<u64>, last: u64 }
+
+/// Reads the note by the same rules as `read_board`.
+priv fn ground_of(src: str) -> Ground {
+    let heads: Vec<u64> = []
+    let archive: Option<u64> = .None
+    let last = src.len()
+    let i = front_end(src)
+    while i < src.len() {
+        let from = i
+        while i < src.len() && src.byte(i) != '\n' { i += 1 }
+        i += 1
+        let line = src[from..std.num.min(i, src.len())]
+        if line.starts_with("%% kanban:settings") {
+            last = from
+            break
+        }
+        if archive is .Some(_) { continue }
+        if line.starts_with("***") && line.trim_view() == "***" { archive = .Some(from) }
+        else if line.starts_with("## ") || line == "##\n" || line == "##\r\n" || line == "##" { heads.push(from) }
+    }
+    Ground { heads, end: archive ?? last, archive, last }
+}
+
+priv fn Ground.lane(g: Ground, lane: u64) -> (u64, u64) { (g.heads[lane], if lane + 1 < g.heads.len() { g.heads[lane + 1] } else { g.end }) }
+
+/// The end of the last line in `from..to` that says something, without its line's end. `from` when none does.
+priv fn filled_to(src: str, from: u64, to: u64) -> u64 {
+    let end = from
+    let i = from
+    while i < to {
+        let start = i
+        while i < to && src.byte(i) != '\n' { i += 1 }
+        let stop = if i > start && src.byte(i - 1) == '\r' { i - 1 } else { i }
+        if !src[start..stop].trim_view().is_empty() { end = stop }
+        i += 1
+    }
+    end
+}
+
+/// A name on one line.
+priv fn one_line(text: str) -> str { std.text.join([p.trim() for p in text.replace("\r", "\n").split("\n") if !p.trim_view().is_empty()], " ") }
+
+/// Where the name of a lane is written.
+priv fn title_at(src: str, head: u64) -> (u64, u64) {
+    let (_, end) = line_around(src, head)
+    let from = head + 2
+    while from < end && (src.byte(from) == ' ' || src.byte(from) == '\t') { from += 1 }
+    (from, from + src[from..end].trim_end().len())
+}
+
+/// The name of a lane as it is written, with the number of cards it should have.
+pub fn lane_title(src: str, lane: u64) -> str {
+    let g = ground_of(src)
+    if lane >= g.heads.len() { return "" }
+    let (from, to) = title_at(src, g.heads[lane])
+    src[from..to].clone()
+}
+
+pub fn rename_lane(src: str, lane: u64, text: str) -> Vec<Patch> {
+    let g = ground_of(src)
+    let name = one_line(text)
+    if lane >= g.heads.len() || name.is_empty() || name == lane_title(src, lane) { return [] }
+    let (from, to) = title_at(src, g.heads[lane])
+    if from == g.heads[lane] + 2 { name = " $name" }
+    [narrowed(src, from, to, name)]
+}
+
+/// The line ends that make an empty line before `at`.
+priv fn gap_before(src: str, at: u64, nl: str) -> str {
+    if at == 0 { return "" }
+    if src.byte(at - 1) != '\n' { return "$nl$nl" }
+    if blank_at(src, line_around(src, at - 1).0) { "" } else { nl.clone() }
+}
+
+/// Adds a lane behind the last one.
+pub fn add_lane(src: str, text: str) -> Vec<Patch> {
+    let name = one_line(text)
+    if name.is_empty() { return [] }
+    let nl = break_of(src)
+    let at = ground_of(src).end
+    [Patch { from: at, to: at, text: "${gap_before(src, at, nl)}## $name$nl$nl${if at < src.len() { "$nl$nl" } else { "" }}" }]
+}
+
+/// Puts lane `lane` where lane `to` is now. The empty lines between lanes stay where they are.
+pub fn move_lane(src: str, lane: u64, to: u64) -> Vec<Patch> {
+    let g = ground_of(src)
+    if lane == to || lane >= g.heads.len() || to >= g.heads.len() { return [] }
+    let (low, high) = (std.num.min(lane, to), std.num.max(lane, to))
+    let bodies: Vec<str> = []
+    let gaps: Vec<str> = []
+    for l in low..high + 1 {
+        let (from, end) = g.lane(l)
+        let stop = filled_to(src, from, end)
+        bodies.push(src[from..stop].clone())
+        gaps.push(src[stop..end].clone())
+    }
+    let out = ""
+    for i in 0..bodies.len() {
+        // Which lane stands here now.
+        let n = if low + i == to { lane - low } else if lane < to { i + 1 } else { i - 1 }
+        out.push(bodies[n])
+        out.push(gaps[i])
+    }
+    [Patch { from: g.heads[low], to: g.lane(high).1, text: out }]
+}
+
+/// Everything in a lane below its name.
+priv fn held_in(b: Board, src: str, g: Ground, lane: u64) -> str {
+    let from = std.num.min(next_line(src, b.lanes[lane].room), g.lane(lane).1)
+    while from < g.lane(lane).1 && blank_at(src, from) {
+        let next = next_line(src, from)
+        if next == from { break }
+        from = next
+    }
+    src[from..std.num.max(filled_to(src, from, g.lane(lane).1), from)].clone()
+}
+
+/// Whether nothing is lost with a lane.
+pub fn Board.is_bare(b: Board, src: str, lane: u64) -> bool {
+    let g = ground_of(src)
+    lane < g.heads.len() && lane < b.lanes.len() && held_in(b, src, g, lane).is_empty()
+}
+
+/// Takes a lane away. All it holds goes to the end of the board's archive, which is made as the Kanban plugin does.
+pub fn Board.drop_lane(b: Board, src: str, lane: u64) -> Vec<Patch> {
+    let g = ground_of(src)
+    if lane >= g.heads.len() || lane >= b.lanes.len() { return [] }
+    let nl = break_of(src)
+    let (from, to) = g.lane(lane)
+    let gone = Patch { from, to, text: "" }
+    let held = held_in(b, src, g, lane)
+    if held.is_empty() { return [gone] }
+    if g.archive is .Some(a) {
+        let mark = next_line(src, a)
+        let at = if mark == a { src.len() } else { filled_to(src, mark, g.last) }
+        // Nothing stands below the line yet.
+        if at <= mark {
+            let end = line_around(src, a).1
+            return [gone, Patch { from: end, to: end, text: "$nl$nl## Archive$nl$nl$held" }]
+        }
+        let head = src[line_around(src, at).0..at].starts_with("#")
+        return [gone, Patch { from: at, to: at, text: "${if head { nl } else { "" }}$nl$held" }]
+    }
+    let left = if to == g.end { from } else { g.end }
+    [gone, Patch { from: g.end, to: g.end, text: "${gap_before(src, left, nl)}***$nl$nl## Archive$nl$nl$held$nl${if g.end < src.len() { "$nl$nl" } else { "" }}" }]
+}
+
+/// The lines below a card's first one: where each ends, and what it says without the room in front that all of them share.
+priv fn below(c: Card, src: str) -> (Vec<u64>, Vec<str>, str) {
+    let ends: Vec<u64> = []
+    let raw: Vec<str> = []
+    let i = next_line(src, c.start)
+    while i > c.start && i < c.end {
+        let (from, to) = line_around(src, i)
+        ends.push(to)
+        raw.push(src[from..to].clone())
+        let next = next_line(src, i)
+        if next == i { break }
+        i = next
+    }
+    let room: Option<str> = .None
+    for l in raw {
+        if l.trim_view().is_empty() { continue }
+        let n: u64 = 0
+        while l.byte(n) == ' ' || l.byte(n) == '\t' { n += 1 }
+        if room is .Some(r) {
+            let k: u64 = 0
+            while k < n && k < r.len() && l.byte(k) == r.byte(k) { k += 1 }
+            n = k
+        }
+        room = .Some(l[0..n].clone())
+    }
+    let lead = room ?? "\t"
+    (ends, [if l.trim_view().is_empty() { "" } else { l[lead.len()..].clone() } for l in raw], lead)
+}
+
+/// All that a card says, as one writes it: its first line, and the others without the room in front of them.
+pub fn Card.words(c: Card, src: str) -> str {
+    let all = below(c, src).1
+    if all.is_empty() { c.text.clone() } else { "${c.text}\n${std.text.join(all, "\n")}" }
+}
+
+/// Gives a card other lines. Those that say the same keep every byte.
+pub fn Card.rewrite(c: Card, src: str, text: str) -> Vec<Patch> {
+    let new = [l.clone() for l in text.replace("\r\n", "\n").replace("\r", "\n").replace("\u{0}", "").split("\n")]
+    while !new.is_empty() && new[new.len() - 1].trim_view().is_empty() { new.truncate(new.len() - 1) }
+    while !new.is_empty() && new[0].trim_view().is_empty() { new = new[1..].to_vec() }
+    if new.is_empty() { return [] }
+    let out = c.reword(src, new[0])
+    new = [if l.trim_view().is_empty() { "" } else { l.clone() } for l in new[1..]]
+    let (ends, old, lead) = below(c, src)
+    let least = std.num.min(old.len(), new.len())
+    let a: u64 = 0
+    while a < least && old[a] == new[a] { a += 1 }
+    let z: u64 = 0
+    while z < least - a && old[old.len() - 1 - z] == new[new.len() - 1 - z] { z += 1 }
+    if a + z == old.len() && a + z == new.len() { return out }
+    let nl = break_of(src)
+    let first = line_around(src, c.start).1
+    let fresh = ""
+    for l in new[a..new.len() - z] { fresh.push(if l.is_empty() { nl } else { "$nl$lead$l" }) }
+    let from = if a == 0 { first } else { ends[a - 1] }
+    out.push(Patch { from, to: if old.len() - z > a { ends[old.len() - z - 1] } else { from }, text: fresh })
+    out
+}

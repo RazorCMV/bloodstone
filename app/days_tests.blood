@@ -331,3 +331,60 @@ test "a click on a task's box ticks it, and one on its words opens the note ther
         }
     }
 }
+
+const AGAIN: str = "- [ ] a 🔁 every day 📅 2026-12-15\n- [ ] b\n- [ ] odd 🔁 sometimes 📅 2026-12-15\n"
+const AGAIN_DONE: str = "- [ ] a 🔁 every day 📅 2026-12-16\n- [x] a 🔁 every day 📅 2026-12-15 ✅ 2026-12-16\n- [ ] b\n- [ ] odd 🔁 sometimes 📅 2026-12-15\n"
+
+test "a repeating task makes its next one from the note, the list and a board, and one undo takes both back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/n.md", AGAIN)
+            let s = desk(AGAIN)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            // In the note, with the pointer and with the key.
+            let first = s.pane.reader.page.note.blocks[0].start
+            day_step(mut s, .Tick { start: first })
+            assert draft_text(s) == AGAIN_DONE
+            day_step(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == AGAIN
+            day_step(mut s, .Begin)
+            day_step(mut s, .Edit { op: .Select { from: 8, to: 8 } })
+            day_step(mut s, .Edit { op: .Check })
+            assert draft_text(s) == AGAIN_DONE
+            day_step(mut s, .Edit { op: .Undo })
+            day_step(mut s, .Edit { op: .Leave })
+            assert draft_text(s) == AGAIN
+            // In the list, where the ticked one keeps its place and the next one comes to its own.
+            day_step(mut s, .Tasks { act: .Open })
+            assert listed(s) == ["Overdue 2", "- a", "- odd", "No date 1", "- b"]
+            day_step(mut s, .Tasks { act: .Turn { row: 1 } })
+            assert file("/e/n.md") == AGAIN_DONE && listed(s) == ["Overdue 2", "x a", "- odd", "Today 1", "- a", "No date 1", "- b"]
+            // The one below it keeps its place as well, though it is another number in its note now.
+            day_step(mut s, .Tasks { act: .Turn { row: 6 } })
+            assert listed(s) == ["Overdue 2", "x a", "- odd", "Today 1", "- a", "No date 1", "x b"]
+            day_step(mut s, .Tasks { act: .Undo })
+            day_step(mut s, .Tasks { act: .Undo })
+            assert file("/e/n.md") == AGAIN && listed(s) == ["Overdue 2", "- a", "- odd", "No date 1", "- b"] && s.notice.is_empty()
+            // A rule that is not understood is said, and the tick stays.
+            day_step(mut s, .Tasks { act: .Turn { row: 2 } })
+            assert file("/e/n.md") == AGAIN.replace("[ ] odd 🔁 sometimes 📅 2026-12-15", "[x] odd 🔁 sometimes 📅 2026-12-15 ✅ 2026-12-16") && s.notice.contains("“sometimes”")
+        }
+        provide { save.Notes.Disk("/e", "/b") } {
+            let board = PLAN.replace("- [ ] one\n", "- [ ] one 🔁 every week\n\tmore\n")
+            let s = desk(board)
+            s.days = Days { today: TODAY, looked: 1_000_000_000_000 }
+            day_step(mut s, .Noted)
+            let r = s.card_at(s.pane.board, 0, 0)
+            day_step(mut s, .Board { act: .Press { x: r.x + 16.0, y: r.y + 14.0 } })
+            day_step(mut s, .Board { act: .Release })
+            assert draft_text(s) == board.replace("- [ ] one 🔁 every week\n", "- [ ] one 🔁 every week\n- [x] one 🔁 every week ✅ 2026-12-16\n")
+            day_step(mut s, .Edit { op: .Undo })
+            s.pane.board.jobs.push(.Shift { lane: 0, card: 0, was: "one 🔁 every week\nmore", to: 1, at: 0 })
+            day_step(mut s, .Noted)
+            assert draft_text(s).contains("## To do\n\n- [ ] one 🔁 every week\n- [ ] two") && draft_text(s).contains("- [x] one 🔁 every week ✅ 2026-12-16\n\tmore\n")
+            day_step(mut s, .Edit { op: .Undo })
+            assert draft_text(s) == board
+        }
+    }
+}

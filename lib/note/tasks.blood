@@ -62,7 +62,7 @@ priv fn Signs.take(mut g: Signs, sign: Sign, day: i64) {
 }
 
 /// Reads `[name:: value]` or `(name:: value)` at `at`. Returns where it ends.
-priv fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
+fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
     let close: u8 = if s.byte(at) == '[' { ']' } else { ')' }
     let end = at + 1
     while end < s.len() && s.byte(end) != close { end += 1 }
@@ -216,9 +216,12 @@ pub fn find_task(src: str, raw: str, start: u64) -> Option<Task> {
     best
 }
 
-/// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day, or loses it.
-pub fn Task.turn(t: Task, today: i64) -> Vec<Patch> {
-    let out: Vec<Patch> = [Patch { from: t.mark, to: t.mark + 1, text: if t.done { " " } else { "x" } }]
+/// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day, or loses it. One that comes again
+/// gets the next one above it. `eol` is how the note ends its lines.
+pub fn Task.turn(t: Task, today: i64, eol: str = "\n") -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    if !t.done && t.next_line(today) is .Some(line) { out.push(Patch { from: t.start, to: t.start, text: "$line$eol" }) }
+    out.push(Patch { from: t.mark, to: t.mark + 1, text: if t.done { " " } else { "x" } })
     if !t.signs.signed { return out }
     if !t.done {
         let at = t.start + words_end(t.raw)

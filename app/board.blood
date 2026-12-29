@@ -16,7 +16,7 @@ pub struct LaneBox { cards: Vec<CardBox> = [], tall: f32 = 0.0, down: f32 = 0.0 
 
 /// What lies under the pointer.
 @derive(Copy, Eq, Show)
-pub enum BoardSpot { Nothing, Field, Lane { lane: u64 }, Add { lane: u64 }, Card { lane: u64, card: u64 }, Check { lane: u64, card: u64 }, Link { lane: u64, card: u64, mark: u64 } }
+pub enum BoardSpot { Nothing, Field, Lane { lane: u64 }, Add { lane: u64 }, Card { lane: u64, card: u64 }, Check { lane: u64, card: u64 }, Link { lane: u64, card: u64, mark: u64 }, More { lane: u64 }, Menu { row: u64 }, NewLane }
 
 /// A place on the board, in points.
 @derive(Copy)
@@ -25,8 +25,10 @@ pub struct BoardPoint { x: f32, y: f32 }
 /// A card under a pressed button: where it was taken, and where the pointer is.
 pub struct HeldCard { spot: BoardSpot, lane: u64, card: u64, from: BoardPoint, at: BoardPoint, moves: bool = false }
 
-/// The words that are typed for a card, or for a new one at the end of a lane.
-pub struct CardField { lane: u64, card: Option<u64>, was: str = "", text: str = "" }
+/// The lines that are typed for a card, or for a new one at the end of a lane. `line` has the keyboard.
+pub struct CardField { lane: u64, card: Option<u64>, was: str = "", lines: Vec<str> = [""], line: u64 = 0 }
+
+fn CardField.text(f: CardField) -> str { std.text.join(f.lines, "\n") }
 
 /// Something to do to the note before the next frame. `was` are the words of the card it is for.
 @derive(Eq, Show)
@@ -35,6 +37,11 @@ pub enum BoardJob {
     Turn { lane: u64, card: u64, was: str }
     Word { lane: u64, card: u64, was: str, text: str }
     Add { lane: u64, text: str }
+    /// What is done to whole lanes, whose names are `was`.
+    NewLane { text: str }
+    Name { lane: u64, was: str, text: str }
+    MoveLane { lane: u64, was: str, to: u64 }
+    DropLane { lane: u64, was: str }
 }
 
 /// Something left to do to a board that is no longer on show.
@@ -56,6 +63,8 @@ pub struct BoardView {
     held: Option<HeldCard> = .None
     over: BoardSpot = .Nothing
     field: Option<CardField> = .None
+    /// The lane whose menu is open.
+    menu: Option<u64> = .None
     jobs: Vec<BoardJob> = []
     /// The boards that the user wants to see as Markdown.
     plain: Vec<str> = []
@@ -68,7 +77,7 @@ pub struct BoardView {
 }
 
 @derive(Eq, Show)
-pub enum BoardAct { Toggle, Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release, Drop, Over { spot: BoardSpot }, Scroll { x: f32, y: f32, dx: f32, dy: f32 }, Type { text: str }, Enter, Leave }
+pub enum BoardAct { Toggle, Press { x: f32, y: f32 }, Drag { x: f32, y: f32 }, Release, Drop, Over { spot: BoardSpot }, Scroll { x: f32, y: f32, dx: f32, dy: f32 }, Type { text: str }, Line { at: u64, text: str }, Break { at: u64 }, Join { at: u64 }, Near { at: u64, down: bool }, Enter, Leave, Lane { lane: Option<u64>, act: LaneAct } }
 
 const LANE_GAP: f32 = 14.0
 const LANE_HEAD: f32 = 44.0
@@ -91,9 +100,11 @@ fn State.on_board(s: State, p: Pane) -> bool {
 /// Whether the words of a card are being typed.
 fn State.writes_card(s: State) -> bool { s.pane.board.field is .Some(_) && s.on_board(s.pane) }
 
-fn State.card_field(s: State) -> ui.Id { ui.key("root").child("app").child("main").child(side_key(s.right)).child("pane").child("board").child("sheet").child("place").child("words") }
+fn State.card_field(s: State) -> ui.Id { ui.key("root").child("app").child("main").child(side_key(s.right)).child("pane").child("board").child("sheet").child("place").child(match s.pane.board.field { .Some(f) => line_key(f.line), .None => "words" }) }
 
-priv fn BoardView.lane_x(b: BoardView, lane: u64, side: f32) -> f32 { side + lane.to_f32() * (b.wide + LANE_GAP) - b.along }
+fn line_key(at: u64) -> str { if at == 0 { "words" } else { "w$at" } }
+
+fn BoardView.lane_x(b: BoardView, lane: u64, side: f32) -> f32 { side + lane.to_f32() * (b.wide + LANE_GAP) - b.along }
 
 /// How high a lane is in a room of that height: its cards, or as much of them as fits.
 fn BoardView.lane_high(b: BoardView, lane: u64, room: f32, foot: f32) -> f32 { std.num.min(LANE_HEAD + b.lanes[lane].tall + foot, room) }
@@ -128,19 +139,21 @@ priv fn State.field_at(s: State, b: BoardView) -> Option<ui.Rect> {
         .Some(c) => s.card_at(b, lane, c)
         .None => ui.Rect { x: b.lane_x(lane, s.board_side()) + LANE_PAD, y: end - 38.0, w: b.wide - 2.0 * LANE_PAD, h: 38.0 }
     }
-    let h = 38.0
+    let h = s.field_lines(f).to_f32() * FIELD_LINE + FIELD_REST
     .Some(ui.Rect { y: std.num.clamp(r.y, 8.0 + LANE_HEAD, std.num.max(end - h, 8.0 + LANE_HEAD)), h, ..r })
 }
 
 fn State.board_spot(s: State, b: BoardView, x: f32, y: f32) -> BoardSpot {
     if s.field_at(b) is .Some(r) && over_at(x, y, r) { return .Field }
+    if s.menu_at(b) is .Some(r) && over_at(x, y, r) { return .Menu { row: (std.num.max(y - r.y - MENU_PAD, 0.0) / MENU_LINE).to_u64() } }
+    if s.may_edit && over_at(x, y, s.new_lane_at(b)) { return .NewLane }
     let foot = s.board_foot()
     for lane in 0..b.lanes.len() {
         let left = b.lane_x(lane, s.board_side())
         let high = b.lane_high(lane, s.board_room(), foot)
         if !over_at(x, y, ui.Rect { x: left, y: 8.0, w: b.wide, h: high }) { continue }
         if s.may_edit && y >= 8.0 + high - foot { return .Add { lane } }
-        if y < 8.0 + LANE_HEAD { return .Lane { lane } }
+        if y < 8.0 + LANE_HEAD { return if s.may_edit && x > left + b.wide - MORE_WIDE { .More { lane } } else { .Lane { lane } } }
         for card in 0..b.lanes[lane].cards.len() {
             let r = s.card_at(b, lane, card)
             if !over_at(x, y, r) { continue }
@@ -177,7 +190,7 @@ fn State.board_goal(s: State, b: BoardView, at: BoardPoint) -> (u64, u64) {
 
 priv fn State.scroll_board(mut s: State, lane: Option<u64>, dx: f32, dy: f32) {
     let b = s.pane.board.lanes.len().to_f32()
-    let all = 2.0 * s.board_side() + b * (s.pane.board.wide + LANE_GAP) - LANE_GAP
+    let all = 2.0 * s.board_side() + b * (s.pane.board.wide + LANE_GAP) - LANE_GAP + s.strip_wide()
     s.pane.board.along = std.num.clamp(s.pane.board.along + dx, 0.0, std.num.max(all - s.pane_box(s.right).1, 0.0))
     let .Some(l) = lane else { return }
     if l >= s.pane.board.lanes.len() { return }
@@ -200,12 +213,13 @@ priv fn State.show_card(mut s: State, lane: u64, card: Option<u64>) {
 }
 
 /// Gives what was typed to the note. The field closes.
-priv fn State.keep_card(mut s: State) {
+fn State.keep_card(mut s: State) {
     let taken: Option<CardField> = .None
     std.mem.swap(mut taken, mut s.pane.board.field)
     let .Some(f) = move taken else { return }
-    if f.text.trim_view().is_empty() || f.text == f.was { return }
-    s.pane.board.jobs.push(match f.card { .Some(card) => .Word { lane: f.lane, card, was: f.was.clone(), text: f.text.clone() }, .None => .Add { lane: f.lane, text: f.text.clone() } })
+    let text = f.text()
+    if text.trim_view().is_empty() || text == f.was { return }
+    s.pane.board.jobs.push(match f.card { .Some(card) => .Word { lane: f.lane, card, was: f.was.clone(), text }, .None => .Add { lane: f.lane, text } })
 }
 
 /// The board goes out of sight: what was typed in its field and what waits still comes into its note.
@@ -245,9 +259,9 @@ fn State.run_late(mut s: State) -> bool needs { vault.Files } {
 }
 
 fn State.write_lane_card(mut s: State, lane: u64, card: Option<u64>) {
-    let text = match card { .Some(c) => s.pane.board.now.lanes[lane].cards[c].text.clone(), .None => "" }
+    let text = match card { .Some(c) => s.pane.board.now.lanes[lane].cards[c].words(s.pane.board.src), .None => "" }
     s.show_card(lane, card)
-    s.pane.board.field = .Some(CardField { lane, card, was: text.clone(), text })
+    s.pane.board.field = .Some(CardField { lane, card, was: text.clone(), lines: [l.clone() for l in text.split("\n")] })
 }
 
 /// True when the field should get the keyboard.
@@ -264,6 +278,22 @@ fn State.act_on_board(mut s: State, act: BoardAct) -> bool {
             let spot = s.board_spot(s.pane.board, x, y)
             if spot is .Field { return false }
             s.keep_card()
+            let menu = s.pane.board.menu
+            s.pane.board.menu = .None
+            if spot is .Menu { row } && menu is .Some(lane) {
+                s.pick_in_menu(lane, row)
+                return false
+            }
+            if spot is .More { lane } {
+                if menu != .Some(lane) { s.pane.board.menu = .Some(lane) }
+                return false
+            }
+            // A click beside the menu only closes it.
+            if menu is .Some(_) { return false }
+            if spot is .NewLane {
+                s.act_on_lane(.None, .Name)
+                return false
+            }
             match spot {
                 .Card { lane, card } | .Check { lane, card } | .Link { lane, card, .. } => { s.pane.board.held = .Some(HeldCard { spot, lane, card, from: BoardPoint { x, y }, at: BoardPoint { x, y } }) }
                 .Add { lane } => {
@@ -290,7 +320,7 @@ fn State.act_on_board(mut s: State, act: BoardAct) -> bool {
             let .Some(h) = s.pane.board.held.clone() else { return false }
             s.pane.board.held = .None
             if h.lane >= s.pane.board.now.lanes.len() || h.card >= s.pane.board.now.lanes[h.lane].cards.len() { return false }
-            let was = s.pane.board.now.lanes[h.lane].cards[h.card].text.clone()
+            let was = s.pane.board.now.lanes[h.lane].cards[h.card].words(s.pane.board.src)
             if h.moves {
                 let (to, at) = s.board_goal(s.pane.board, h.at)
                 s.pane.board.jobs.push(.Shift { lane: h.lane, card: h.card, was, to, at })
@@ -316,13 +346,15 @@ fn State.act_on_board(mut s: State, act: BoardAct) -> bool {
         .Over { spot } => { s.pane.board.over = spot }
         .Scroll { x, y, dx, dy } => {
             let spot = s.board_spot(s.pane.board, x, y)
-            let lane: Option<u64> = match spot { .Lane { lane } | .Add { lane } | .Card { lane, .. } | .Check { lane, .. } | .Link { lane, .. } => .Some(lane), _ => .None }
+            let lane: Option<u64> = match spot { .Lane { lane } | .More { lane } | .Add { lane } | .Card { lane, .. } | .Check { lane, .. } | .Link { lane, .. } => .Some(lane), _ => .None }
             s.scroll_board(lane, dx, dy)
         }
-        .Type { text } => { if s.pane.board.field is .Some(f) { s.pane.board.field = .Some(CardField { lane: f.lane, card: f.card, was: f.was.clone(), text: text.clone() }) } }
+        .Type { text } => { if s.pane.board.field is .Some(f) { return s.act_on_board(.Line { at: f.line, text: text.clone() }) } }
+        .Line { .. } | .Break { .. } | .Join { .. } | .Near { .. } => return s.type_lines(act)
+        .Lane { lane, act: what } => s.act_on_lane(lane, what)
         .Enter => {
             let .Some(f) = s.pane.board.field else { return false }
-            let (lane, more) = (f.lane, f.card is .None && !f.text.trim_view().is_empty())
+            let (lane, more) = (f.lane, f.card is .None && !f.text().trim_view().is_empty())
             s.keep_card()
             // After a new card comes the next one.
             if more {
@@ -348,15 +380,16 @@ priv fn State.go_to_link(mut s: State, link: note.Link) {
     }
 }
 
-priv fn says(b: note.Board, lane: u64, card: u64, was: str) -> bool { lane < b.lanes.len() && card < b.lanes[lane].cards.len() && b.lanes[lane].cards[card].text == was }
+priv fn says(b: note.Board, src: str, lane: u64, card: u64, was: str) -> bool { lane < b.lanes.len() && card < b.lanes[lane].cards.len() && b.lanes[lane].cards[card].words(src) == was }
 
 /// The changes a job makes, if its card still says what it said.
 priv fn job_edits(b: note.Board, src: str, job: BoardJob, today: i64) -> Option<Vec<note.Patch>> {
     match job {
-        .Shift { lane, card, was, to, at } => if says(b, lane, card, was) { .Some(b.shift(src, lane, card, to, at)) } else { .None }
-        .Turn { lane, card, was } => if says(b, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(t.turn(today)) } else { .None }
-        .Word { lane, card, was, text } => if says(b, lane, card, was) { .Some(b.lanes[lane].cards[card].reword(src, text)) } else { .None }
+        .Shift { lane, card, was, to, at } => if says(b, src, lane, card, was) { .Some(b.shift(src, lane, card, to, at, today)) } else { .None }
+        .Turn { lane, card, was } => if says(b, src, lane, card, was) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { .Some(t.turn(today, note.break_of(src))) } else { .None }
+        .Word { lane, card, was, text } => if says(b, src, lane, card, was) { .Some(b.lanes[lane].cards[card].rewrite(src, text)) } else { .None }
         .Add { lane, text } => if lane < b.lanes.len() { .Some(b.add(src, lane, text)) } else { .None }
+        _ => lane_edits(b, src, job)
     }
 }
 
@@ -383,7 +416,7 @@ priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { 
     match job_edits(b, src, job, s.days.today) {
         .Some(e) => { edits = e.clone() }
         .None => {
-            s.notice = "This card changed in the meantime, so it was left alone."
+            s.notice = if job.on_lane() { "This lane changed in the meantime, so it was left alone." } else { "This card changed in the meantime, so it was left alone." }
             if job is .Word { lane, text, .. } | .Add { lane, text } && !b.lanes.is_empty() {
                 edits = b.add(src, std.num.min(lane, b.lanes.len() - 1), text)
                 s.notice = "This card changed in the meantime, so your words are in a new one."
@@ -401,6 +434,7 @@ priv fn State.do_board_job(mut s: State, i: u64, job: BoardJob) -> bool needs { 
     }
     s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in edits])
     s.changed_draft(i)
+    if job.ticks(b) is .Some((lane, card)) && note.task_at(src, b.lanes[lane].cards[card].start) is .Some(t) { s.tell_odd_rule(t) }
     true
 }
 
@@ -424,6 +458,7 @@ priv fn State.lay_board(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.pane.board.on = note.is_board(src)
     if fresh {
         s.pane.board.field = .None
+        s.pane.board.menu = .None
         s.pane.board.along = 0.0
     }
     s.pane.board.held = .None
@@ -436,7 +471,7 @@ priv fn State.lay_board(mut s: State) -> bool needs { vault.Files, Ruler } {
     let n = std.num.max(b.lanes.len(), 1).to_f32()
     let side = s.board_side()
     // On a phone a lane leaves room for a glimpse of the next one.
-    let wide = if s.is_slim() { width - 2.0 * side - (if n > 1.0 { 26.0 } else { 0.0 }) } else { std.num.clamp((width - 2.0 * side + LANE_GAP) / n - LANE_GAP, 256.0, 340.0) }
+    let wide = if s.is_slim() { width - 2.0 * side - (if n > 1.0 { 26.0 } else { 0.0 }) } else { std.num.clamp((width - 2.0 * side - s.strip_wide() + LANE_GAP) / n - LANE_GAP, 256.0, 340.0) }
     let inner = wide - 2.0 * LANE_PAD
     let small = rich.Setting { size: theme.TextSize { size: s.look.text.section.size, line: 20.0 }, inline_code: s.look.text.inline_code }
     let lanes: Vec<LaneBox> = []
@@ -471,6 +506,7 @@ priv fn State.lay_board(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.pane.board.src = src
     s.pane.board.wide = wide
     if s.pane.board.field is .Some(f) && f.lane >= s.pane.board.lanes.len() { s.keep_card() }
+    if s.pane.board.menu is .Some(m) && m >= s.pane.board.lanes.len() { s.pane.board.menu = .None }
     for l in 0..s.pane.board.lanes.len() { s.scroll_board(.Some(l), 0.0, 0.0) }
     true
 }
@@ -527,17 +563,18 @@ fn draw_board(s: State, p: Pane, w: f32, mut v: ui.View<Msg>) {
     let room = s.board_room()
     v.stack("board", ui.Box { w: .Fixed(w), h: .Fill, style: clip }) { mut v =>
         let side = s.board_side()
-        let place: Option<ui.Rect> = if b.held is .Some(h) && h.moves { .Some(s.held_at(b, h)) } else { s.field_at(b) }
+        let place: Option<ui.Rect> = if b.held is .Some(h) && h.moves { .Some(s.held_at(b, h)) } else if b.field is .Some(_) { s.field_at(b) } else { s.menu_at(b) }
         let pad = match place { .Some(r) => ui.Insets { left: std.num.max(r.x, 0.0), top: r.y }, .None => ui.Insets {} }
         v.stack("sheet", ui.Box { w: .Fixed(w), h: .Fill, pad }) { mut v =>
-            if b.lanes.is_empty() { let _ = v.paint_text("This board has no lanes yet. A heading such as ## To do makes one.", mark_at(side, w - 2.0 * side, look.text.hit, rgb(c.muted), .Body)) }
+            if b.lanes.is_empty() { let _ = v.paint_text(if s.may_edit { "This board has no lanes yet. The sign on the right makes one." } else { "This board has no lanes yet." }, mark_at(side, w - 2.0 * side - s.strip_wide(), look.text.hit, rgb(c.muted), .Body)) }
             let goal: Option<(u64, u64)> = if b.held is .Some(h) && h.moves { .Some(s.board_goal(b, h.at)) } else { .None }
             for lane in 0..b.lanes.len() {
                 let x = b.lane_x(lane, side)
                 if x > w || x + b.wide < 0.0 { continue }
                 draw_lane(s, p, lane, x, room, goal, mut v)
             }
-            let all = b.lane_x(b.lanes.len(), side) + b.along - LANE_GAP + side
+            if s.may_edit { draw_new_lane(s, b, mut v) }
+            let all = b.lane_x(b.lanes.len(), side) + b.along - LANE_GAP + side + s.strip_wide()
             if all > w + 1.0 {
                 // Lanes that do not fit: a bar shows where this is.
                 let long = (w - 2.0 * side) * w / all
@@ -553,14 +590,8 @@ fn draw_board(s: State, p: Pane, w: f32, mut v: ui.View<Msg>) {
                 }
                 return
             }
-            if place is .Some(r) && b.field is .Some(f) {
-                let ink = v.style(ui.Style { bg: .Some(rgb(c.ground)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), radius: look.space.corner, border_w: 1.5, border: .Some(rgb(c.blue)), pad: ui.Insets { left: 10.0, right: 10.0, top: 6.0, bottom: 6.0 } })
-                v.stack("place", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
-                    v.field("words", if f.card is .None { "New card" } else { "Words of the card" }, f.text, ui.FieldSpec { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, font: .Some(font(.Body, look.text.hit.size)), style: ink }) { move text => .Board { act: .Type { text } } }
-                    v.on_key(.Enter, ui.Mods {}, .Board { act: .Enter })
-                    v.on_key(.Escape, ui.Mods {}, .Board { act: .Leave })
-                }
-            }
+            if place is .Some(r) && b.field is .Some(f) { draw_card_field(s, f, r, mut v) }
+            else if place is .Some(r) && b.menu is .Some(lane) { draw_lane_menu(s, b, lane, r, mut v) }
         }
     }
     v.on_input() { move e => board_input(s, p, e) }
@@ -595,11 +626,13 @@ priv fn draw_lane(s: State, p: Pane, lane: u64, x: f32, room: f32, goal: Option<
     let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y: 8.0, w: wide, h: high }, fill: rgb(c.panel), radius: look.space.quick_corner, border_w: look.space.rule, border_color: rgb(if aimed { c.strong_rule } else { c.rule }) })
     let size = theme.TextSize { size: look.text.hit.size, line: LANE_HEAD }
     let n = l.cards.len()
+    let menu = if s.may_edit { MORE_WIDE - LANE_PAD - 2.0 } else { 0.0 }
+    if s.may_edit { draw_lane_more(s, b, lane, x, mut v) }
     let count = match l.most { .Some(m) => "$n of $m", .None => "$n" }
     let full = l.most is .Some(m) && n > m
-    let head = mark_at(x + LANE_PAD + 4.0, wide - 90.0, size, rgb(c.text), .Bold)
-    let _ = v.paint_text(s.kind.kit.cut(l.title, size.size, .Bold, wide - 94.0), ui.PaintText { at: ui.Rect { y: 8.0 + head.at.y, ..head.at }, ..head })
-    let tail = mark_to(x + wide - 80.0, 80.0 - LANE_PAD - 4.0, theme.TextSize { size: look.text.small.size, line: LANE_HEAD }, rgb(if full { c.removed } else { c.muted }), .Body, .Right)
+    let head = mark_at(x + LANE_PAD + 4.0, wide - 90.0 - menu, size, rgb(c.text), .Bold)
+    let _ = v.paint_text(s.kind.kit.cut(l.title, size.size, .Bold, wide - 94.0 - menu), ui.PaintText { at: ui.Rect { y: 8.0 + head.at.y, ..head.at }, ..head })
+    let tail = mark_to(x + wide - 80.0 - menu, 80.0 - LANE_PAD - 4.0, theme.TextSize { size: look.text.small.size, line: LANE_HEAD }, rgb(if full { c.removed } else { c.muted }), .Body, .Right)
     let _ = v.paint_text(if l.complete { "✓ $count" } else { count }, ui.PaintText { at: ui.Rect { y: 8.0 + tail.at.y, ..tail.at }, ..tail })
     let (top, end) = (8.0 + LANE_HEAD, 8.0 + high - foot)
     for card in 0..b.lanes[lane].cards.len() {

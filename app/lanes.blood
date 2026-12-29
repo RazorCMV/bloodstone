@@ -1,0 +1,220 @@
+/// What is done to whole lanes of a board, and the field that holds all lines of a card.
+namespace bloodsidian
+
+@derive(Copy, Eq, Show)
+pub enum LaneAct { Name, Left, Right, Drop, Close }
+
+const FIELD_LINE: f32 = 25.0
+/// The room above and below the lines of a card's field, with the line that says what the keys do.
+const FIELD_REST: f32 = 30.0
+const MORE_WIDE: f32 = 36.0
+const MENU_LINE: f32 = 32.0
+const MENU_PAD: f32 = 6.0
+const MENU_WIDE: f32 = 190.0
+
+/// The room beside the lanes for the sign that makes a new one.
+fn State.strip_wide(s: State) -> f32 { if s.may_edit { 40.0 + LANE_GAP } else { 0.0 } }
+
+fn State.new_lane_at(s: State, b: BoardView) -> ui.Rect {
+    // Without lanes it stands at the right side of the words that say so.
+    let x = if b.lanes.is_empty() { s.pane_box(s.right).1 - s.board_side() - 40.0 } else { b.lane_x(b.lanes.len(), s.board_side()) }
+    ui.Rect { x, y: 8.0, w: 40.0, h: LANE_HEAD }
+}
+
+/// How many lines of a card's field are on show.
+fn State.field_lines(s: State, f: CardField) -> u64 {
+    let most = std.num.max(((s.board_room() - LANE_HEAD - FIELD_REST - 8.0) / FIELD_LINE).to_u64(), 1)
+    std.num.clamp(f.lines.len(), 1, most)
+}
+
+priv fn menu_rows() -> Vec<(str, LaneAct)> { [("Rename", .Name), ("Move left", .Left), ("Move right", .Right), ("Delete this lane", .Drop)] }
+
+/// Where the menu of a lane is while it is open.
+fn State.menu_at(s: State, b: BoardView) -> Option<ui.Rect> {
+    let lane = b.menu ?? return .None
+    if lane >= b.lanes.len() { return .None }
+    let right = b.lane_x(lane, s.board_side()) + b.wide - 6.0
+    .Some(ui.Rect { x: std.num.max(right - MENU_WIDE, 4.0), y: 8.0 + LANE_HEAD - 6.0, w: MENU_WIDE, h: menu_rows().len().to_f32() * MENU_LINE + 2.0 * MENU_PAD })
+}
+
+fn State.pick_in_menu(mut s: State, lane: u64, row: u64) { if menu_rows().get_cloned(row) is .Some((_, act)) { s.act_on_lane(.Some(lane), act) } }
+
+/// Asks for a name, or does something to a lane before the next frame.
+fn State.act_on_lane(mut s: State, lane: Option<u64>, act: LaneAct) {
+    s.pane.board.menu = .None
+    if act is .Close { return }
+    if !s.may_edit || !s.on_board(s.pane) {
+        s.notice = "This vault is open for reading only."
+        return
+    }
+    s.keep_card()
+    let path = s.pane.board.path.clone()
+    let count = s.pane.board.lanes.len()
+    let .Some(l) = lane else {
+        s.ask(.Lane { path, lane, was: "", cards: .None })
+        return
+    }
+    if l >= count { return }
+    let was = note.lane_title(s.pane.board.src, l)
+    match act {
+        .Name => s.ask(.Lane { path, lane, was, cards: .None })
+        .Left => { if l > 0 { s.pane.board.jobs.push(.MoveLane { lane: l, was, to: l - 1 }) } }
+        .Right => { if l + 1 < count { s.pane.board.jobs.push(.MoveLane { lane: l, was, to: l + 1 }) } }
+        .Drop => {
+            if s.pane.board.now.is_bare(s.pane.board.src, l) { s.pane.board.jobs.push(.DropLane { lane: l, was }) }
+            else { s.ask(.Lane { path, lane, was, cards: .Some(s.pane.board.now.lanes[l].cards.len()) }) }
+        }
+        .Close => ()
+    }
+}
+
+/// The box was answered. The board may be out of sight by now.
+fn State.answer_lane(mut s: State, path: str, lane: Option<u64>, was: str, drop: bool) {
+    let text = s.ask.text.clone()
+    let job: BoardJob = match lane {
+        .None => .NewLane { text }
+        .Some(l) => if drop { .DropLane { lane: l, was: was.clone() } } else { .Name { lane: l, was: was.clone(), text } }
+    }
+    s.late.push(LateJob { path: path.clone(), job })
+}
+
+/// What the box says.
+fn lane_words(lane: Option<u64>, was: str, cards: Option<u64>) -> (str, str) {
+    if lane is .None { return ("New lane", "Enter adds it. A number behind the name, such as Doing (3), is how many cards it should have.") }
+    let .Some(n) = cards else { return ("Rename this lane", "Enter keeps the name. A number in brackets is how many cards it should have.") }
+    ("Delete the lane $was?", if n == 0 { "Enter does it. The words in it go to the archive of this board." } else { "Enter does it. Its ${count_of(n, "card")} go to the archive of this board." })
+}
+
+fn BoardJob.on_lane(j: BoardJob) -> bool { j is .NewLane { .. } || j is .Name { .. } || j is .MoveLane { .. } || j is .DropLane { .. } }
+
+/// The card that a job ticks.
+fn BoardJob.ticks(j: BoardJob, b: note.Board) -> Option<(u64, u64)> {
+    match j {
+        .Turn { lane, card, .. } => .Some((lane, card))
+        .Shift { lane, card, to, .. } => if to < b.lanes.len() && b.lanes[to].complete { .Some((lane, card)) } else { .None }
+        _ => .None
+    }
+}
+
+priv fn same_lane(b: note.Board, src: str, lane: u64, was: str) -> bool { lane < b.lanes.len() && note.lane_title(src, lane) == was }
+
+/// The changes that a job makes to lanes, if the lane still has its name.
+fn lane_edits(b: note.Board, src: str, job: BoardJob) -> Option<Vec<note.Patch>> {
+    match job {
+        .NewLane { text } => .Some(note.add_lane(src, text))
+        .Name { lane, was, text } => if same_lane(b, src, lane, was) { .Some(note.rename_lane(src, lane, text)) } else { .None }
+        .MoveLane { lane, was, to } => if same_lane(b, src, lane, was) && to < b.lanes.len() { .Some(note.move_lane(src, lane, to)) } else { .None }
+        .DropLane { lane, was } => if same_lane(b, src, lane, was) { .Some(b.drop_lane(src, lane)) } else { .None }
+        _ => .None
+    }
+}
+
+/// What the palette offers for a board.
+fn State.lane_commands(s: State) -> Vec<Command> {
+    let out: Vec<Command> = []
+    if !s.may_edit || !s.on_board(s.pane) { return out }
+    out.push(command("Board: add a lane", "", .Board { act: .Lane { lane: .None, act: .Name } }))
+    let n = s.pane.board.now.lanes.len()
+    for l in 0..std.num.min(n, 20) {
+        let name = s.pane.board.now.lanes[l].title.clone()
+        out.push(command("Board: rename the lane $name", "", .Board { act: .Lane { lane: .Some(l), act: .Name } }))
+        if l > 0 { out.push(command("Board: move the lane $name to the left", "", .Board { act: .Lane { lane: .Some(l), act: .Left } })) }
+        if l + 1 < n { out.push(command("Board: move the lane $name to the right", "", .Board { act: .Lane { lane: .Some(l), act: .Right } })) }
+        out.push(command("Board: delete the lane $name", "", .Board { act: .Lane { lane: .Some(l), act: .Drop } }))
+    }
+    out
+}
+
+/// Typing in the lines of a card. True when the keyboard goes to another line.
+fn State.type_lines(mut s: State, act: BoardAct) -> bool {
+    let .Some(f) = s.pane.board.field.clone() else { return false }
+    let (lines, line) = (f.lines.clone(), f.line)
+    let moves = true
+    match act {
+        .Line { at, text } => {
+            if at >= lines.len() { return false }
+            // Pasted lines become lines of their own.
+            let parts = [p.clone() for p in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+            moves = parts.len() > 1
+            let rest = lines[at + 1..].to_vec()
+            lines.truncate(at)
+            lines.append_move(move parts)
+            line = lines.len() - 1
+            lines.append_move(move rest)
+        }
+        .Break { at } => {
+            line = std.num.min(at + 1, lines.len())
+            let rest = lines[line..].to_vec()
+            lines.truncate(line)
+            lines.push("")
+            lines.append_move(move rest)
+        }
+        .Join { at } => {
+            if lines.len() < 2 || at >= lines.len() || !lines[at].is_empty() { return false }
+            let rest = lines[at + 1..].to_vec()
+            lines.truncate(at)
+            lines.append_move(move rest)
+            line = if at > 0 { at - 1 } else { 0 }
+        }
+        .Near { at, down } => { line = if down { std.num.min(at + 1, lines.len() - 1) } else if at > 0 { at - 1 } else { 0 } }
+        _ => return false
+    }
+    s.pane.board.field = .Some(CardField { lines: move lines, line, ..f })
+    moves
+}
+
+fn draw_card_field(s: State, f: CardField, r: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let box = v.style(ui.Style { bg: .Some(rgb(c.ground)), radius: look.space.corner, border_w: 1.5, border: .Some(rgb(c.blue)), pad: ui.Insets { top: 5.0 }, clip_children: true })
+    let ink = v.style(ui.Style { bg: .Some(rgb(c.ground)), color: .Some(rgb(c.text)), caret_ink: .Some(rgb(c.blue)), pad: ui.Insets { left: 10.0, right: 10.0, top: 3.0 } })
+    let shown = s.field_lines(f)
+    let top = if f.line >= shown { f.line + 1 - shown } else { 0 }
+    v.col("place", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: box }) { mut v =>
+        for at in top..std.num.min(top + shown, f.lines.len()) {
+            v.field(line_key(at), if at > 0 { "" } else if f.card is .None { "New card" } else { "Words of the card" }, f.lines[at], ui.FieldSpec { w: .Fixed { pt: r.w }, h: .Fixed { pt: FIELD_LINE }, font: .Some(font(.Body, look.text.hit.size)), style: ink }) { move text => .Board { act: .Line { at, text } } }
+            v.on_key(.Enter, ui.Mods {}, .Board { act: .Enter })
+            v.on_key(.Enter, ui.Mods { shift: true }, .Board { act: .Break { at } })
+            v.on_key(.Escape, ui.Mods {}, .Board { act: .Leave })
+            v.on_key(.Up, ui.Mods {}, .Board { act: .Near { at, down: false } })
+            v.on_key(.Down, ui.Mods {}, .Board { act: .Near { at, down: true } })
+            if f.lines[at].is_empty() && f.lines.len() > 1 { v.on_key(.Backspace, ui.Mods {}, .Board { act: .Join { at } }) }
+        }
+        v.stack("say", ui.Box { h: .Fixed(FIELD_REST - 10.0) }) { mut v => let _ = v.paint_text("Shift+Enter: another line", mark_at(10.0, r.w - 20.0, theme.TextSize { size: 11.0, line: FIELD_REST - 12.0 }, rgb(c.muted), .Body)) }
+    }
+}
+
+/// The three dots in the head of a lane.
+fn draw_lane_more(s: State, b: BoardView, lane: u64, x: f32, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let on = b.over == .More { lane } || b.menu == .Some(lane)
+    let at = ui.Rect { x: x + b.wide - MORE_WIDE + 3.0, y: 16.0, w: 28.0, h: 28.0 }
+    if on { let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(c.chosen), radius: s.look.space.row_corner }) }
+    for i in 0..3 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: at.x + 6.5 + i.to_f32() * 6.0, y: at.y + 12.5, w: 3.0, h: 3.0 }, fill: rgb(if on { c.text } else { c.muted }), radius: 1.5 }) }
+}
+
+/// The sign behind the last lane.
+fn draw_new_lane(s: State, b: BoardView, mut v: ui.View<Msg>) {
+    let c = s.look.color
+    let on = b.over is .NewLane
+    let at = s.new_lane_at(b)
+    let _ = v.paint_rect(ui.PaintRect { at, fill: rgb(if on { c.chosen } else { c.panel }), radius: s.look.space.quick_corner, border_w: s.look.space.rule, border_color: rgb(c.rule) })
+    let _ = v.paint_text("+", ui.PaintText { at: ui.Rect { x: at.x, y: at.y + (at.h - 24.0) / 2.0, w: at.w, h: 24.0 }, color: rgb(if on { c.text } else { c.muted }), font: ui.Font.aligned(18.0, slot(.Body), .Center) })
+}
+
+fn draw_lane_menu(s: State, b: BoardView, lane: u64, r: ui.Rect, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    v.stack("place", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: r.w, h: r.h }, fill: rgb(c.panel), radius: look.space.corner, border_w: look.space.rule, border_color: rgb(c.strong_rule) })
+        let rows = menu_rows()
+        for i in 0..rows.len() {
+            let (name, act) = rows[i]
+            let y = MENU_PAD + i.to_f32() * MENU_LINE
+            let idle = (act is .Left && lane == 0) || (act is .Right && lane + 1 == b.lanes.len())
+            if b.over == (.Menu { row: i }) && !idle { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 5.0, y, w: r.w - 10.0, h: MENU_LINE }, fill: rgb(c.chosen), radius: look.space.row_corner }) }
+            let mark = mark_at(14.0, r.w - 28.0, theme.TextSize { size: look.text.section.size, line: MENU_LINE }, rgb(if idle { c.strong_rule } else { c.text }), .Body)
+            let _ = v.paint_text(name, ui.PaintText { at: ui.Rect { y: y + mark.at.y, ..mark.at }, ..mark })
+        }
+    }
+}

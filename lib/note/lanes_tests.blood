@@ -1,0 +1,101 @@
+namespace note
+
+const LANES: str = "---\n\nkanban-plugin: board\n\n---\n\n## To do (3)\n\n- [ ] one\n- [ ] two\n\ttabs\n\n\n## Empty\n\n\n\n## Done\n\n**Complete**\n- [x] old\n\n\n"
+const TAIL: str = "\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\",\"list-collapse\":[false,true]}\n```\n%%"
+
+priv fn titles(src: str) -> str { std.text.join(["${l.title}:${l.cards.len()}" for l in read_board(src).lanes], " ") }
+
+test "a lane is added, named and moved, and the settings stay as they are" {
+    let src = "$LANES$TAIL"
+    let more = with_all(src, add_lane(src, " Later\n on "))
+    assert titles(more) == "To do:2 Empty:0 Done:1 Later on:0" && more.starts_with(LANES) && more.ends_with(TAIL[1..])
+    assert more.contains("- [x] old\n\n\n\n## Later on\n\n\n\n%% kanban")
+    assert add_lane(src, " \n ").is_empty() && lane_title(src, 0) == "To do (3)" && lane_title(src, 9) == ""
+    let named = with_all(src, rename_lane(src, 0, "To doing (4)"))
+    assert named == src.replace("## To do (3)", "## To doing (4)") && rename_lane(src, 0, "To do (3)").is_empty() && rename_lane(src, 0, " ").is_empty() && rename_lane(src, 7, "x").is_empty()
+    let moved = with_all(src, move_lane(src, 0, 2))
+    assert titles(moved) == "Empty:0 Done:1 To do:2" && moved.len() == src.len() && moved.ends_with(TAIL)
+    assert with_all(moved, move_lane(moved, 2, 0)) == src && with_all(src, move_lane(src, 2, 0)) != src
+    // The last lane may end without a line's end.
+    let bare = "---\nkanban-plugin: board\n---\n## A\n- [ ] a\n## B\n- [ ] b"
+    assert with_all(bare, move_lane(bare, 0, 1)) == "---\nkanban-plugin: board\n---\n## B\n- [ ] b\n## A\n- [ ] a" && titles(with_all(bare, add_lane(bare, "C"))) == "A:1 B:1 C:0"
+    let none = "---\nkanban-plugin: board\n---\n"
+    assert titles(with_all(none, add_lane(none, "C"))) == "C:0"
+}
+
+test "what a lane holds goes to the archive" {
+    let src = "$LANES$TAIL"
+    let b = read_board(src)
+    assert b.is_bare(src, 1) && !b.is_bare(src, 0) && !b.is_bare(src, 5)
+    assert with_all(src, b.drop_lane(src, 1)) == src.replace("## Empty\n\n\n\n", "")
+    let gone = with_all(src, b.drop_lane(src, 0))
+    assert titles(gone) == "Empty:0 Done:1" && read_board(gone).archived == 2 && gone.contains("- [x] old\n\n\n\n***\n\n## Archive\n\n- [ ] one\n- [ ] two\n\ttabs\n\n\n%% kanban:settings") && gone.ends_with(TAIL)
+    let again = with_all(gone, read_board(gone).drop_lane(gone, 1))
+    assert titles(again) == "Empty:0" && read_board(again).archived == 3 && again.contains("\ttabs\n- [x] old\n\n\n%%")
+    // Words that are no cards are kept as well, and so is the form of the line ends.
+    let odd = "---\r\nkanban-plugin: board\r\n---\r\n## A\r\nwords\r\n\r\n- [ ] a\r\n## B\r\n- [ ] b\r\n***"
+    let kept = with_all(odd, read_board(odd).drop_lane(odd, 0))
+    assert kept == "---\r\nkanban-plugin: board\r\n---\r\n## B\r\n- [ ] b\r\n***\r\n\r\n## Archive\r\n\r\nwords\r\n\r\n- [ ] a"
+    let last = "---\nkanban-plugin: board\n---\n## A\n- [ ] a"
+    assert with_all(last, read_board(last).drop_lane(last, 0)) == "---\nkanban-plugin: board\n---\n\n***\n\n## Archive\n\n- [ ] a\n"
+}
+
+test "all lines of a card are written, and those that stay keep their bytes" {
+    let src = "---\nkanban-plugin: board\n---\n## A\n- [ ] one ^id\n    - [ ] sub\n      deep\n  \n    end  \n- [ ] two\n"
+    let c = read_board(src).lanes[0].cards[0].clone()
+    assert c.words(src) == "one\n- [ ] sub\n  deep\n\nend  " && c.rewrite(src, c.words(src)).is_empty()
+    assert with_all(src, c.rewrite(src, "one\n- [ ] sub\n  deeper\n\nend  ")) == src.replace("deep", "deeper")
+    assert with_all(src, c.rewrite(src, "\none!\nend  \n\n")) == src.replace("one ^id\n    - [ ] sub\n      deep\n  \n", "one! ^id\n")
+    assert with_all(src, c.rewrite(src, "one")) == src.replace("\n    - [ ] sub\n      deep\n  \n    end  ", "") && c.rewrite(src, " \n ").is_empty()
+    let two = read_board(src).lanes[0].cards[1].clone()
+    // Nothing that is typed can become a card or a lane of its own.
+    let long = with_all(src, two.rewrite(src, "two\r\n## No lane\n\n- [ ] no card\n***"))
+    assert titles(long) == "A:2" && long.ends_with("- [ ] two\n\t## No lane\n\n\t- [ ] no card\n\t***\n") && read_board(long).lanes[0].cards[1].words(long) == "two\n## No lane\n\n- [ ] no card\n***"
+}
+
+test "a task that comes again leaves the next one when it is put with what is done" {
+    let src = "---\nkanban-plugin: board\n---\n## A\n- [ ] one 🔁 every day 📅 2026-01-05\n\tmore\n- [ ] two\n## Done\n**Complete**\n- [x] old"
+    let day = read_day("2026-01-07") ?? 0
+    let new = with_all(src, read_board(src).shift(src, 0, 0, 1, 0, day))
+    assert new == "---\nkanban-plugin: board\n---\n## A\n- [ ] one 🔁 every day 📅 2026-01-06\n- [ ] two\n## Done\n**Complete**\n- [x] one 🔁 every day 📅 2026-01-05 ✅ 2026-01-07\n\tmore\n- [x] old"
+}
+
+/// Odd boards, made by a simple rule from a number.
+priv fn odd_board(seed: u64) -> str {
+    let parts = ["## A\n", "##\n", "## \r\n", "- [ ] x\n", "\ty\n", "\n", "  \n", "***\n", "**Complete**\n", "%% kanban:settings\n", "ä", "- [x] é 🔁 every day\n", "```\n", "1. n\n", "\t- [ ] z\n"]
+    let out = "---\nkanban-plugin: board\n---\n"
+    let r = seed * 7919 + 13
+    for _ in 0..12 {
+        r = (r * 48271) % 2147483647
+        out.push(parts[r % parts.len()])
+    }
+    out
+}
+
+/// The letters of a text that are not space, sorted by nothing: only their number for each byte.
+priv fn weight(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() { if s.byte(i) > 32 { n += s.byte(i).to_u64() * s.byte(i).to_u64() } }
+    n
+}
+
+test "no odd board loses a word" {
+    for seed in 0u64..3000 {
+        let src = odd_board(seed)
+        let b = read_board(src)
+        assert ground_of(src).heads.len() == b.lanes.len()
+        for l in 0..b.lanes.len() {
+            let to = (l + 1) % b.lanes.len()
+            let moved = with_all(src, move_lane(src, l, to))
+            assert weight(moved) == weight(src) && read_board(moved).lanes.len() == b.lanes.len()
+            let less = with_all(src, b.drop_lane(src, l))
+            assert read_board(less).lanes.len() == b.lanes.len() - 1
+            for c in b.lanes[l].cards {
+                assert less.contains(src[c.start..c.end].clone()) && c.rewrite(src, c.words(src)).is_empty()
+                let new = with_all(src, c.rewrite(src, "new\n\nline"))
+                assert read_board(new).lanes.len() == b.lanes.len() && read_board(new).lanes[l].cards.len() == b.lanes[l].cards.len()
+            }
+        }
+        assert read_board(with_all(src, add_lane(src, "New"))).lanes.len() == b.lanes.len() + 1
+    }
+}

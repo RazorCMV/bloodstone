@@ -35,6 +35,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Show this note step by step", "F5", .Reveal { act: .Toggle })
     ]
     if s.pane.board.on { out.push(command("Switch between board and Markdown", "Ctrl+Shift+K", .Board { act: .Toggle })) }
+    out.append_move(s.lane_commands())
     if s.pane.sheet() is .Canvas { for c in s.canvas_commands() { out.push(c.clone()) } }
     if s.may_switch { out.push(command("Open another vault", "", .OtherVault)) }
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }

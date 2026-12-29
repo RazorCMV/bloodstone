@@ -196,6 +196,26 @@ fn State.changed_draft(mut s: State, i: u64) needs { vault.Files } {
     s.show_everywhere(path)
 }
 
+/// Keeps the places of ticked tasks right when a task comes in front of them, at `from`, or goes away there.
+priv fn Tasks.shift_stays(mut t: Tasks, path: str, from: u64, more: bool) {
+    for k in mut t.stays { if k.path == path { if more && k.nth >= from { k.nth += 1 } else if !more && k.nth > from { k.nth -= 1 } } }
+}
+
+/// A task was ticked whose next one could not be made.
+fn State.tell_odd_rule(mut s: State, t: note.Task) {
+    if t.has_odd_rule(s.days.today) { s.notice = "Ticked, but the rule “${t.signs.repeats}” or a day of this task was not understood, so no next one was made." }
+}
+
+/// Ticks a task that comes again in the note itself: the next one stands above it. False for every other task.
+fn State.turn_repeating(mut s: State, i: u64, start: u64) -> bool {
+    let src = s.drafts[i].doc.to_str()
+    let t = note.task_at(src, note.line_around(src, start).0) ?? return false
+    if t.signs.repeats.is_empty() || s.days.today <= 0 { return false }
+    s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.turn(s.days.today, s.drafts[i].line_break())])
+    s.tell_odd_rule(t)
+    true
+}
+
 /// Ticks what was clicked, and takes back what should be. True when something changed.
 priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
     if s.tasks.undo {
@@ -205,6 +225,9 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         s.tasks.turned.truncate(s.tasks.turned.len() - 1)
         if s.draft_at(path) is .Some(i) && s.drafts[i].doc.to_str() == after && !s.drafts[i].needs_care() {
             s.drafts[i].change([index.between(after, before)])
+            let (was, now) = (note.tasks_of(after), note.tasks_of(before))
+            // The first one that differs is the next one, which goes away.
+            if was.len() > now.len() { s.tasks.shift_stays(path, (was.find_index() { t => !now.any({ o => o.start == t.start && o.raw == t.raw }) }) ?? 0, false) }
             s.changed_draft(i)
         } else { s.notice = "${file_title(path)} was changed since, so its task was left alone." }
         return true
@@ -226,8 +249,12 @@ priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
         let known = s.tasks.stays.any() { k => k.path == t.path && k.nth == t.nth }
         if !known { s.tasks.stays.push(Stay { path: t.path.clone(), nth: t.nth, when: t.when, day: t.day }) }
         let before = s.drafts[i].doc.to_str()
-        s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in now.turn(s.days.today)])
-        s.tasks.turned.push((t.path.clone(), before, s.drafts[i].doc.to_str()))
+        s.drafts[i].change([index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in now.turn(s.days.today, s.drafts[i].line_break())])
+        s.tell_odd_rule(now)
+        let after = s.drafts[i].doc.to_str()
+        // The next one of a task that comes again stands above it, so all below it count one more.
+        if note.tasks_of(after).len() > note.tasks_of(before).len() { s.tasks.shift_stays(t.path, t.nth, true) }
+        s.tasks.turned.push((t.path.clone(), before, after))
         if s.tasks.turned.len() > 50 { s.tasks.turned = s.tasks.turned[1..].to_vec() }
         s.changed_draft(i)
     }

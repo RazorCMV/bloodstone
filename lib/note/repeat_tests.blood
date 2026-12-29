@@ -1,0 +1,67 @@
+namespace note
+
+priv fn d(text: str) -> i64 { read_day(text) ?? -1 }
+
+/// The days a rule names, one after another.
+priv fn series(rule: str, from: str, n: u64) -> str {
+    let .Some(r) = read_rule(rule) else { return "?" }
+    let day = d(from)
+    let out: Vec<str> = []
+    for _ in 0..n {
+        day = r.after(day) ?? return "none"
+        out.push(day_text(day))
+    }
+    std.text.join(out, " ")
+}
+
+test "rules name the days that the Tasks plugin names" {
+    assert series("every day", "2026-02-27", 3) == "2026-02-28 2026-03-01 2026-03-02"
+    assert series("every 3 days", "2026-12-30", 2) == "2027-01-02 2027-01-05"
+    assert series("Every week", "2026-01-05", 1) == "2026-01-12" && series("every 2 weeks", "2026-01-05", 1) == "2026-01-19"
+    // 2026-01-05 is a Monday.
+    assert series("every week on Monday, Thursday", "2026-01-05", 3) == "2026-01-08 2026-01-12 2026-01-15"
+    assert series("every 2 weeks on Monday and Thursday", "2026-01-05", 3) == "2026-01-08 2026-01-19 2026-01-22"
+    assert series("every weekday", "2026-01-08", 3) == "2026-01-09 2026-01-12 2026-01-13"
+    assert series("every Sunday", "2026-01-05", 2) == "2026-01-11 2026-01-18" && series("every tue, fri", "2026-01-05", 2) == "2026-01-06 2026-01-09"
+    assert series("every month on the 15th", "2026-01-05", 2) == "2026-01-15 2026-02-15"
+    assert series("every month on the 31st", "2026-01-31", 2) == "2026-03-31 2026-05-31"
+    assert series("every month on the last", "2026-01-31", 2) == "2026-02-28 2026-03-31"
+    assert series("every month on the 1st, 24th", "2026-01-05", 2) == "2026-01-24 2026-02-01"
+    assert series("every month on the 2nd Wednesday", "2026-01-05", 2) == "2026-01-14 2026-02-11"
+    assert series("every month on the last Friday", "2026-01-05", 2) == "2026-01-30 2026-02-27" && series("every month on the 2nd last Friday", "2026-01-05", 1) == "2026-01-23"
+    // A month that is too short gives its last day.
+    assert series("every month", "2026-01-31", 1) == "2026-02-28" && series("every 13 months", "2026-01-31", 1) == "2027-02-28" && series("every year", "2028-02-29", 1) == "2029-02-28"
+    assert series("every 3 months on the 1st", "2026-01-05", 2) == "2026-04-01 2026-07-01"
+    assert series("every January on the 15th", "2026-01-15", 1) == "2027-01-15" && series("every April and December on the 1st and 24th", "2026-04-24", 2) == "2026-12-01 2026-12-24"
+    assert series("every day", "9999-12-31", 1) == "none" && series("every February on the 30th", "2026-01-05", 1) == "none"
+}
+
+test "what is no rule is not guessed" {
+    for text in ["", "every", "every ,", "every 0 days", "day", "weekly", "every fortnight", "every 2", "every day on Monday", "every week on", "every week on Funday", "every week on the 1st", "every month on 15", "every month on the", "every month on the 32nd", "every month on the 6th Friday", "every month on Monday", "every 2 Mondays", "every other", "every 99999 days", "when done", "every when done", "every week on Monday,", "every day until 2027", "every mo", "every January on 5"] { assert read_rule(text) is .None }
+    assert read_rule("every day when done") is .Some(r) && r.when_done
+    assert read_rule("every ${"Monday, ".repeat(20000)}Monday") is .Some(_)
+}
+
+priv fn next(line: str, today: str) -> str { match task_at(line, 0) { .Some(t) => t.next_line(d(today)) ?? "none", .None => "no task" } }
+
+test "the next task moves all days together and leaves what belongs to the old one" {
+    assert next("- [ ] Water 🔁 every week 🛫 2026-01-03 ⏳ 2026-01-04 📅 2026-01-05", "2026-01-09") == "- [ ] Water 🔁 every week 🛫 2026-01-10 ⏳ 2026-01-11 📅 2026-01-12"
+    assert next("- [ ] Water 🔁 every week when done 🛫 2026-01-03 📅 2026-01-05", "2026-01-09") == "- [ ] Water 🔁 every week when done 🛫 2026-01-14 📅 2026-01-16"
+    assert next("  > 3. [/] Ä 🔼 🔁 every 2 days ⏳ 2026-01-04 #tag", "2026-01-09") == "  > 3. [ ] Ä 🔼 🔁 every 2 days ⏳ 2026-01-06 #tag"
+    assert next("- [ ] a 🆔 ab_1 ⛔ x1,y2 ➕ 2025-01-01 🔁 every day 📅\u{fe0f}2026-01-05  ^name  ", "2026-01-09") == "- [ ] a ➕ 2026-01-09 🔁 every day 📅\u{fe0f}2026-01-06"
+    assert next("- [ ] a [repeat:: every month on the 15th] [due:: 2026-01-05] (scheduled:: 2026-01-04)", "2026-01-09") == "- [ ] a [repeat:: every month on the 15th] [due:: 2026-01-15] (scheduled:: 2026-01-14)"
+    // Without a day there is nothing to move.
+    assert next("- [ ] a 🔁 every day", "2026-01-09") == "- [ ] a 🔁 every day"
+    assert next("- [ ] a @{2026-01-05} 🔁 every day", "2026-01-09") == "- [ ] a @{2026-01-06} 🔁 every day"
+    for odd in ["- [ ] a", "- [ ] a 🔁 sometimes 📅 2026-01-05", "- [ ] a 🔁 every day 📅 2026-02-30", "- [ ] a 🔁 every day 📅", "- [ ] a 🔁 every day 📅 9999-12-31", "- [ ] a 🔁"] { assert next(odd, "2026-01-09") == "none" }
+}
+
+test "a tick makes the next task above, and only a tick does" {
+    let src = "- [ ] x\r\n\t- [ ] a 🔁 every day 📅 2026-01-05 ^n\r\n\t\t- child\r\n"
+    let t = tasks_of(src)[1].clone()
+    let done = with_all(src, t.turn(d("2026-01-07"), "\r\n"))
+    assert done == "- [ ] x\r\n\t- [ ] a 🔁 every day 📅 2026-01-06\r\n\t- [x] a 🔁 every day 📅 2026-01-05 ✅ 2026-01-07 ^n\r\n\t\t- child\r\n"
+    assert with_all(done, tasks_of(done)[2].turn(d("2026-01-07"), "\r\n")) == done.replace("[x]", "[ ]").replace(" ✅ 2026-01-07", "")
+    let odd = tasks_of("- [ ] a 🔁 now and then 📅 2026-01-05")[0].clone()
+    assert odd.has_odd_rule(d("2026-01-07")) && odd.turn(d("2026-01-07")).len() == 2 && !t.has_odd_rule(d("2026-01-07"))
+}

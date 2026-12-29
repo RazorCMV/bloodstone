@@ -801,7 +801,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Calendar { act } => s.act_on_calendar(act)
         .Board { act } => {
             let was = s.pane.board.field is .Some(_)
-            if s.act_on_board(act) { cmds.focus(s.card_field()) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
+            if s.act_on_board(act) { cmds.focus(s.card_field()) } else if s.ask.on is .Some(q) { cmds.focus(if q.is_still() { ui.Id.none() } else { ask_field() }) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
         }
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
@@ -1201,6 +1201,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.writes_card() { return }
+    if s.pane.board.menu is .Some(_) && s.on_board(s.pane) { v.key(.Escape, plain, .Board { act: .Lane { lane: .None, act: .Close } }) }
     v.key(.Up, plain, .Tree { step: .Up })
     v.key(.Down, plain, .Tree { step: .Down })
     v.key(.Left, plain, .Tree { step: .Left })

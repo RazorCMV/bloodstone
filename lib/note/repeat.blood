@@ -1,0 +1,313 @@
+/// Tasks that come again: reads rules such as `every 2 weeks on Monday`, and makes the next task as the Tasks plugin of Obsidian does.
+namespace note
+
+/// A day of a month: the 15th, the last, or with `weekday` the 2nd Friday. `nth` counts from the end when it is below 0.
+@derive(Copy, Eq, Show)
+priv struct MonthDay { nth: i64, weekday: Option<i64> = .None }
+
+@derive(Eq, Show)
+priv enum Pace {
+    Days
+    /// Weekdays from Monday, which is 0. None are the day it is counted from.
+    Weeks { on: Vec<i64> }
+    Months { on: Vec<MonthDay> }
+    /// Only in these months. None are the month it is counted from.
+    Years { months: Vec<i64>, on: Vec<MonthDay> }
+}
+
+/// `when_done` counts from the day the task was ticked, and not from its own.
+@derive(Eq, Show)
+pub struct Rule { priv pace: Pace, priv step: i64, when_done: bool }
+
+priv fn weekday_names() -> Vec<str> { ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] }
+priv fn month_names() -> Vec<str> { ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"] }
+
+/// The place of a name in a list. Its first three letters are enough.
+priv fn name_in(word: str, all: Vec<str>) -> Option<i64> {
+    for i in 0..all.len() { if word == all[i] || (word.len() == 3 && all[i].starts_with(word)) { return .Some(i.to_i64()) } }
+    .None
+}
+
+/// Reads `15th` or `2nd`.
+priv fn ordinal(word: str) -> Option<i64> {
+    let n: u64 = 0
+    while n < word.len() && std.text.is_ascii_digit(word.byte(n)) { n += 1 }
+    if n == 0 || n > 2 || !"st nd rd th".contains(word[n..].clone()) || word.len() != n + 2 { return .None }
+    let day = whole(word[0..n].clone()) ?? return .None
+    if day >= 1 && day <= 31 { .Some(day) } else { .None }
+}
+
+priv fn whole(word: str) -> Option<i64> {
+    if word.is_empty() || word.len() > 4 { return .None }
+    let n: i64 = 0
+    for i in 0..word.len() {
+        if !std.text.is_ascii_digit(word.byte(i)) { return .None }
+        n = n * 10 + (word.byte(i) - '0').to_i64()
+    }
+    .Some(n)
+}
+
+priv fn weekday_list(words: Vec<str>) -> Option<Vec<i64>> {
+    let out: Vec<i64> = []
+    for w in words { out.push(name_in(w, weekday_names()) ?? return .None) }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Reads what follows `on the`: `1st, 15th`, `last`, `2nd last Friday`.
+priv fn month_days(words: Vec<str>) -> Option<Vec<MonthDay>> {
+    let end = words.len()
+    if end == 0 { return .None }
+    let weekday = name_in(words[end - 1], weekday_names())
+    if weekday is .Some(_) { end -= 1 }
+    let out: Vec<MonthDay> = []
+    let i: u64 = 0
+    while i < end {
+        let nth: i64 = 1
+        if words[i] == "last" { nth = -1 } else {
+            nth = ordinal(words[i]) ?? return .None
+            if i + 1 < end && words[i + 1] == "last" {
+                nth = -nth
+                i += 1
+            }
+        }
+        // No month has a sixth Friday.
+        if weekday is .Some(_) && (nth > 5 || nth < -5) { return .None }
+        out.push(MonthDay { nth, weekday })
+        i += 1
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// Nothing when the rule is not understood as a whole.
+pub fn read_rule(text: str) -> Option<Rule> {
+    let words = [w.clone() for w in std.text.lower(text).replace(",", " , ").replace("\t", " ").split(" ") if !w.is_empty()]
+    let when_done = words.len() > 2 && words[words.len() - 2] == "when" && words[words.len() - 1] == "done"
+    if when_done { words.truncate(words.len() - 2) }
+    // Lists may be written with commas or with words between them, but nothing begins or ends with those.
+    if words.len() < 2 || words[0] != "every" || words[words.len() - 1] == "," || words[words.len() - 1] == "and" || words[1] == "," { return .None }
+    words = [w.clone() for w in words if w != "," && w != "and"]
+    if words.len() < 2 { return .None }
+    let at: u64 = 1
+    let step: i64 = 1
+    let counted = false
+    if whole(words[1]) is .Some(n) {
+        if n < 1 || n > 1000 { return .None }
+        step = n
+        at = 2
+        counted = true
+    } else if words[1] == "other" {
+        step = 2
+        at = 2
+        counted = true
+    }
+    if at >= words.len() { return .None }
+    let unit = words[at].clone()
+    let rest = words[at + 1..].to_vec()
+    let on = !rest.is_empty() && rest[0] == "on"
+    let the = on && rest.len() > 1 && rest[1] == "the"
+    let pace: Pace = match unit {
+        "day" | "days" if rest.is_empty() => .Days
+        "week" | "weeks" => if rest.is_empty() { .Weeks { on: [] } } else if on { .Weeks { on: weekday_list(rest[1..].to_vec()) ?? return .None } } else { return .None }
+        "month" | "months" => if rest.is_empty() { .Months { on: [] } } else if the { .Months { on: month_days(rest[2..].to_vec()) ?? return .None } } else { return .None }
+        "year" | "years" if rest.is_empty() => .Years { months: [], on: [] }
+        "weekday" | "weekdays" if rest.is_empty() && !counted => .Weeks { on: [0, 1, 2, 3, 4] }
+        _ => {
+            if counted { return .None }
+            let names = words[1..].to_vec()
+            if weekday_list(names) is .Some(days) { return .Some(Rule { pace: .Weeks { on: days }, step: 1, when_done }) }
+            let cut = names.find_index() { w => w == "on" } ?? names.len()
+            let months: Vec<i64> = []
+            for w in names[0..cut] { months.push(name_in(w, month_names()) ?? return .None) }
+            if months.is_empty() { return .None }
+            let days: Vec<MonthDay> = []
+            if cut < names.len() {
+                if cut + 1 >= names.len() || names[cut + 1] != "the" { return .None }
+                days = month_days(names[cut + 2..].to_vec()) ?? return .None
+            }
+            .Years { months, on: days }
+        }
+    }
+    .Some(Rule { pace, step, when_done })
+}
+
+/// How many days a month has. `month` counts from 0 in the year 0.
+priv fn month_long(month: i64) -> Option<(i64, i64)> {
+    let first = day_number(month / 12, month % 12 + 1, 1) ?? return .None
+    let next = day_number((month + 1) / 12, (month + 1) % 12 + 1, 1) ?? return .None
+    .Some((first, next - first))
+}
+
+/// Monday is 0.
+priv fn monday_first(day: i64) -> i64 { (weekday(day) + 6) % 7 }
+
+/// The day in a month, if it has one.
+priv fn MonthDay.within(m: MonthDay, first: i64, long: i64) -> Option<i64> {
+    let .Some(w) = m.weekday else {
+        let d = if m.nth > 0 { m.nth } else { long + 1 + m.nth }
+        return if d >= 1 && d <= long { .Some(first + d - 1) } else { .None }
+    }
+    let day = if m.nth > 0 { first + (w - monday_first(first) + 7) % 7 + (m.nth - 1) * 7 } else {
+        let last = first + long - 1
+        last - (monday_first(last) - w + 7) % 7 + (m.nth + 1) * 7
+    }
+    if day >= first && day < first + long { .Some(day) } else { .None }
+}
+
+/// The first of these days in a month that comes after `day`.
+priv fn soonest(on: Vec<MonthDay>, month: i64, day: i64) -> Option<i64> {
+    let (first, long) = month_long(month)?
+    let best: Option<i64> = .None
+    for m in on { if m.within(first, long) is .Some(d) && d > day && (best is .None || best is .Some(b) && d < b) { best = .Some(d) } }
+    best
+}
+
+/// The same day of another month, or its last one when it is shorter.
+priv fn same_day(month: i64, nth: i64) -> Option<i64> {
+    let (first, long) = month_long(month)?
+    .Some(first + std.num.min(nth, long) - 1)
+}
+
+/// The first day after `day` that the rule names, counted from `day`.
+pub fn Rule.after(r: Rule, day: i64) -> Option<i64> {
+    let (year, month, nth) = day_parts(day)
+    let now = year * 12 + month - 1
+    let out: Option<i64> = match r.pace {
+        .Days => .Some(day + r.step)
+        .Weeks { on } => {
+            if on.is_empty() { .Some(day + 7 * r.step) } else {
+                let monday = day - monday_first(day)
+                let best: Option<i64> = .None
+                for w in on {
+                    let d = if monday + w > day { monday + w } else { monday + w + 7 * r.step }
+                    if best is .None || best is .Some(b) && d < b { best = .Some(d) }
+                }
+                best
+            }
+        }
+        .Months { on } => {
+            if on.is_empty() { same_day(now + r.step, nth) } else {
+                let best: Option<i64> = .None
+                // Some days, such as the 31st, are not in every month.
+                for n in 0i64..60 {
+                    best = soonest(on, now + n * r.step, day)
+                    if best is .Some(_) { break }
+                }
+                best
+            }
+        }
+        .Years { months, on } => {
+            if months.is_empty() { same_day(now + 12 * r.step, nth) } else {
+                let days: Vec<MonthDay> = if on.is_empty() { [MonthDay { nth }] } else { on.clone() }
+                let best: Option<i64> = .None
+                for n in 0i64..120 {
+                    if !months.contains((now + n) % 12) { continue }
+                    best = soonest(days, now + n, day)
+                    if best is .Some(_) { break }
+                }
+                best
+            }
+        }
+    }
+    // The last year that can be written.
+    if out is .Some(d) && d > day && day_number(9999, 12, 31) is .Some(end) && d <= end { .Some(d) } else { .None }
+}
+
+/// Where a day of a task is written, and what it means.
+@derive(Copy)
+priv struct Written { from: u64, to: u64, sign: Sign, day: i64 }
+
+/// Finds all days in a line, and the parts that a new task does not get: when the old one was done, and its names.
+/// Nothing when a sign has no day that can be read.
+priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
+    let days: Vec<Written> = []
+    let gone: Vec<(u64, u64)> = []
+    let i = from
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '[' || c == '(' {
+            let probe = Signs {}
+            if probe.take_field(s, i) is .Some(end) {
+                let cut = s[i..end].find("::") ?? 0
+                let sign: Option<Sign> = match std.text.lower(s[i + 1..i + cut].trim()) { "due" => .Some(.Due), "scheduled" => .Some(.Planned), "start" => .Some(.Begins), "completion" => .Some(.Finished), "created" => .Some(.Made), "cancelled" => .Some(.Dropped), _ => .None }
+                if sign is .Some(g) {
+                    let at = past_spaces(s, i + cut + 2)
+                    if g is .Finished | .Dropped { gone.push((i, end)) } else { days.push(Written { from: at, to: at + 10, sign: g, day: read_day(s[at..])? }) }
+                }
+                i = end
+                continue
+            }
+        } else if c == '@' && s[i..].starts_with("@{") && read_day(s[i + 2..]) is .Some(day) && i + 12 < s.len() && s.byte(i + 12) == '}' {
+            days.push(Written { from: i + 2, to: i + 12, sign: .Due, day })
+            i += 13
+            continue
+        } else if sign_at(s, i) is .Some((sign, after)) {
+            let end = after
+            let at = past_spaces(s, end)
+            match sign {
+                .Finished | .Dropped => {
+                    if read_day(s[at..]) is .Some(_) {
+                        gone.push((i, at + 10))
+                        end = at + 10
+                    }
+                }
+                .Rank { .. } | .Repeats => ()
+                _ => {
+                    days.push(Written { from: at, to: at + 10, sign, day: read_day(s[at..])? })
+                    end = at + 10
+                }
+            }
+            i = end
+            continue
+        } else if (c == 0xf0 || c == 0xe2) && (s[i..].starts_with("🆔") || s[i..].starts_with("⛔")) {
+            // A name is for one task only, and so is what it waits for.
+            let end = i + if c == 0xf0 { 4 } else { 3 }
+            if s[end..].starts_with("\u{fe0f}") { end += 3 }
+            end = past_spaces(s, end)
+            while end < s.len() && (std.text.is_ascii_alnum(s.byte(end)) || s.byte(end) == '-' || s.byte(end) == '_' || s.byte(end) == ',') { end += 1 }
+            gone.push((i, end))
+            i = end
+            continue
+        }
+        i += 1
+    }
+    .Some((days, gone))
+}
+
+/// The line of the task that comes after this one, still to do. All its days move together, as far as the first of due, planned
+/// and begins moves. Nothing when it does not come again, or its rule or a day of it is not understood.
+pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
+    if t.signs.repeats.is_empty() || today <= 0 { return .None }
+    let rule = read_rule(t.signs.repeats)?
+    let (words, _) = item_at(t.raw)?
+    let (days, gone) = dates_in(t.raw, words)?
+    let base = t.signs.due ?? t.signs.planned ?? t.signs.begins ?? today
+    let next = rule.after(if rule.when_done { today } else { base })?
+    let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + 1, " ")]
+    for d in days {
+        let day = if d.sign is .Made { today } else { d.day + next - base }
+        // A day that cannot be written would be a wrong one.
+        if day < 0 || day_number(9999, 12, 31) is .Some(end) && day > end { return .None }
+        edits.push((d.from, d.to, day_text(day)))
+    }
+    for (from, to) in gone {
+        let at = from
+        while at > words && t.raw.byte(at - 1) == ' ' { at -= 1 }
+        edits.push((at, to, ""))
+    }
+    edits.sort_by { a, b => std.Ord.cmp(a.0, b.0) }
+    let out = ""
+    let at: u64 = 0
+    // A name for links, such as ^plan, stays with the old one.
+    let end = words_end(t.raw)
+    for (from, to, text) in edits {
+        if from < at || to > end { continue }
+        out.push(t.raw[at..from].clone())
+        out.push(text)
+        at = to
+    }
+    out.push(t.raw[at..std.num.max(end, at)].clone())
+    .Some(out)
+}
+
+/// Whether ticking this task should make a new one but cannot, because its rule is not understood.
+pub fn Task.has_odd_rule(t: Task, today: i64) -> bool { !t.done && !t.signs.repeats.is_empty() && t.next_line(today) is .None }

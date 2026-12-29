@@ -88,7 +88,7 @@ pub fn read_board(src: str) -> Board {
     b
 }
 
-priv fn break_of(src: str) -> str { if src.contains("\r\n") { "\r\n" } else { "\n" } }
+pub fn break_of(src: str) -> str { if src.contains("\r\n") { "\r\n" } else { "\n" } }
 
 priv fn blank_at(src: str, from: u64) -> bool { src[from..line_around(src, from).1].trim_view().is_empty() }
 
@@ -108,19 +108,29 @@ priv fn Lane.insert(l: Lane, src: str, at: u64, lines: str) -> Patch {
 }
 
 /// Moves card `card` of lane `lane` in front of card `at` of lane `to`. Both count the cards as they are now. Nothing when it stays.
-pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64) -> Vec<Patch> {
+/// A task that comes again leaves its next one behind when it is put with what is done.
+pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64, today: i64 = 0) -> Vec<Patch> {
     if lane >= b.lanes.len() || to >= b.lanes.len() || card >= b.lanes[lane].cards.len() { return [] }
     let goal = std.num.min(at, b.lanes[to].cards.len())
     if lane == to && (goal == card || goal == card + 1) { return [] }
     let c = b.lanes[lane].cards[card].clone()
     let lines = src[c.start..c.end].clone()
-    if b.lanes[to].complete != b.lanes[lane].complete && c.mark is .Some(m) && c.done != b.lanes[to].complete {
+    let left = ""
+    if b.lanes[to].complete && !c.done && task_at(src, c.start) is .Some(t) && t.next_line(today) is .Some(next) {
+        left = next
+        lines = with_all(lines, [Patch { from: p.from - c.start, to: p.to - c.start, text: p.text.clone() } for p in t.turn(today)[1..]])
+    } else if b.lanes[to].complete != b.lanes[lane].complete && c.mark is .Some(m) && c.done != b.lanes[to].complete {
         let k = m - c.start
         lines = "${lines[0..k]}${if b.lanes[to].complete { "x" } else { " " }}${lines[k + 1..]}"
     }
     let put = b.lanes[to].insert(src, goal, lines)
     // The line's end goes with it, or at the note's end the one before.
     let (from, end) = (c.start, c.end)
+    if !left.is_empty() {
+        // The next one stands where the card was, so the line's end stays as well.
+        let gone = Patch { from, to: end, text: left }
+        return if put.from <= from { [put, gone] } else { [gone, put] }
+    }
     if end < src.len() && src.byte(end) == '\r' { end += 1 }
     if end < src.len() { end += 1 } else {
         if from > 0 { from -= 1 }
@@ -142,12 +152,5 @@ pub fn Card.reword(c: Card, src: str, text: str) -> Vec<Patch> {
     let new = text.trim()
     let old = src[c.from..c.to].clone()
     if new.is_empty() || new == old { return [] }
-    let least = std.num.min(old.len(), new.len())
-    let a: u64 = 0
-    while a < least && old.byte(a) == new.byte(a) { a += 1 }
-    while !old.is_char_boundary(a) || !new.is_char_boundary(a) { a -= 1 }
-    let z: u64 = 0
-    while z < least - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
-    while !old.is_char_boundary(old.len() - z) || !new.is_char_boundary(new.len() - z) { z -= 1 }
-    [Patch { from: c.from + a, to: c.to - z, text: new[a..new.len() - z].clone() }]
+    [narrowed(src, c.from, c.to, new)]
 }
