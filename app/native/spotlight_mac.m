@@ -4,8 +4,11 @@
 #import <CoreSpotlight/CoreSpotlight.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #import <objc/runtime.h>
 #include <string.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 enum { WAIT_SECONDS = 20 };
 
@@ -82,6 +85,22 @@ int64_t bloodstone_spotlight_clear(const uint8_t *vault, size_t n) {
         return wait_for(^(void (^done)(NSError *)) { [index deleteSearchableItemsWithDomainIdentifiers:@[domain] completionHandler:done]; });
     }
 }
+
+// Only one running copy of the app at a time changes the index and the record of it. The lock is on the folder with the
+// records, and the system takes it away when the program ends. Returns what to unlock, or -1 while another copy has it.
+int64_t bloodstone_spotlight_lock(const uint8_t *folder, size_t n) {
+    char path[4096];
+    if (n == 0 || n >= sizeof path) return -1;
+    memcpy(path, folder, n);
+    path[n] = 0;
+    int f = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (f < 0) return -1;
+    if (flock(f, LOCK_EX | LOCK_NB) == 0) return f;
+    close(f);
+    return -1;
+}
+
+int64_t bloodstone_spotlight_unlock(int64_t f) { return close((int)f); }
 
 // The note that was clicked last and not opened yet. Main thread only.
 static NSData *clicked;
