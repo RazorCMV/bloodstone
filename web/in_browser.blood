@@ -84,6 +84,8 @@ layer HeldNotes(store: u64): vault.Files {
         std.bytes.Bytes.from_vec(st.read(path)?)
     }
     fn resolve(path: str) -> str fails { std.sys.IoError } { path.clone() }
+    /// The page does not know, so the notes stay in the order of their names.
+    fn changed(path: str) -> i64 fails { std.sys.IoError } { fail missing(path) }
 }
 
 fn exists_already() -> save.Outcome { .Failed { why: "a file with this name exists" } }

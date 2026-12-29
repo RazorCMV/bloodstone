@@ -24,7 +24,7 @@ pub shareable service Notes {
     /// Makes a folder of the vault, with those above it. Done as well when it is there.
     fn folder(path: str) -> Outcome
     fn rename(from: str, to: str) -> Outcome
-    /// Moves a note to the vault's `.trash`, as Obsidian does.
+    /// Moves a note or an attachment to the vault's `.trash`, as Obsidian does.
     fn trash(path: str) -> Outcome
     /// Puts text that is about to be thrown away in the backup folder.
     fn keep(path: str, text: str) -> Outcome
@@ -92,6 +92,15 @@ pub fn is_plain(path: str) -> bool { stays_inside(path) && std.text.lower(path).
 /// The same for a picture. Only this kind is ever written.
 pub fn is_plain_picture(path: str) -> bool { stays_inside(path) && std.text.lower(path).ends_with(".png") }
 
+/// What else can be thrown away: pictures, sound, films and PDFs. Nothing with another ending ever is.
+const ATTACHMENTS: [str; 21] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".pdf", ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".3gp", ".webm", ".mp4", ".mov", ".mkv", ".ogv", ".heic"]
+
+pub fn is_attachment(path: str) -> bool {
+    let low = std.text.lower(path)
+    for end in ATTACHMENTS { if low.ends_with(end) { return stays_inside(path) } }
+    false
+}
+
 priv fn stays_inside(path: str) -> bool {
     if path.is_empty() || path.contains("\\") { return false }
     for i in 0..path.len() { if path.byte(i) < 32 { return false } }
@@ -103,7 +112,7 @@ priv fn folder_of(path: str) -> str { std.path.parent(path) ?? "/" }
 
 /// The note's real place. Links that lead out of the vault are refused.
 priv fn real(root: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !is_plain(path) { fail std.sys.io(.Invalid, path) }
+    if !is_plain(path) && !is_attachment(path) { fail std.sys.io(.Invalid, path) }
     let at = std.sys.Fs.resolve("$root/$path")?
     if !at.starts_with("$root/") { fail std.sys.io(.Denied, path) }
     at
@@ -161,6 +170,7 @@ priv struct Swap { path: str, base: str, text: str, keep: bool }
 
 priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let Swap { path, base, text, keep } = swap.clone()
+    if !is_plain(path) { fail std.sys.io(.Invalid, path) }
     let at = try { real(root, path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return .Changed { theirs: .None }
         _ => ?
@@ -258,6 +268,7 @@ priv fn create_file(at: str, bytes: [u8]) -> Outcome needs { std.sys.Fs } fails 
 }
 
 priv fn move_note(root: str, from: str, to: str) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_plain(from) { fail std.sys.io(.Invalid, from) }
     let _ = real(root, from)?
     // The note itself moves, also when it is a link.
     let old = "$root/$from"
@@ -278,7 +289,8 @@ priv fn trash_note(root: str, path: str) -> Outcome needs { std.sys.Fs } fails {
     let _ = real(root, path)?
     std.sys.Fs.make_dir_all("$root/.trash")?
     let name = std.path.file_name(path) ?? ""
-    let stem = name[0..name.len() - 3].clone()
+    let dot = name.rfind(".") ?? name.len()
+    let (stem, end) = (name[0..dot].clone(), name[dot..].clone())
     let n: u64 = 1
     let to = "$root/.trash/$name"
     loop {
@@ -288,7 +300,7 @@ priv fn trash_note(root: str, path: str) -> Outcome needs { std.sys.Fs } fails {
         } catch {
             std.sys.IoError { kind: .Exists, .. } => {
                 n += 1
-                to = "$root/.trash/$stem $n.md"
+                to = "$root/.trash/$stem $n$end"
             }
             _ => ?
         }

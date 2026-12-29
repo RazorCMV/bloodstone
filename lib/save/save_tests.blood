@@ -160,3 +160,21 @@ test "a picture is made once, in a folder of the vault" {
         assert read("/v/n.md") == "x"
     }
 }
+
+test "attachments go to .trash, and nothing else that is no note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/n.md", "x")?
+        for p in ["/v/a.PNG", "/v/files/a.PNG", "/v/b.pdf", "/v/tool.sh", "/v/plan.canvas", "/s/secret.png"] {
+            std.sys.Fs.make_dir_all(folder_of(p))?
+            std.sys.Fs.write(p, std.bytes.of_str(p))?
+        }
+        std.sys.Fs.symlink("/s/secret.png", "/v/out.png")?
+        for p in ["a.PNG", "files/a.PNG", "b.pdf"] { assert Notes.trash(p) is .Done }
+        assert read("/v/.trash/a.PNG") == "/v/a.PNG" && read("/v/.trash/a 2.PNG") == "/v/files/a.PNG" && read("/v/.trash/b.pdf") == "/v/b.pdf"
+        for p in ["tool.sh", "plan.canvas", "out.png", "../s/secret.png", ".trash/b.pdf"] { assert Notes.trash(p) is .Failed { .. } }
+        // Only throwing away takes them: they are never written or renamed.
+        std.sys.Fs.write("/v/c.png", std.bytes.of_str("c"))?
+        assert Notes.write("c.png", "c", "d", false) is .Failed { .. } && Notes.rename("c.png", "c.md") is .Failed { .. }
+        assert read("/v/c.png") == "c" && read("/s/secret.png") == "/s/secret.png"
+    }
+}

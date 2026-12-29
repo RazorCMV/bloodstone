@@ -1,0 +1,39 @@
+/// Which links must change when one note is added to the end of another.
+namespace index
+
+/// `old` knows the files as they were. In `new` the note that goes away has a name that no link can have.
+pub struct Merge { move_: Move, from_at: u64, to_at: u64 }
+
+/// Nothing when one of the notes is not there.
+pub fn Merge.new(paths: Vec<str>, from: str, to: str) -> Option<Merge> {
+    let a = paths.find_index() { p => p == from } ?? return .None
+    let b = paths.find_index() { p => p == to } ?? return .None
+    if a == b { return .None }
+    .Some(Merge { move_: Move.new(paths, from, "\n"), from_at: a, to_at: b })
+}
+
+priv fn Merge.lost(m: Merge, name: str, home: str, here: str) -> Option<u64> {
+    let was = m.move_.old.find(name, home) ?? return .None
+    let want = if was == m.from_at { m.to_at } else { was }
+    if m.move_.new.find(name, here) is .Some(now) && now == want { .None } else { .Some(want) }
+}
+
+/// How many of these links of the note at `home` must change.
+pub fn Merge.count(m: Merge, names: Vec<str>, home: str) -> u64 {
+    let n: u64 = 0
+    for name in names { if m.lost(name, home, home) is .Some(_) { n += 1 } }
+    n
+}
+
+/// The changes for `text`, which was written in the note at `home` and will stand in the one at `here`.
+pub fn Merge.edits(m: Merge, text: str, home: str, here: str) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for l in links_at(text) {
+        let want = m.lost(l.name, home, here) ?? continue
+        let name = m.move_.name_for(want, here, l)
+        if l.how is .Address { name = encode(name) }
+        if in_single_quotes(text, l.from) { name = name.replace("'", "''") }
+        out.push(Edit { from: l.from, to: l.to, text: name })
+    }
+    out
+}

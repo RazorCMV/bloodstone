@@ -62,3 +62,17 @@ test "a burst of changes becomes one refresh, and a long one does not wait for e
     for i in 0..100 { b.add("same.md", i * 50_000_000) }
     assert b.is_due(1_000_000_000) && b.take() == ["same.md"]
 }
+
+test "the tree can be in another order, with folders first and all notes still in their folders" {
+    provide { std.sys.MemFs, Files.Disk } {
+        for p in ["/v/b.md", "/v/a.md", "/v/c.md", "/v/Den/y.md", "/v/Den/x.md", "/v/zoo/n.md", "/v/film.mov"] { put(p)? }
+        assert list_all("/v").others == ["film.mov"]
+        let back = Listing { entries: in_order("/v", list_all("/v").entries.clone(), .NameBack) }
+        assert shown(back) == ["0 zoo", "1 zoo/n.md", "0 Den", "1 Den/y.md", "1 Den/x.md", "0 c.md", "0 b.md", "0 a.md"]
+        for o in [Order.Name, .NameBack, .Newest, .Oldest] {
+            assert order_from(o.word()) == o
+            assert in_order("/v", list_all("/v").entries.clone(), o).len() == 8
+        }
+        assert order_from("?") == .Name
+    }
+}

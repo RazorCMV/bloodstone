@@ -1,0 +1,16 @@
+namespace index
+
+test "links to the note that goes away lead to the other one, and its own links still lead where they led" {
+    let paths: Vec<str> = ["a/From.md", "b/To.md", "a/Near.md", "b/Near.md", "x.md", "a/pic.png"]
+    let .Some(m) = Merge.new(paths, "a/From.md", "b/To.md") else {
+        assert false
+        return
+    }
+    let there = "[[From]] [[from#Part|shown]] [t](a/From.md) ![[From]] [[x]] `[[From]]`"
+    assert apply(there, m.edits(there, "x.md", "x.md")) == "[[To]] [[To#Part|shown]] [t](b/To.md) ![[To]] [[x]] `[[From]]`"
+    assert m.count(links_in(there), "x.md") == 4
+    let own = "[[Near]] [n](Near.md) [[From]] [p](pic.png) [[none]]"
+    let moved = apply(own, m.edits(own, "a/From.md", "b/To.md"))
+    assert moved == "[[a/Near]] [n](../a/Near.md) [[To]] [p](pic.png) [[none]]"
+    assert Merge.new(paths, "x.md", "x.md") is .None && Merge.new(paths, "x.md", "gone.md") is .None
+}

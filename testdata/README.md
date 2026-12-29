@@ -39,7 +39,7 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `name with  two spaces & (symbols) #1.md` | odd file name |
 | `Not valid text.md` | bytes that are not UTF-8 |
 | `Projects/` | two notes named `Notes`; one folder in lower case |
-| `attachments/` | a real PNG and a broken one, and code for `Live code.md` |
+| `attachments/` | a real PNG and a broken one, a label that no note uses, and code for `Live code.md` |
 | `.hidden note.md, .obsidian/` | must not be listed; `.obsidian/` holds settings for folders and templates |
 | `Templates/` | what new, daily and weekly notes start from |
 | `not a note.txt` | must not be listed |
