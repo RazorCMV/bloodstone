@@ -50,6 +50,8 @@ priv layer FakeIndex: SpotStore needs { std.sys.Fs } {
         fake_set(a)
         0
     }
+    fn lock() -> i64 { if try { std.sys.Fs.exists("/held")? } catch { std.sys.IoError { .. } => false } { -1 } else { 7 } }
+    fn unlock(key: i64) -> i64 { if key == 7 { 0 } else { -1 } }
 }
 
 /// One start of the app: what the thread says to these wishes.
@@ -157,7 +159,13 @@ test "a click opens the note, or tells which other vault has it" {
             assert s.follow_click("$me\nOther words.md") is .None && s.pane.tabs.len() == 2
             assert s.follow_click("$me\nGone.md") is .None && s.path() == "Other words.md" && s.notice.contains("no note Gone")
             assert s.follow_click("else-1\nsub/A.md") == .Some(("else-1", "sub/A.md"))
-            for bad in ["", "\n", "x", "\nA.md", "$me\n../A.md", "$me\n/etc/hosts", "$me\n"] { assert s.follow_click(bad) is .None && s.path() == "Other words.md" }
+            let long = "${std.text.repeat("n", 251)}.md"
+            put("/e/$long", "x")
+            s.refresh(vault.list_all("/e"))
+            assert s.follow_click("$me\n$long") is .None && s.path() == long
+            for odd in ["back\\slash.md", "two\nlines.md"] { assert read_click("$me\n$odd") == .Some((me.clone(), odd.clone())) }
+            s.open("Other words.md", "", false)
+            for bad in ["", "\n", "x", "\nA.md", "$me\n../A.md", "$me\n/etc/hosts", "$me\n", "else-1\n../A.md", "else-1\n.git/A.md", "else-1\n/A.md"] { assert s.follow_click(bad) is .None && s.path() == "Other words.md" }
         }
     }
 }
@@ -184,6 +192,102 @@ test "the question comes first, and only the Mac app has the command" {
             assert s.spot.asks.len() == 2
             let _ = s.act_on_spotlight(.Stop)
             assert !s.spot.on && s.spot.asks.len() == 3
+        }
+    }
+}
+
+/// Waits until the thread has said something.
+priv fn next_said(said: std.sync.Channel<SpotSaid>) -> SpotSaid { try { said.recv()? } catch { std.sync.ChannelClosed { .. } => SpotSaid { on: false, notice: "closed" } } }
+
+test "turned off in one window, no other window puts anything in again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "Alpha")
+            let _ = spot_run("/w", [.Set { on: true }])
+            let (one, two): (std.sync.Channel<SpotAsk>, std.sync.Channel<SpotAsk>) = (std.sync.Channel.unbounded<SpotAsk>(), std.sync.Channel.unbounded<SpotAsk>())
+            let (from_one, from_two): (std.sync.Channel<SpotSaid>, std.sync.Channel<SpotSaid>) = (std.sync.Channel.unbounded<SpotSaid>(), std.sync.Channel.unbounded<SpotSaid>())
+            let (both, off, told) = (false, true, true)
+            scope {
+                let a = fork { serve_spotlight(one, from_one, "/w") }
+                let b = fork { serve_spotlight(two, from_two, "/w") }
+                let _ = one.send(.Start)
+                let _ = two.send(.Start)
+                both = next_said(from_one).on && next_said(from_two).on
+                let _ = one.send(.Set { on: false })
+                off = next_said(from_one).on
+                put("/w/A.md", "Alpha has changed")
+                let _ = two.send(.Look)
+                told = next_said(from_two).on
+                one.close()
+                two.close()
+                a.join_ok()
+                b.join_ok()
+            }
+            one.release()
+            two.release()
+            from_one.release()
+            from_two.release()
+            assert both && !off && !told && fake_all().items.is_empty() && !load_record(state.name_for("/w")).on
+        }
+    }
+}
+
+test "what could not be taken out is remembered, whatever is pressed next" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "Alpha")
+            let _ = spot_run("/w", [.Set { on: true }])
+            put("/broken", "")
+            let said = spot_run("/w", [.Set { on: false }, .Set { on: true }, .Set { on: false }, .Set { on: true }])
+            for x in said[1..] { assert !x.on && x.notice.starts_with(NO_ANSWER) }
+            assert load_record(state.name_for("/w")).owed && titles() == ["A"]
+            std.sys.Fs.remove("/broken")?
+            assert !spot_run("/w", [])[0].on && titles().is_empty() && load_record(state.name_for("/w")) == SpotRecord { root: "/w" }
+            // A record that cannot be read may have been anything.
+            let _ = spot_run("/w", [.Set { on: true }])
+            put("/state/${record_name(state.name_for("/w"))}.json", "{half")
+            assert !spot_run("/w", [])[0].on && titles().is_empty()
+        }
+    }
+}
+
+test "notes that were on their way are put in again, and taken out twice" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "Alpha")
+            let name = state.name_for("/w")
+            let _ = spot_run("/w", [.Set { on: true }])
+            put("/w/B.md", "Beta")
+            put("/broken", "")
+            let _ = spot_run("/w", [.Look])
+            assert load_record(name).on && load_record(name).is_unsure() && titles() == ["A"]
+            std.sys.Fs.remove("/broken")?
+            let _ = spot_run("/w", [.Set { on: false }])
+            assert titles().is_empty() && load_record(name).owed
+            assert !spot_run("/w", [])[0].on && !load_record(name).owed
+        }
+    }
+}
+
+test "many changes are one look, and closing waits for none" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "Alpha")
+            let _ = spot_run("/w", [.Set { on: true }])
+            let asks: std.sync.Channel<SpotAsk> = std.sync.Channel.unbounded<SpotAsk>()
+            let said: std.sync.Channel<SpotSaid> = std.sync.Channel.unbounded<SpotSaid>()
+            let from = std.sys.Clock.now()
+            scope {
+                let t = fork { serve_spotlight(asks, said, "/w") }
+                for _ in 0..300 { let _ = asks.send(.Look) }
+                // The switch behind them still counts, though the app ends.
+                let _ = asks.send(.Set { on: false })
+                asks.close()
+                t.join_ok()
+            }
+            asks.release()
+            said.release()
+            assert std.sys.Clock.now() - from < 5_000_000_000 && titles().is_empty() && !load_record(state.name_for("/w")).on
         }
     }
 }

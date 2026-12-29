@@ -34,6 +34,8 @@ pub shareable extern service SpotIndex {
     fn put(vault: [u8], items: [u8]) -> i64 = "bloodstone_spotlight_put";
     fn drop(ids: [u8]) -> i64 = "bloodstone_spotlight_drop";
     fn clear(vault: [u8]) -> i64 = "bloodstone_spotlight_clear";
+    fn lock(folder: [u8]) -> i64 = "bloodstone_spotlight_lock";
+    fn unlock(key: i64) -> i64 = "bloodstone_spotlight_unlock";
 }
 
 /// The same for the rest of the app, so that a test can stand in for it.
@@ -43,12 +45,18 @@ pub shareable service SpotStore {
     /// `ids` has a zero after each.
     fn drop(ids: [u8]) -> i64
     fn clear(vault: [u8]) -> i64
+    /// Keeps other running copies of the app from the index and the records. Below 0 while another one has it.
+    fn lock() -> i64
+    fn unlock(key: i64) -> i64
 }
 
-pub layer SpotStore.Mac: SpotStore needs { SpotIndex } {
+/// `folder` holds the records.
+pub layer SpotStore.Mac(folder: str): SpotStore needs { SpotIndex } {
     fn put(vault: [u8], items: [u8]) -> i64 { SpotIndex.put(vault, items) }
     fn drop(ids: [u8]) -> i64 { SpotIndex.drop(ids) }
     fn clear(vault: [u8]) -> i64 { SpotIndex.clear(vault) }
+    fn lock() -> i64 { SpotIndex.lock(std.bytes.of_str(folder).view_of()) }
+    fn unlock(key: i64) -> i64 { SpotIndex.unlock(key) }
 }
 
 /// The clicks come to the main thread.
@@ -104,7 +112,7 @@ fn State.hear_spotlight(mut s: State, said: SpotSaid) {
 fn read_click(id: str) -> Option<(str, str)> {
     let cut = id.find("\n") ?? return .None
     let path = id[cut + 1..].clone()
-    if cut == 0 || !save.is_plain(path) { .None } else { .Some((id[0..cut].clone(), path)) }
+    if cut == 0 || !vault.is_inside(path) { .None } else { .Some((id[0..cut].clone(), path)) }
 }
 
 /// Opens the note that was clicked in Spotlight. A note of another vault is given back.
@@ -140,9 +148,10 @@ fn spotlight_click() -> Option<str> needs { SpotClicks } {
 @derive(Eq, Show, std.Json)
 pub struct SpotNote { path: str, size: u64, changed: i64 }
 
-/// What was handed over from one vault. When it is off and there are still notes, they must be taken out.
+/// What was handed over from one vault. All running copies of the app share it, and it is read anew before every change.
+/// While `owed`, something may still be in Spotlight that has to be taken out.
 @derive(Eq, Show, std.Json)
-pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, notes: Vec<SpotNote> = [] }
+pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, owed: bool = false, notes: Vec<SpotNote> = [] }
 
 /// No more notes than this, and no more of a note's text.
 const SPOT_NOTES: u64 = 20_000
@@ -156,9 +165,13 @@ const NO_ANSWER: str = "Spotlight did not answer."
 priv fn record_name(vault_name: str) -> str { "spotlight-$vault_name" }
 
 priv fn load_record(vault_name: str) -> SpotRecord needs { state.Shelf } {
-    let text = try { state.Shelf.load(record_name(vault_name))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return SpotRecord {} }
-    let r = try { std.json.decode<SpotRecord>(text)? } catch { std.json.Bad { .. } => return SpotRecord {} }
-    if r.version == 1 { r } else { SpotRecord {} }
+    // What cannot be read may have been anything, so everything is taken out.
+    let lost = SpotRecord { owed: true }
+    let text = try { state.Shelf.load(record_name(vault_name))? } catch {
+        std.sys.IoError { kind, .. } => return if kind is .NotFound { SpotRecord {} } else { lost }
+        std.Malformed { .. } => return lost
+    }
+    try { std.json.decode<SpotRecord>(text)? } catch { std.json.Bad { .. } => lost }
 }
 
 priv fn save_record(vault_name: str, r: SpotRecord) -> bool needs { state.Shelf } {
@@ -173,95 +186,186 @@ priv fn add_part(mut to: std.bytes.Bytes, part: str) {
     to.push_str(part)
 }
 
-/// Brings Spotlight up to date with the notes on disk. False when it did not answer.
-fn SpotRecord.look(mut r: SpotRecord, vault_name: str, asks: std.sync.Channel<SpotAsk>) -> bool needs { vault.Files, state.Shelf, SpotStore } {
-    let was: std.Map<str, SpotNote> = std.Map.new()
-    for n in r.notes { was.insert(n.path.clone(), n.clone()) }
-    let all = vault.list_all(r.root)
-    // A vault that cannot be read now, such as on a disk that was pulled out, has not lost its notes.
-    if !all.entries.is_empty() && all.entries[0].path.is_empty() { return true }
-    let (kept, todo): (Vec<SpotNote>, Vec<SpotNote>) = ([], [])
-    for e in all.entries {
-        if !(e.kind is .Note) || kept.len() + todo.len() >= SPOT_NOTES { continue }
-        let about = try { vault.Files.about("${r.root}/${e.path}")? } catch { std.sys.IoError { .. } => continue }
-        let now = SpotNote { path: e.path.clone(), size: about.size, changed: about.changed }
-        if was.remove(e.path) is .Some(old) && old == now { kept.push(now) } else { todo.push(now) }
+/// Takes the lock, and waits up to half a minute for another copy of the app. Nothing when it took too long, or when the app
+/// ends and `ends` says that this can wait.
+priv fn spot_lock(asks: std.sync.Channel<SpotAsk>, ends: bool) -> Option<i64> needs { SpotStore, std.sys.Clock } {
+    for _ in 0..600 {
+        let key = SpotStore.lock()
+        if key >= 0 { return .Some(key) }
+        if ends && asks.is_closed() { return .None }
+        std.sys.Clock.sleep(std.time.millis(50))
     }
-    // What is left are notes that are gone.
-    let ids = std.bytes.Bytes.new()
-    for path in was.keys() {
-        ids.push_str("$vault_name\n$path")
-        ids.push_byte(0)
-    }
-    if !ids.is_empty() && SpotStore.drop(ids.view_of()) != 0 { return false }
-    if ids.is_empty() && todo.is_empty() { return true }
-    r.notes = move kept
-    let at: u64 = 0
-    while at < todo.len() && !asks.is_closed() {
-        let items = std.bytes.Bytes.new()
-        let from = at
-        while at < todo.len() && at - from < SPOT_BATCH && items.len() < SPOT_BATCH_BYTES {
-            let path = todo[at].path.clone()
-            // A note that is no text is still found by its name.
-            let text = match vault.read_note(r.root, path) { .Ok(t) => t, .Err(_) => "" }
-            let front = note.front_end(text)
-            add_part(mut items, "$vault_name\n$path")
-            add_part(mut items, file_title(path))
-            add_part(mut items, text[front..text.floor_char_boundary(std.num.min(front + SPOT_TEXT, text.len()))].clone())
-            at += 1
-        }
-        if SpotStore.put(std.bytes.of_str(vault_name).view_of(), items.view_of()) != 0 { return false }
-        for i in from..at { r.notes.push(todo[i].clone()) }
-        let _ = save_record(vault_name, r)
-    }
-    let _ = save_record(vault_name, r)
-    true
+    .None
 }
 
-/// Works until the channel closes.
+/// Notes that were on their way when something went wrong: they may be in Spotlight or not, or still arrive.
+const ON_ITS_WAY: i64 = -1
+
+fn SpotRecord.is_unsure(r: SpotRecord) -> bool { r.notes.any({ n => n.changed == ON_ITS_WAY }) }
+
+/// Takes everything out. The record is kept until that worked. False when it did not work or could not be remembered.
+priv fn SpotRecord.empty(mut r: SpotRecord, vault_name: str) -> bool needs { state.Shelf, SpotStore } {
+    let unsure = r.is_unsure()
+    r.on = false
+    r.owed = true
+    if !save_record(vault_name, r) || SpotStore.clear(std.bytes.of_str(vault_name).view_of()) != 0 { return false }
+    r.notes = []
+    // What was on its way may arrive after this, so the next start takes it out once more.
+    r.owed = unsure
+    save_record(vault_name, r)
+}
+
+/// How a look went. `Off` means that the user turned it off, here or in another copy of the app.
+@derive(Copy, Eq)
+priv enum SpotLook { Fine, Failed, Off }
+
+/// The notes on disk. Nothing when the vault cannot be read now, such as on a disk that was pulled out: it has not lost its notes.
+priv fn notes_on_disk(root: str) -> Option<Vec<SpotNote>> needs { vault.Files } {
+    let all = vault.list_all(root)
+    if !all.entries.is_empty() && all.entries[0].path.is_empty() { return .None }
+    let out: Vec<SpotNote> = []
+    for e in all.entries {
+        if !(e.kind is .Note) || out.len() >= SPOT_NOTES { continue }
+        if spot_note(root, e.path) is .Some(n) { out.push(n) }
+    }
+    .Some(out)
+}
+
+priv fn spot_note(root: str, path: str) -> Option<SpotNote> needs { vault.Files } {
+    let about = try { vault.Files.about("$root/$path")? } catch { std.sys.IoError { .. } => return .None }
+    .Some(SpotNote { path: path.clone(), size: about.size, changed: about.changed })
+}
+
+/// One step, with the lock held: first takes out notes that are gone, then puts up to a batch of `todo` in.
+priv fn spot_step(vault_name: str, root: str, mut todo: Vec<SpotNote>, first: bool) -> SpotLook needs { vault.Files, state.Shelf, SpotStore } {
+    let r = load_record(vault_name)
+    if !r.on { return .Off }
+    if first {
+        // The list is made while nobody else changes anything, so a note that another copy just put in is not taken for gone.
+        let now = notes_on_disk(root) ?? return .Fine
+        let was: std.Map<str, SpotNote> = std.Map.new()
+        for n in r.notes { was.insert(n.path.clone(), n.clone()) }
+        for n in now { if !(was.remove(n.path) is .Some(old) && old == n) { todo.push(n.clone()) } }
+        // What is left are notes that are gone.
+        let ids = std.bytes.Bytes.new()
+        for path in was.keys() {
+            ids.push_str("$vault_name\n$path")
+            ids.push_byte(0)
+        }
+        if !ids.is_empty() {
+            if SpotStore.drop(ids.view_of()) != 0 { return .Failed }
+            r.notes.retain() { n => !was.contains(n.path) }
+            if !save_record(vault_name, r) { return .Failed }
+        }
+        todo.reverse()
+    }
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..r.notes.len() { at.insert(r.notes[i].path.clone(), i) }
+    let batch: Vec<(u64, SpotNote)> = []
+    let items = std.bytes.Bytes.new()
+    while batch.len() < SPOT_BATCH && items.len() < SPOT_BATCH_BYTES {
+        let one = try { todo.pop()? } catch { std.NotFound { .. } => break }
+        // It may have changed since the list was made, or another copy was faster.
+        let now = spot_note(root, one.path) ?? continue
+        let known = at.get_cloned(one.path)
+        if known is .Some(i) && r.notes[i] == now { continue }
+        // A note that is no text is still found by its name.
+        let text = match vault.read_note(root, one.path) { .Ok(t) => t, .Err(_) => "" }
+        let front = note.front_end(text)
+        add_part(mut items, "$vault_name\n${one.path}")
+        add_part(mut items, file_title(one.path))
+        add_part(mut items, text[front..text.floor_char_boundary(std.num.min(front + SPOT_TEXT, text.len()))].clone())
+        let marked = SpotNote { path: one.path.clone(), size: now.size, changed: ON_ITS_WAY }
+        let i = known ?? r.notes.len()
+        if known is .Some(_) { r.notes[i] = marked } else { r.notes.push(marked) }
+        batch.push((i, now))
+    }
+    if batch.is_empty() { return .Fine }
+    // First remembered and then done, so that nothing can be in Spotlight that the app does not know of.
+    if !save_record(vault_name, r) || SpotStore.put(std.bytes.of_str(vault_name).view_of(), items.view_of()) != 0 { return .Failed }
+    for b in batch { r.notes[b.0] = b.1.clone() }
+    if save_record(vault_name, r) { .Fine } else { .Failed }
+}
+
+/// Brings Spotlight up to date with the notes on disk, in steps, so that other copies of the app get their turn.
+fn spot_look(vault_name: str, root: str, asks: std.sync.Channel<SpotAsk>) -> SpotLook needs { vault.Files, state.Shelf, std.sys.Clock, SpotStore } {
+    let todo: Vec<SpotNote> = []
+    let first = true
+    while !asks.is_closed() {
+        let key = spot_lock(asks, true) ?? return .Failed
+        let went = spot_step(vault_name, root, mut todo, first)
+        let _ = SpotStore.unlock(key)
+        first = false
+        if went != .Fine || todo.is_empty() { return went }
+    }
+    .Fine
+}
+
+/// Turns it on or off. Nothing is changed when another copy of the app does not let go, or when it cannot be remembered.
+priv fn spot_set(on: bool, vault_name: str, root: str, asks: std.sync.Channel<SpotAsk>) -> SpotSaid needs { vault.Files, state.Shelf, std.sys.Clock, SpotStore } {
+    let key = spot_lock(asks, on) ?? return SpotSaid { on: !on, notice: "Another window is busy with Spotlight, so nothing was changed. Try again." }
+    let r = load_record(vault_name)
+    r.root = root.clone()
+    let done = r.empty(vault_name)
+    let ready = done && on
+    if ready {
+        r.on = true
+        r.owed = false
+        ready = save_record(vault_name, r)
+    }
+    let kept = load_record(vault_name)
+    let _ = SpotStore.unlock(key)
+    if !on {
+        if kept.on { return SpotSaid { on: true, notice: "This cannot be remembered, so the notes stay in Spotlight." } }
+        return SpotSaid { on: false, notice: if done { "The notes of this vault are no longer in Spotlight." } else { "$NO_ANSWER The app tries again when it starts next." } }
+    }
+    if done && !ready { return SpotSaid { on: false, notice: "This cannot be remembered, so nothing was put into Spotlight." } }
+    if !done { return SpotSaid { on: kept.on, notice: NO_ANSWER } }
+    match spot_look(vault_name, root, asks) {
+        .Fine => SpotSaid { on: true, notice: "${count_of(load_record(vault_name).notes.len(), "note")} can be found in Spotlight now." }
+        .Off => SpotSaid { on: false }
+        .Failed => {
+            // It stays off, and what went over is taken out.
+            let again = spot_lock(asks, false) ?? return SpotSaid { on: true, notice: NO_ANSWER }
+            let left = load_record(vault_name)
+            let _ = left.empty(vault_name)
+            let _ = SpotStore.unlock(again)
+            SpotSaid { on: load_record(vault_name).on, notice: NO_ANSWER }
+        }
+    }
+}
+
+/// Finds out whether it is on, and takes out what is owed.
+priv fn spot_start(vault_name: str, asks: std.sync.Channel<SpotAsk>) -> SpotSaid needs { state.Shelf, std.sys.Clock, SpotStore } {
+    let r = load_record(vault_name)
+    if r.on || (!r.owed && r.notes.is_empty()) { return SpotSaid { on: r.on } }
+    let key = spot_lock(asks, true) ?? return SpotSaid { on: false }
+    r = load_record(vault_name)
+    if !r.on {
+        // Whatever was on its way has arrived long ago.
+        for n in mut r.notes { n.changed = 0 }
+        let _ = r.empty(vault_name)
+    }
+    let _ = SpotStore.unlock(key)
+    SpotSaid { on: r.on }
+}
+
+/// Works until the channel closes. Then only switches that were already pressed are still done.
 pub fn serve_spotlight(asks: std.sync.Channel<SpotAsk>, said: std.sync.Channel<SpotSaid>, root: str) needs { vault.Files, state.Shelf, std.sys.Clock, SpotStore } {
     let name = state.name_for(root)
-    let domain = std.bytes.of_str(name)
-    let r = SpotRecord {}
+    let next: Vec<SpotAsk> = []
     loop {
-        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        if next.is_empty() { next.push(try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => return }) }
+        if next[0] is .Look {
+            // Many changes at once are one look.
+            for _ in 0..10 { if !asks.is_closed() { std.sys.Clock.sleep(std.time.millis(50)) } }
+        }
+        while asks.try_recv() is .Ok(a) { if !(a is .Look) || !next.any({ x => x is .Look }) { next.push(a) } }
+        let ask = try { next.remove(0)? } catch { std.NotFound { .. } => continue }
         match ask {
-            .Start => {
-                r = load_record(name)
-                // It was turned off, and Spotlight did not hear of it.
-                if !r.on && !r.notes.is_empty() && SpotStore.clear(domain.view_of()) == 0 {
-                    r.notes = []
-                    let _ = save_record(name, r)
-                }
-                let _ = said.send(SpotSaid { on: r.on })
-            }
-            .Set { on: true } => {
-                // First remembered and then done, so that nothing can be in Spotlight that the app does not know of.
-                r = SpotRecord { root: root.clone(), on: true }
-                let notice = if !save_record(name, r) { "This cannot be remembered, so nothing was put into Spotlight." } else if SpotStore.clear(domain.view_of()) != 0 || !r.look(name, asks) { NO_ANSWER } else { "" }
-                if !notice.is_empty() {
-                    r.on = false
-                    // Clearing is still owed when a part of them went over.
-                    let _ = save_record(name, r)
-                } else { notice = "${count_of(r.notes.len(), "note")} can be found in Spotlight now." }
-                let _ = said.send(SpotSaid { on: r.on, notice })
-            }
-            .Set { on: false } => {
-                r.on = false
-                let _ = save_record(name, r)
-                let gone = SpotStore.clear(domain.view_of()) == 0
-                if gone {
-                    r.notes = []
-                    let _ = save_record(name, r)
-                }
-                let _ = said.send(SpotSaid { on: false, notice: if gone { "The notes of this vault are no longer in Spotlight." } else { "$NO_ANSWER The app tries again when it starts next." } })
-            }
-            .Look => {
-                if !r.on { continue }
-                // Many changes at once are one look.
-                std.sys.Clock.sleep(std.time.millis(500))
-                let _ = r.look(name, asks)
-            }
+            .Set { on } => { let _ = said.send(spot_set(on, name, root, asks)) }
+            .Start => if !asks.is_closed() { let _ = said.send(spot_start(name, asks)) }
+            .Look => if !asks.is_closed() && spot_look(name, root, asks) == .Off { let _ = said.send(SpotSaid { on: false }) }
         }
     }
 }
