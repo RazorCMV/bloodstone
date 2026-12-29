@@ -1,0 +1,130 @@
+namespace save
+
+priv fn made(at: Vec<(i64, u64)>) -> Vec<Version> { [Version { name: "${v.0}", seconds: v.0, bytes: v.1 } for v in at] }
+
+priv fn said(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } { [match version_text("/b", path, v.name) { .Ok(t) => t.clone(), .Err(why) => why.clone() } for v in versions("/b", path)] }
+
+test "names are times, and other names are not" {
+    assert time_of("19700101-000000-0.md", ".md") == .Some((0, 0))
+    assert time_of("20000229-000000-12.canvas", ".canvas") == .Some((951782400, 12))
+    assert time_of("20261225-143012-3.md", ".md") == .Some((1798209012, 3))
+    for t in [0i64, 951782399, 951868800, 1798209012, 4102444799] { assert time_of("${stamp_of(t)}-0.md", ".md") == .Some((t, 0)) }
+    for bad in ["newest.md", "", ".md", "20261225-143012.md", "20261325-143012-0.md", "20261225-243012-0.md", "2026122x-143012-0.md", "20261225-143012-0.canvas", "20261225-143012-.md", "ä0261225-143012-0.md", "äääääääääääää.md", "20261225-143012-0-1.md", "20261225-143012-99999999999999999999.md"] { assert time_of(bad, ".md") is .None }
+}
+
+test "thinning keeps the newest 40, and the last and largest of each stretch of time" {
+    let now: i64 = 1_800_000_000
+    assert to_drop([], now).is_empty()
+    assert to_drop(made([(now - i.to_i64(), 5) for i in 0..VERSIONS]), now).is_empty()
+    // A version every minute for two hours: of 80 old ones, two stay in every five minutes at most.
+    let many: Vec<(i64, u64)> = []
+    for i in 0..120i64 { many.push((now - (120 - i) * 60, if i == 7 { 900 } else { 10 })) }
+    let gone = to_drop(made(many), now)
+    assert gone.len() >= 60 && gone.len() <= 64
+    assert !gone.contains("${now - 113 * 60}")
+    for i in 80..120i64 { assert !gone.contains("${now - (120 - i) * 60}") }
+    // What is left is left alone the next time.
+    let rest = [m for m in many if !gone.contains("${m.0}")]
+    assert to_drop(made(rest), now).is_empty()
+}
+
+test "old versions stay for every hour and then for every day, and a wrong clock takes nothing away" {
+    let now: i64 = 1_800_000_000
+    let many: Vec<(i64, u64)> = []
+    for day in 0..60i64 { for hour in 0..4i64 { many.push((now - (60 - day) * DAY + hour * 3600, 10)) } }
+    let gone = to_drop(made(many), now)
+    let left = [m for m in many if !gone.contains("${m.0}")]
+    for day in 0..60i64 { assert left.any({ m => m.0 >= now - (60 - day) * DAY && m.0 < now - (59 - day) * DAY }) }
+    for m in many { if m.0 > now - 29 * DAY { assert left.contains(m) } }
+    // The clock was in the future for a while: these versions are as good as new.
+    assert to_drop(made([(now + 10 * DAY + i.to_i64() * 400, 5) for i in 0..100]), now).is_empty()
+}
+
+test "too many or too large versions go from the oldest on, and never the newest 40" {
+    let now: i64 = 1_800_000_000
+    let days = [(now - (1000 - i.to_i64()) * DAY, 10u64) for i in 0..900]
+    let gone = to_drop(made(days), now)
+    assert gone.len() == 900 - MOST_VERSIONS && gone[0] == "${days[0].0}" && !gone.contains("${days[899].0}")
+    let large = [(now - (1000 - i.to_i64()) * DAY, MOST_ROOM) for i in 0..60]
+    assert to_drop(made(large), now).len() == 20
+}
+
+test "a text that is kept already is not kept twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        for text in ["one", "one", "two", "one", ""] { assert Notes.keep("n.md", text) is .Done }
+        assert Notes.keep("n.md", "") is .Done
+        assert versions("/b", "n.md").len() == 4
+    }
+}
+
+test "versions are listed and read, and nothing else is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/b/a/n.md/20200101-000000-0.md", "first")?
+        put("/b/a/n.md/20200101-000000-1.md", "second")?
+        put("/b/a/n.md/20210101-000000-0.md", "third")?
+        put("/b/a/n.md/notes.txt", "x")?
+        put("/b/a/n.md/deep/20210101-000000-0.md", "x")?
+        put("/secret.md", "secret")?
+        std.sys.Fs.symlink("/secret.md", "/b/a/n.md/20220101-000000-0.md")?
+        std.sys.Fs.write("/b/a/n.md/20190101-000000-0.md", [0xffu8, 0xc3u8])?
+        let all = versions("/b", "a/n.md")
+        assert all.len() == 4 && all[0].seconds == 1609459200 && all[3].bytes == 2
+        assert version_text("/b", "a/n.md", all[0].name) == .Ok("third")
+        assert version_text("/b", "a/n.md", all[3].name) is .Err(why) && why.contains("not valid text")
+        for bad in ["../../../secret.md", "notes.txt", "", "newest.md", "20000101-000000-0.md"] { assert version_text("/b", "a/n.md", bad) is .Err(_) }
+        for bad in ["../secret.md", "", "a", ".x/n.md", "none.md"] { assert versions("/b", bad).is_empty() }
+    }
+}
+
+test "a new name takes the versions along, and back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/n.md", "now")?
+        put("/v/a/x.md", "x")?
+        assert Notes.keep("n.md", "before") is .Done
+        // The folder of a note's versions can hold those of a note in a folder with that name.
+        put("/b/n.md/in.md/20200101-000000-0.md", "inner")?
+        assert Notes.rename("n.md", "a/m.md") is .Done
+        assert said("n.md").is_empty() && said("a/m.md") == ["before"] && said("n.md/in.md") == ["inner"]
+        assert Notes.rename("a/m.md", "a/x.md") is .Failed { .. } && said("a/m.md") == ["before"]
+        assert Notes.rename("a/m.md", "n.md") is .Done && said("n.md") == ["before"] && said("a/m.md").is_empty()
+    }
+}
+
+test "the versions of an earlier note with the new name are not mixed in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/n.md", "now")?
+        put("/v/Old 2.md", "taken")?
+        assert Notes.keep("n.md", "mine") is .Done && Notes.keep("Old.md", "an earlier note") is .Done
+        assert Notes.rename("n.md", "Old.md") is .Done
+        assert said("Old.md") == ["mine"] && said("Old 3.md") == ["an earlier note"] && said("Old 2.md").is_empty()
+        assert [g.path.clone() for g in gone("/v", "/b")] == ["Old 3.md"]
+    }
+}
+
+test "deleted notes are found, with what they said last" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/a/n.md", "last words")?
+        put("/v/stays.md", "x")?
+        assert Notes.keep("stays.md", "y") is .Done
+        assert gone("/v", "/b").is_empty()
+        assert Notes.trash("a/n.md") is .Done
+        // Another program took the whole folder away.
+        put("/b/lost/deep/Map.canvas/20200101-000000-0.canvas", "{}")?
+        put("/b/empty.md/readme.txt", "x")?
+        std.sys.Fs.symlink("/b", "/b/loop.md")?
+        let all = gone("/v", "/b")
+        assert all.len() == 2 && [g.path.clone() for g in all].contains("lost/deep/Map.canvas")
+        assert said("a/n.md") == ["last words"]
+        assert Notes.folder("a") is .Done && Notes.create("a/n.md", "last words") is .Done && gone("/v", "/b").len() == 1
+        assert gone("/v", "/nowhere").is_empty()
+    }
+}
+
+test "many levels of folders end somewhere" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        let at = "/b"
+        for _ in 0..200 { at.push("/d") }
+        put("$at/n.md/20200101-000000-0.md", "x")?
+        assert gone("/v", "/b").is_empty()
+    }
+}

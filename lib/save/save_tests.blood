@@ -1,6 +1,6 @@
 namespace save
 
-priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(folder_of(path))?
     std.sys.Fs.write(path, std.bytes.of_str(text))?
 }
@@ -114,8 +114,11 @@ test "new, rename and delete never replace a note" {
 test "old versions are let go, the newest stay" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
         for i in 0..VERSIONS + 5 { put("/b/n.md/20200101-0000${two(i.to_i64())}-0.md", "$i")? }
+        put("/b/n.md/my own.md", "x")?
         assert Notes.keep("n.md", "now") is .Done
-        assert names("/b/n.md")?.len() == VERSIONS
+        // Of the six before the newest 40, only the last one of that day stays. A file with another name is never touched.
+        let left = names("/b/n.md")?
+        assert left.len() == VERSIONS + 2 && left.contains("my own.md") && left.contains("20200101-000005-0.md") && !left.contains("20200101-000004-0.md")
     }
 }
 
