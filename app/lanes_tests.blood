@@ -3,7 +3,7 @@ namespace bloodsidian
 
 const TWO: str = "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] one\n\tunder\n- [ ] two\n\n\n## Done\n\n**Complete**\n\n\n%% kanban:settings\n```\n{\"list-collapse\":[false,true]}\n```\n%%\n"
 
-priv fn step_once(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn step_once(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     w.input_with(mut s, input, draw, update)
     for _ in 0..3 {
         s.run_ops()
@@ -11,6 +11,10 @@ priv fn step_once(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) need
         let _ = s.run_jobs()
         s.prepare()
         let _ = s.run_days()
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
         s.now += 1_000_000_000
     }
     w.invalidate()

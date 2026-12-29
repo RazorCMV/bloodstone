@@ -13,6 +13,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
         command("Open a note in a new tab", "Ctrl+T", .NewTab)
         command("Search in all notes", "Ctrl+Shift+F", .FindOpen)
         command("Tasks of all notes", "Ctrl+Shift+X", .Tasks { act: .Open })
+        command("New task in today's note", "", edits(.New))
         command("Find in this note", "Ctrl+F", .Here { act: .Open { replace: false } })
         command("Graph of all notes", "Ctrl+G", .Graph { act: .Open })
         command("Graph with headings and ideas", "", .Graph { act: .All })

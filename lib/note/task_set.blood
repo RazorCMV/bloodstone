@@ -1,0 +1,111 @@
+/// Setting the day and the priority of a task, in the form that it already uses.
+namespace note
+
+/// A sign of a task: where it is in the line, and where its value is. A `field` is written as `[due:: 2026-06-01]`.
+priv struct Mark { from: u64, to: u64, value: u64, end: u64, field: bool }
+
+priv fn rank_word(rank: u64) -> str { match rank { 1 => "highest", 2 => "high", 3 => "medium", 5 => "low", 6 => "lowest", _ => "" } }
+priv fn rank_mark(rank: u64) -> str { match rank { 1 => "🔺", 2 => "⏫", 3 => "🔼", 5 => "🔽", 6 => "⏬", _ => "" } }
+
+/// Where the due days, or else the priorities, stand in a task's line. The second one says whether any field is used.
+priv fn Task.marks(t: Task, days: bool) -> (Vec<Mark>, bool) {
+    let s = t.raw
+    let out: Vec<Mark> = []
+    let fields = false
+    let i = t.mark - t.start + 2
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '[' || c == '(' {
+            let g = Signs { rank: 0 }
+            if g.take_field(s, i) is .Some(to) {
+                fields = true
+                if (days && g.due is .Some(_)) || (!days && g.rank != 0) {
+                    let value = i
+                    while !(s.byte(value) == ':' && s.byte(value - 1) == ':') { value += 1 }
+                    value += 1
+                    while value < to - 1 && (s.byte(value) == ' ' || s.byte(value) == '\t') { value += 1 }
+                    let end = value
+                    if days { end = value + 10 } else { while end < to - 1 && std.text.is_ascii_alnum(s.byte(end)) { end += 1 } }
+                    out.push(Mark { from: i, to, value, end, field: true })
+                }
+                i = to
+                continue
+            }
+        } else if c == '@' && i + 13 <= s.len() && s[i..].starts_with("@{") && s.byte(i + 12) == '}' && read_day(s[i + 2..]) is .Some(_) {
+            if days { out.push(Mark { from: i, to: i + 13, value: i + 2, end: i + 12, field: false }) }
+            i += 13
+            continue
+        } else if sign_at(s, i) is .Some((sign, after)) {
+            let at = past_spaces(s, after)
+            if sign is .Due && read_day(s[at..]) is .Some(_) {
+                if days { out.push(Mark { from: i, to: at + 10, value: at, end: at + 10, field: false }) }
+                i = at + 10
+                continue
+            }
+            if sign is .Rank { .. } && !days { out.push(Mark { from: i, to: after, value: i, end: after, field: false }) }
+            i = after
+            continue
+        }
+        i += 1
+    }
+    (out, fields)
+}
+
+/// Takes signs away with the space before them, or the one behind when they are the first words.
+priv fn Task.without(t: Task, marks: Vec<Mark>) -> Vec<Patch> {
+    let words = past_spaces(t.raw, t.mark - t.start + 2)
+    let out: Vec<Patch> = []
+    let kept = words
+    for m in marks {
+        let (from, to) = (m.from, m.to)
+        if from == kept { to = past_spaces(t.raw, to) } else { while from > kept && t.raw.byte(from - 1) == ' ' { from -= 1 } }
+        kept = to
+        out.push(Patch { from: t.start + from, to: t.start + to, text: "" })
+    }
+    out
+}
+
+priv fn Task.put(t: Task, days: bool, value: str, sign: str, name: str) -> Vec<Patch> {
+    let (marks, fields) = t.marks(days)
+    if value.is_empty() { return t.without(marks) }
+    // The last one is what counts.
+    if !marks.is_empty() {
+        let m = marks[marks.len() - 1]
+        if t.raw[m.value..m.end] == (if days || m.field { value } else { sign }) { return [] }
+        return [Patch { from: t.start + m.value, to: t.start + m.end, text: if days || m.field { value.clone() } else { sign.clone() } }]
+    }
+    let at = t.start + std.num.max(words_end(t.raw), t.mark - t.start + 2)
+    let plain: Vec<Patch> = [Patch { from: at, to: at, text: if days { " $sign $value" } else { " $sign" } }]
+    if !fields || t.signs.signed { return plain }
+    let field: Vec<Patch> = [Patch { from: at, to: at, text: " [$name:: $value]" }]
+    // A bracket that is open before it would swallow the field.
+    let moved: Vec<Patch> = [Patch { from: at - t.start, to: at - t.start, text: field[0].text.clone() }]
+    let now = task_at(with_all(t.raw, moved), 0) ?? return plain
+    let good = now.signs.text == t.signs.text && if days { now.signs.rank == t.signs.rank && now.signs.due == read_day(value) } else { now.signs.due == t.signs.due && rank_word(now.signs.rank) == value }
+    if good { field } else { plain }
+}
+
+/// Sets the day that a task is due, or takes it away.
+pub fn Task.set_due(t: Task, day: Option<i64>) -> Vec<Patch> { t.put(true, match day { .Some(d) => day_text(d), .None => "" }, "📅", "due") }
+
+/// Sets the priority, from 1, the highest, to 6. 4 is none.
+pub fn Task.set_rank(t: Task, rank: u64) -> Vec<Patch> { t.put(false, rank_word(rank), rank_mark(rank), "priority") }
+
+/// A day in words that are typed: `2026-06-01`, `today`, `tomorrow`, `+3`, or the start of a weekday's name.
+pub fn typed_day(text: str, today: i64) -> Option<i64> {
+    let w = std.text.lower(text.trim())
+    if w.len() == 10 && read_day(w) is .Some(d) { return .Some(d) }
+    if w.starts_with("+") && w.len() > 1 && w.len() < 5 {
+        let n: i64 = 0
+        for i in 1..w.len() {
+            if !std.text.is_ascii_digit(w.byte(i)) { return .None }
+            n = n * 10 + (w.byte(i) - '0').to_i64()
+        }
+        return .Some(today + n)
+    }
+    if w.len() < 3 { return .None }
+    if "today".starts_with(w) { return .Some(today) }
+    if "tomorrow".starts_with(w) { return .Some(today + 1) }
+    for i in 1i64..8 { if std.text.lower(date_text((today + i) * 86400, "dddd")).starts_with(w) { return .Some(today + i) } }
+    .None
+}

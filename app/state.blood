@@ -1057,6 +1057,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .Tasks { act: .Enter })
         v.key(.Char { ch: 'l' }, ctrl, .Tasks { act: .TurnChosen })
         v.key(.Char { ch: 'z' }, ctrl, .Tasks { act: .Undo })
+        task_keys(s, mut v)
         return
     }
     if s.git.on {

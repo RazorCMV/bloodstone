@@ -16,6 +16,8 @@ pub enum VaultJob {
     Sort
     /// `kind` is a place in `CAPTURES`.
     Capture { text: str, kind: u64 }
+    /// A new task for today's note, from the list of tasks.
+    Task { text: str }
     Unique
     Merge { from: str, to: str }
     Throw { paths: Vec<str> }
@@ -86,6 +88,7 @@ fn State.run_vault_job(mut s: State, job: VaultJob) -> bool needs { save.Notes, 
             true
         }
         .Capture { text, kind } => s.capture(text, kind)
+        .Task { text } => s.add_task(text)
         .Unique => s.make_unique()
         .Merge { from, to } => s.merge_notes(from, to)
         .Throw { paths } => s.throw_away(paths)
