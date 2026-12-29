@@ -62,3 +62,18 @@ test "one change lies between two texts, and never cuts a letter" {
     } }
     assert between("one two", "one 2 two") == Edit { from: 4, to: 4, text: "2 " }
 }
+
+test "wherever a folder moves, every link leads to the same file as before" {
+    let paths: Vec<str> = ["x.md", "n.md", "a/x.md", "a/n.md", "a/b/x.md", "a/b/n.md", "ab/x.md", "c/q.md", "a/p.png"]
+    let text = "[[x]] [[a/x]] [[b/x]] [[n]] [[q]] [[c/q]] [1](x.md) [2](a/x.md) [3](b/n.md) [4](../x.md) [5](./n.md) [6](../../n.md) ![[p.png]] ![7](a/p.png)"
+    for (from, to) in [("a", "z"), ("a/b", "b"), ("a", "c/a"), ("c", "a/b/c"), ("a/b", "a/ab")] {
+        let m = Move.folder(paths, from, to)
+        assert m.place_of("ab/x.md") == "ab/x.md"
+        for home in paths {
+            let now = apply(text, m.edits(home, text))
+            let (was, is) = (links_in(text), links_in(now))
+            assert was.len() == is.len()
+            for i in 0..was.len() { if m.old.find(was[i], home) is .Some(w) { assert m.new.find(is[i], m.place_of(home)) == .Some(w) } else { assert was[i] == is[i] } }
+        }
+    }
+}

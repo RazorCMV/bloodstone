@@ -1,0 +1,48 @@
+namespace save
+
+priv fn says(path: str) -> str needs { std.sys.Fs } { try { text_at(path)? ?? "(gone)" } catch { std.sys.IoError { .. } => "(broken)" } }
+
+test "a folder moves with all that is in it, and never over another one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/v/Logs/a.md", "one")?
+        put("/v/Logs/deep/b.txt", "kept")?
+        put("/v/Old/c.md", "c")?
+        assert Notes.write("Logs/a.md", "one", "two", true) is .Done
+        assert Notes.move_folder("Logs", "Old") is .Failed { .. } && Notes.move_folder("Logs", "Logs/in") is .Failed { .. } && Notes.move_folder("Logs", "Logs") is .Failed { .. }
+        assert says("/v/Logs/a.md") == "two" && says("/v/Old/c.md") == "c"
+        assert Notes.move_folder("Logs", "Old/Logs") is .Done
+        assert says("/v/Old/Logs/a.md") == "two" && says("/v/Old/Logs/deep/b.txt") == "kept" && !std.sys.Fs.exists("/v/Logs")?
+        // The versions went along.
+        assert versions("/b", "Old/Logs/a.md").len() == 2 && versions("/b", "Logs/a.md").is_empty()
+        assert Notes.move_folder("Nothing", "X") is .Failed { .. } && Notes.move_folder("Old/c.md", "X") is .Failed { .. }
+    }
+}
+
+test "a folder goes to the trash as a whole, each under a name of its own" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        for i in 0..3 {
+            put("/v/A/n.md", "$i")?
+            assert Notes.trash_folder("A") is .Done && !std.sys.Fs.exists("/v/A")?
+        }
+        assert says("/v/.trash/A/n.md") == "0" && says("/v/.trash/A 2/n.md") == "1" && says("/v/.trash/A 3/n.md") == "2"
+        assert Notes.trash_folder("A") is .Failed { .. }
+    }
+}
+
+test "no folder outside the vault, hidden or behind a link is ever touched" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Notes.Disk("/v", "/b") } {
+        put("/out/secret.md", "s")?
+        put("/v/A/n.md", "n")?
+        put("/v/.git/config", "g")?
+        std.sys.Fs.symlink("/out", "/v/link")?
+        std.sys.Fs.symlink("/v/A", "/v/same")?
+        for p in ["link", "same", "..", "../out", ".git", "", "/out", "A/../../out", "A/", "A//"] {
+            assert Notes.move_folder(p, "B") is .Failed { .. } && Notes.trash_folder(p) is .Failed { .. }
+        }
+        for to in ["../B", "link/B", ".B", "", "/B", "B\n", "no/B"] { assert Notes.move_folder("A", to) is .Failed { .. } }
+        assert says("/out/secret.md") == "s" && says("/v/A/n.md") == "n" && says("/v/.git/config") == "g"
+        // A trash that leads out of the vault gets nothing.
+        std.sys.Fs.symlink("/out", "/v/.trash")?
+        assert Notes.trash_folder("A") is .Failed { .. } && says("/v/A/n.md") == "n"
+    }
+}

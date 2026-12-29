@@ -42,6 +42,25 @@ fn Store.read(st: Store, path: str) -> Vec<u8> fails { std.sys.IoError } {
     std.bytes.of_str(text)
 }
 
+/// Whether there is a folder at `path`.
+fn Store.has(st: Store, path: str) -> bool {
+    for p in st.notes.keys() { if p.starts_with("$path/") { return true } }
+    st.folders.any({ f => f == path || f.starts_with("$path/") })
+}
+
+/// Gives a folder another place, with all that is in it.
+fn Store.shift(mut st: Store, from: str, to: str) -> save.Outcome {
+    if !st.has(from) { return .Failed { why: "it no longer exists" } }
+    if to == from || to.starts_with("$from/") { return .Failed { why: "this name cannot be used" } }
+    if st.has(to) || st.notes.contains(to) { return .Failed { why: "there is already a file or folder with this name" } }
+    let all = [p.clone() for p in st.notes.keys() if p.starts_with("$from/")]
+    for p in all { if st.notes.remove(p) is .Some(text) { st.notes.insert("$to${p[from.len()..]}", text) } }
+    for f in mut st.folders { if f == from || f.starts_with("$from/") { f = "$to${f[from.len()..]}" } }
+    if !st.folders.contains(to) { st.folders.push(to.clone()) }
+    st.changed = true
+    .Done
+}
+
 /// What lies directly in a folder.
 fn Store.list(st: Store, dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
     let at = inside(dir) ?? fail missing(dir)
@@ -135,6 +154,19 @@ layer HeldSaves(store: u64): save.Notes {
         st.notes.insert(to.clone(), text)
         st.changed = true
         .Done
+    }
+    fn move_folder(from: str, to: str) -> save.Outcome {
+        let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
+        defer { std.hot.box_put<Store>(store, move st) }
+        st.shift(from, to)
+    }
+    fn trash_folder(path: str) -> save.Outcome {
+        let .Some(st) = std.hot.try_box_take<Store>(store) else { return .Failed { why: "the page is closing" } }
+        defer { std.hot.box_put<Store>(store, move st) }
+        let name = std.path.file_name(path) ?? path
+        let n: u64 = 1
+        while st.has(if n == 1 { ".trash/$name" } else { ".trash/$name $n" }) { n += 1 }
+        st.shift(path, if n == 1 { ".trash/$name" } else { ".trash/$name $n" })
     }
     /// Notes thrown away stay in the hidden folder `.trash`, as on the disk.
     fn trash(path: str) -> save.Outcome {

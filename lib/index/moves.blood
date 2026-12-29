@@ -18,14 +18,22 @@ pub fn between(old: str, new: str) -> Edit {
 }
 
 /// A note that moves. `old` knows the files as they were, and `new` as they will be; a file has the same place in both.
-pub struct Move { old: Index, new: Index, from: str, to: str }
+/// With `whole`, `from` and `to` are folders, and all that is in them goes along.
+pub struct Move { old: Index, new: Index, from: str, to: str, whole: bool = false }
 
 pub fn Move.new(paths: Vec<str>, from: str, to: str) -> Move {
     Move { old: Index.new(paths), new: Index.new([if p == from { to.clone() } else { p.clone() } for p in paths]), from: from.clone(), to: to.clone() }
 }
 
+/// The same for a folder.
+pub fn Move.folder(paths: Vec<str>, from: str, to: str) -> Move {
+    Move { old: Index.new(paths), new: Index.new([shifted(p, from, to) for p in paths]), from: from.clone(), to: to.clone(), whole: true }
+}
+
+fn shifted(path: str, from: str, to: str) -> str { if path.starts_with("$from/") { "$to${path[from.len()..]}" } else { path.clone() } }
+
 /// Where the file at `path` is after the move.
-pub fn Move.place_of(m: Move, path: str) -> str { if path == m.from { m.to.clone() } else { path.clone() } }
+pub fn Move.place_of(m: Move, path: str) -> str { if m.whole { shifted(path, m.from, m.to) } else if path == m.from { m.to.clone() } else { path.clone() } }
 
 /// The file that must be named anew in the link `name`, written in the note that was at `home`. Nothing when the link still
 /// leads to the same file, or led nowhere.
