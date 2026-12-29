@@ -85,7 +85,7 @@ fn draw_count(s: State, mut v: ui.View<Msg>) {
     let line: f32 = 24.0
     let at = ui.Rect { x: left + room - w - 6.0, y: s.height - line - 6.0, w, h: line }
     v.stack("count", around(at)) { mut v =>
-        let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(ui.Color.from_rgb(look.color.ground, 0.9)) })
+        let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(ui.Color.from_rgb(look.color.ground, 1.0)) })
         v.stack("box", within(at, style)) { mut v =>
             let _ = v.paint_text(text, mark_to(4.0, w - 14.0, theme.TextSize { size: size.size, line }, rgb(look.color.muted), .Body, .Right))
         }

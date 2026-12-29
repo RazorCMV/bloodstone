@@ -70,7 +70,9 @@ fn paint_runs(p: rich.Placed, text: note.Text, at: Pen, set: rich.Setting, kind:
         let raised = r.mark is .Some(m) && text.marks.get_view(m.to_u64()) is .Some(small) && small.style.sup
         let drop = kind.drop(base, set.size.size, r.face, r.size) - if raised { set.size.size * 0.28 } else { 0.0 }
         // Two more points than measured, so that rounding never cuts the last letter.
-        let box = ui.Rect { x: at.x + r.x, y: line_y + drop, w: r.w + 2.0, h: p.line }
+        // A box with room for two lines would draw from its top, so a small number gets a lower one around the same middle.
+        let tall = if raised { std.num.min(p.line, r.size * 1.5) } else { p.line }
+        let box = ui.Rect { x: at.x + r.x, y: line_y + drop + (p.line - tall) / 2.0, w: r.w + 2.0, h: tall }
         let _ = v.paint_text(text.plain[r.start.to_u64()..r.end.to_u64()].clone(), ui.PaintText { at: box, color: rgb(color), font: font(r.face, r.size) })
         if strike { rule(at.x + r.x, line_y + p.line * 0.55, r.w, color, look, mut v) }
         if under { faint_rule(at.x + r.x, line_y + p.line * 0.5 + r.size * 0.52, r.w, color, look, mut v) }
