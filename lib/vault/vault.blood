@@ -1,7 +1,12 @@
 namespace vault
 
 @derive(Copy, Eq, Show)
-pub enum EntryKind { Folder, Note }
+pub enum EntryKind {
+    Folder
+    Note
+    /// Another file that a tab can show, such as a canvas.
+    File
+}
 
 /// One row of the tree. `path` is relative to the vault. `error` says why a folder could not be listed.
 @derive(Eq, Show)
@@ -27,6 +32,24 @@ priv fn join(dir: str, name: str) -> str { if dir.is_empty() { name.clone() } el
 
 priv fn is_note(name: str) -> bool { std.text.lower(name).ends_with(".md") }
 
+/// What else a tab can show, by the end of its name.
+const OTHERS: [str; 1] = [".canvas"]
+
+priv fn is_other(name: str) -> bool {
+    let low = std.text.lower(name)
+    for end in OTHERS { if low.ends_with(end) { return true } }
+    false
+}
+
+priv fn kind_of(name: str) -> Option<EntryKind> { if is_note(name) { .Some(.Note) } else if is_other(name) { .Some(.File) } else { .None } }
+
+/// A name without its ending.
+priv fn stem(name: str) -> str {
+    let i = name.len()
+    while i > 1 && name.byte(i - 1) != '.' { i -= 1 }
+    name[0..i - 1].clone()
+}
+
 const PICTURES: [str; 7] = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"]
 
 pub fn is_picture(path: str) -> bool {
@@ -45,7 +68,7 @@ priv fn stays_inside(root: str, path: str) -> bool needs { Files } {
 priv struct Found { key: str, entry: Entry }
 
 priv fn before(a: Found, b: Found) -> std.Ordering {
-    if a.entry.kind != b.entry.kind {
+    if (a.entry.kind is .Folder) != (b.entry.kind is .Folder) {
         return if a.entry.kind is .Folder { std.Ordering.Less } else { std.Ordering.Greater }
     }
     let by_key = std.Ord.cmp(a.key, b.key)
@@ -76,12 +99,12 @@ priv fn add_folder(root: str, dir: str, depth: u64, mut all: Listing) needs { Fi
         }
         let kind = match e.kind {
             .Dir => EntryKind.Folder
-            .File => if is_note(e.name) { EntryKind.Note } else { continue }
+            .File => kind_of(e.name) ?? continue
             // Linked folders are left out: they could lead round in a circle.
-            .Symlink => if is_note(e.name) && stays_inside(root, path) { EntryKind.Note } else { continue }
+            .Symlink => if stays_inside(root, path) { kind_of(e.name) ?? continue } else { continue }
             .Other => continue
         }
-        let name = if kind is .Note { e.name[0..e.name.len() - 3].clone() } else { e.name.clone() }
+        let name = if kind is .Folder { e.name.clone() } else { stem(e.name) }
         found.push(Found { key: std.text.lower(name), entry: Entry { path, name, kind, depth } })
     }
     found.sort_by { a, b => before(a, b) }
@@ -93,7 +116,7 @@ priv fn add_folder(root: str, dir: str, depth: u64, mut all: Listing) needs { Fi
     }
 }
 
-/// Every folder, note and picture in the vault. The entries are in the order the tree shows them.
+/// Every folder, note, picture and other file for a tab in the vault. The entries are in the order the tree shows them.
 pub fn list_all(root: str) -> Listing needs { Files } {
     let all = Listing {}
     add_folder(root, "", 0, mut all)
