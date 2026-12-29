@@ -115,40 +115,111 @@ test "in an empty task, writing starts behind the box" {
     }
 }
 
-test "unfinished letters stay where they were typed" {
+/// The cursor at the end of the first line, and letters there that wait.
+priv fn half_typed(text: str, letters: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board } {
+    let s = desk(text)
+    turn(mut s)
+    act(mut s, .Begin)
+    act(mut s, .Go { way: .Top, extend: false, word: false })
+    act(mut s, .Go { way: .LineEnd, extend: false, word: false })
+    act(mut s, .Compose { text: letters.clone() })
+    s
+}
+
+/// Hears all of it in one step, as when the app was busy.
+priv fn at_once(mut s: State, ops: Vec<Op>) needs { vault.Files, Ruler, Board } {
+    for op in ops { let _ = update(mut s, .Edit { op: op.clone() }, ui.Cmds.new<Msg>()) }
+    turn(mut s)
+}
+
+priv fn text_in(s: State, path: str) -> str { s.drafts[s.draft_at(path) ?? 9].doc.to_str() }
+
+test "unfinished letters stay where they were typed, and so does what becomes of them" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
-        let s = desk("one two\n\nthree four")
-        turn(mut s)
-        act(mut s, .Begin)
-        act(mut s, .Go { way: .End, extend: false, word: false })
-        act(mut s, .Compose { text: "かな" })
+        let s = half_typed("one two\n\nthree four", "か")
         tap(mut s, "four", 2)
-        assert draft_text(s) == "one twoかな\n\nthree four" && s.pane.composing.is_empty() && s.hush
-        // The keyboard sends them once more before it hears of it.
-        act(mut s, .Type { text: "かな" })
-        assert draft_text(s) == "one twoかな\n\nthree four"
-        act(mut s, .Type { text: "x" })
-        assert draft_text(s) == "one twoかな\n\nthree x"
-        // Undo takes back one after the other.
-        act(mut s, .Undo)
-        act(mut s, .Undo)
+        assert draft_text(s) == "one twoか\n\nthree four" && s.drafts[0].selected() == "four" && s.keys.left
+        // The keyboard finishes them before it hears of it, however late that is.
+        s.now += 5_000_000_000
+        at_once(mut s, [.Compose { text: "" }, .Commit { text: "かな" }])
+        assert draft_text(s) == "one twoかな\n\nthree four" && s.drafts[0].selected() == "four" && !s.keys.left
+        // The same letters once more are new ones.
+        at_once(mut s, [.Commit { text: "かな" }])
+        assert draft_text(s) == "one twoかな\n\nthree かな"
+        while s.drafts[0].may_undo() { act(mut s, .Undo) }
         assert draft_text(s) == "one two\n\nthree four"
-        // They stay as well when another note is opened, or the other side is used.
-        act(mut s, .Go { way: .Bottom, extend: false, word: false })
-        act(mut s, .Compose { text: "´" })
+    }
+}
+
+test "a letter that was finished before the note was left is there once" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = half_typed("caf", "´")
+        for op in [Op.Compose { text: "" }, .Commit { text: "é" }] { let _ = update(mut s, .Edit { op: op.clone() }, ui.Cmds.new<Msg>()) }
         s.open("other.md", "", false)
         turn(mut s)
-        assert s.pane.composing.is_empty() && s.drafts[s.draft_at("n.md") ?? 9].doc.to_str().ends_with("four´")
-        assert s.drafts[s.draft_at("other.md") ?? 9].doc.to_str() == "Other"
-        // And when the only tab is closed.
-        let t = desk("one")
+        assert text_in(s, "n.md") == "café" && !s.keys.left && s.drafts[s.draft_at("n.md") ?? 9].composing.is_empty()
+        // One that is finished after it was left goes to its own note as well.
+        let t = half_typed("caf", "´")
+        t.open("other.md", "", false)
+        let _ = update(mut t, .Edit { op: .Commit { text: "é" } }, ui.Cmds.new<Msg>())
         turn(mut t)
-        act(mut t, .Begin)
-        act(mut t, .Go { way: .Bottom, extend: false, word: false })
-        act(mut t, .Compose { text: "か" })
-        let _ = update(mut t, .CloseTab, ui.Cmds.new<Msg>())
-        turn(mut t)
-        assert t.drafts[t.draft_at("n.md") ?? 9].doc.to_str() == "oneか"
+        assert text_in(t, "n.md") == "café" && text_in(t, "other.md") == "Other"
+        // And when the only tab is closed, before or after its letters are in the note.
+        for early in [true, false] {
+            let u = half_typed("caf", "´")
+            let _ = update(mut u, .CloseTab, ui.Cmds.new<Msg>())
+            if early { turn(mut u) }
+            let _ = update(mut u, .Edit { op: .Commit { text: "é" } }, ui.Cmds.new<Msg>())
+            turn(mut u)
+            assert text_in(u, "n.md") == "café"
+        }
+        // Without the keyboard, what is there stays.
+        let w = half_typed("caf", "´")
+        w.open("other.md", "", false)
+        turn(mut w)
+        assert text_in(w, "n.md") == "caf´"
+    }
+}
+
+test "letters that change after they were left change at their place" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = half_typed("ab\n\ncd", "x")
+        at_once(mut s, [.Go { way: .Top, extend: false, word: false }, .Type { text: "12" }, .Compose { text: "xy" }, .Enter, .Commit { text: "XYZ" }, .Commit { text: "3" }])
+        assert draft_text(s) == "12\n3abXYZ\n\ncd"
+        // A space that the keyboard did not take is typed behind the letters.
+        let t = half_typed("ab", "x")
+        at_once(mut t, [.Type { text: " " }])
+        assert draft_text(t) == "abx "
+        // Undone in the meantime: what was finished is still kept.
+        let u = half_typed("ab\n\ncd", "x")
+        at_once(mut u, [.Undo, .Commit { text: "é" }])
+        assert draft_text(u).contains("é")
+    }
+}
+
+test "a click means the words that were on show" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("one two three four five")
+        turn(mut s)
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        act(mut s, .Compose { text: "かなかなかな" })
+        let (x, y) = spot_of(mut s, "four")
+        at_once(mut s, [.Press { x: x + 1.0, y, clicks: 2, extend: false }, .Release])
+        assert draft_text(s) == "かなかなかなone two three four five" && s.drafts[0].selected() == "four"
+        // Also behind words that were typed in the same step, and for a pointer that is drawn along.
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        let (a, b) = (spot_of(mut s, "two"), spot_of(mut s, " five"))
+        at_once(mut s, [.Type { text: "many more " }, .Press { x: a.0, y: a.1, clicks: 1, extend: false }, .Drag { x: b.0, y: b.1 }, .Release])
+        assert s.drafts[0].selected() == "two three four" && draft_text(s).starts_with("many more かな")
+        // A click on the letters themselves stays with them.
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        act(mut s, .Go { way: .Top, extend: false, word: false })
+        s.keys = Keys {}
+        act(mut s, .Compose { text: "ABCD" })
+        let c = spot_of(mut s, "many")
+        at_once(mut s, [.Press { x: c.0 + 12.0, y: c.1, clicks: 1, extend: false }, .Release])
+        assert draft_text(s).starts_with("ABCDmany") && caret(s) == 4
     }
 }
 
@@ -159,9 +230,9 @@ test "a letter that is not finished is not in the note" {
         act(mut s, .Begin)
         act(mut s, .Go { way: .Bottom, extend: false, word: false })
         act(mut s, .Compose { text: "´" })
-        assert s.pane.composing == "´" && draft_text(s) == "caf" && s.takes_letters() && s.caret_place() is .Some(_)
-        act(mut s, .Type { text: "é" })
-        assert s.pane.composing.is_empty() && draft_text(s) == "café"
+        assert s.drafts[0].composing == "´" && draft_text(s) == "caf" && s.takes_letters() && s.caret_place() is .Some(_)
+        act(mut s, .Commit { text: "é" })
+        assert s.drafts[0].composing.is_empty() && draft_text(s) == "café"
         s.ask(.New)
         assert !s.takes_letters()
     }

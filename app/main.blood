@@ -652,10 +652,12 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         let wait: u64 = if w.wants_frame() || s.is_moving() { 8 } else if now < active + REST_AFTER_NS { 50 } else { 250 }
         for e in mut into { e.kind = 0u32 }
         open = sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, update)
+        s.keys.more = into[into.len() - 1].kind != 0u32
         // The user went to another window: save at once.
         for i in 0..into.len() { if into[i].kind == ui.engine.EV_BLUR { s.save_soon() } }
     }
     s.leave_boards()
+    s.end_composing()
     // Keys that came together with the wish to close.
     let _ = ready(mut s, sh)
     let _ = s.run_jobs()

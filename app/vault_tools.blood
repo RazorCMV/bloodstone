@@ -278,6 +278,7 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     s.refresh(vault.list_all(s.lib.root))
     s.open(to, "", false)
     let told = "${file_title(from)} is now at the end of ${file_title(to)}${if links > 0 { ", and ${count_of(links, "link")} changed" } else { "" }}."
+    told.push(unsure(outcome))
     if !gone { told = "$told The old note could not be moved to the folder .trash." }
     if !missed.is_empty() { told = "$told These notes could not be changed: ${some_names(missed)}." }
     s.notice = keys("$told Ctrl+Z takes it back.")

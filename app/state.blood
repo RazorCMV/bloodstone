@@ -157,9 +157,7 @@ pub struct State {
     right: bool = false
     /// Where the Mac was told that the cursor is.
     told_caret: Option<ui.Rect> = .None
-    /// Letters that were put in a note before the keyboard was done with them, until when it may still send them, and whether it must hear that.
-    ended: Option<(str, u64)> = .None
-    hush: bool = false
+    keys: Keys = Keys {}
     /// Changes of drawings that wait for the next frame.
     sketching: Vec<SketchWish> = []
     /// How much of the room the left side gets.

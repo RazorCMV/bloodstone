@@ -17,13 +17,6 @@ pub fn Library.new(root: str, all: vault.Listing) -> Library {
     Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone() }
 }
 
-/// Every file that a link may mean, for a move. One that could be taken for a note, such as `Plan` beside `Plan.md`, is left out.
-fn Library.all_files(lib: Library) -> Vec<str> {
-    let out = lib.index.paths.clone()
-    for p in lib.hidden { if (std.path.file_name(p) ?? "").contains(".") { out.push(p.clone()) } }
-    out
-}
-
 /// The path a link leads to, or nothing.
 pub fn Library.path_for(lib: Library, name: str, from: str) -> Option<str> {
     // `[[#heading]]` stays in its own note.

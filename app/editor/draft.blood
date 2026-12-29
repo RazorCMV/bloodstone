@@ -37,6 +37,13 @@ pub struct Draft {
     trouble: str = ""
     /// What agents wrote, while nobody changed it since.
     marked: Vec<(u64, u64)> = []
+    /// Letters that the keyboard has not finished. They are drawn at the cursor, and are not in the text.
+    composing: str = ""
+    /// Where such letters were put in the text before the keyboard was done with them. What it still sends of them goes there.
+    late: Option<(u64, u64)> = .None
+    /// The places of clicks that wait behind changes of the text, and the one whose turn it is.
+    aims: Vec<u64> = []
+    aim: Option<u64> = .None
     /// It is the text of a card, which is kept in the canvas and has no file.
     card: Option<CardOf> = .None
     priv defined: bool
@@ -89,6 +96,7 @@ pub fn Draft.go(mut d: Draft, at: u64, extend: bool) {
 
 /// Takes the note's text again after the document changed.
 priv fn Draft.follow(mut d: Draft, delta: ui.doc.EditDelta) {
+    d.carry_places(delta.at, delta.at + delta.deleted_len, delta.inserted_len)
     if !(sheet_of(d.path) is .Note) { return }
     let c = note.Change { at: delta.at, deleted: delta.deleted_len, inserted: delta.inserted_len }
     let src = d.doc.to_str()
@@ -676,8 +684,13 @@ pub fn Draft.replace_all(mut d: Draft, text: str) {
     while tail < least - same && old.byte(old.len() - 1 - tail) == text.byte(text.len() - 1 - tail) { tail += 1 }
     let at = d.sel.caret
     let to = if at <= same { at } else if at >= old.len() - tail { text.len() - (old.len() - at) } else { same }
+    d.carry_places(same, old.len() - tail, text.len() - tail - same)
     let fresh = Draft.new(d.path, text)
     fresh.go(to, false)
+    fresh.composing = d.composing.clone()
+    fresh.late = d.late
+    fresh.aims = d.aims.clone()
+    fresh.aim = d.aim
     d = move fresh
 }
 

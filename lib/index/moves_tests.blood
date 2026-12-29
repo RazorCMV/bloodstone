@@ -77,3 +77,10 @@ test "wherever a folder moves, every link leads to the same file as before" {
         }
     }
 }
+
+test "a file that is not shown is only meant when nothing else is" {
+    let m = Move.new(["Notes/manual.pdf.md", "a.md"], "Notes/manual.pdf.md", "Notes/Guide.md", ["manual.pdf", "in/plan.pdf"])
+    assert apply("[[manual.pdf]] [[plan.pdf]]", m.edits("a.md", "[[manual.pdf]] [[plan.pdf]]")) == "[[Guide]] [[plan.pdf]]"
+    let f = Move.folder(["Notes/n.md", "a.md"], "in", "out", ["in/plan.pdf", "in/n"])
+    assert apply("[p](in/plan.pdf) [[n]]", f.edits("a.md", "[p](in/plan.pdf) [[n]]")) == "[p](out/plan.pdf) [[n]]"
+}

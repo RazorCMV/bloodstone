@@ -13,8 +13,6 @@ pub struct Pane {
     editing: bool = false
     shown: Shown = Shown {}
     press: Press = Press {}
-    /// Letters that are not finished yet.
-    composing: str = ""
     /// The words that a search led to, as bytes of the file.
     found: Option<(u64, u64)> = .None
     /// The row and the part of a picture that the pointer is over.

@@ -238,3 +238,39 @@ test "what was just made or moved is marked in the tree, with its folders open" 
         }
     }
 }
+
+test "a folder is not moved through a link, also when the link stays in the vault" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = boat_shelf()
+            assert try { std.sys.Fs.symlink("/e/Den", "/e/Alias")?
+                true } catch { std.sys.IoError { .. } => false }
+            assert s.meets_link("alias/Boat") && !s.meets_link("den/Boat")
+            for to in ["Alias/Boat", "Alias/new/Boat"] {
+                answer_with(mut s, .Folder { ask: .Rename { path: "Boat" } }, to)
+                assert s.is_folder("Boat") && on_disk("/e/Boat/Plan.md") is .Some(_) && on_disk("/e/Den/Boat/Plan.md") is .None
+            }
+        }
+    }
+}
+
+/// Moves to the trash, and is never sure that it lasts.
+priv layer Doubtful: save.Notes needs { save.Notes } {
+    fn trash(path: str) -> save.Outcome { if save.Notes.trash(path) is .Failed { why } { .Failed { why } } else { .Unsure } }
+    ..
+}
+
+test "an unused note that went to the trash is gone, also when the disk did not confirm it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } { provide { Doubtful } {
+            put("/e/Lone.md", "alone")
+            let s = boat_shelf()
+            s.open("Lone.md", "", false)
+            turn(mut s)
+            s.jobs.push(.Vault { job: .Throw { paths: ["Lone.md"] } })
+            tell(mut s, .Tick { start: 999 })
+            assert on_disk("/e/Lone.md") is .None && s.path() != "Lone.md" && s.draft_at("Lone.md") is .None
+            assert s.notice.contains("Moved 1 file") && s.notice.contains("did not confirm") && !s.notice.contains("Left where")
+        } }
+    }
+}

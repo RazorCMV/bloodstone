@@ -52,6 +52,18 @@ int64_t bloodstone_choose_folder(uint8_t *into, size_t cap) {
     }
 }
 
+// Main thread only: the input method forgets its unfinished letters, and so does Blood's view. 1 when there were any.
+int64_t bloodstone_end_letters(void) {
+    if (![NSThread isMainThread]) return -1;
+    @autoreleasepool {
+        NSTextInputContext *now = NSTextInputContext.currentInputContext;
+        if (now == nil || !now.client.hasMarkedText) return 0;
+        [now discardMarkedText];
+        [now.client unmarkText];
+        return 1;
+    }
+}
+
 // Main thread only: the copied picture as PNG. With cap 0 it only returns the length.
 static NSData *copied_png(void) {
     NSPasteboard *pb = NSPasteboard.generalPasteboard;
