@@ -1,0 +1,251 @@
+/// Tasks: lines such as `- [ ] Water the beans 📅 2026-06-01`, wherever they stand in a note.
+/// Dates and priorities are read as the Tasks plugin writes them, and as `[due:: 2026-06-01]`.
+namespace note
+
+/// What the signs behind a task say. Days count from 1970.
+@derive(Eq, Show)
+pub struct Signs {
+    /// The words without the signs.
+    text: str = ""
+    due: Option<i64> = .None
+    planned: Option<i64> = .None
+    begins: Option<i64> = .None
+    finished: Option<i64> = .None
+    /// From 1, the highest, to 6. Without a sign it is 4.
+    rank: u64 = 4
+    /// `every week`, as it is written.
+    repeats: str = ""
+    /// The plugin's signs are used, and not only words.
+    signed: bool = false
+}
+
+/// `start` is where its line starts, `mark` the byte between `[` and `]`, and `raw` the line as it is written.
+@derive(Eq, Show)
+pub struct Task { start: u64, mark: u64, done: bool, raw: str, signs: Signs }
+
+@derive(Copy, Eq)
+priv enum Sign { Due, Planned, Begins, Finished, Made, Dropped, Rank { n: u64 }, Repeats }
+
+priv fn sign_at(s: view str, at: u64) -> Option<(Sign, u64)> {
+    // All of them start with one of these two bytes.
+    if s.byte(at) != 0xf0 && s.byte(at) != 0xe2 { return .None }
+    let rest = s[at..]
+    let all: [(str, Sign); 17] = [
+        ("📅", .Due), ("📆", .Due), ("🗓", .Due), ("⏳", .Planned), ("⌛", .Planned), ("🛫", .Begins), ("✅", .Finished), ("➕", .Made), ("❌", .Dropped)
+        ("🔺", .Rank { n: 1 }), ("⏫", .Rank { n: 2 }), ("🔼", .Rank { n: 3 }), ("🔽", .Rank { n: 5 }), ("⏬", .Rank { n: 6 })
+        ("🔁", .Repeats), ("🔂", .Repeats), ("🔃", .Repeats)
+    ]
+    for (text, sign) in all {
+        if !rest.starts_with(text) { continue }
+        let end = at + text.len()
+        // Some keyboards add a mark that asks for the coloured picture.
+        if s[end..].starts_with("\u{fe0f}") { end += 3 }
+        return .Some((sign, end))
+    }
+    .None
+}
+
+priv fn past_spaces(s: view str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) == ' ' { i += 1 }
+    i
+}
+
+priv fn Signs.take(mut g: Signs, sign: Sign, day: i64) {
+    match sign {
+        .Due => { g.due = .Some(day) }
+        .Planned => { g.planned = .Some(day) }
+        .Begins => { g.begins = .Some(day) }
+        .Finished => { g.finished = .Some(day) }
+        _ => ()
+    }
+}
+
+/// Reads `[name:: value]` or `(name:: value)` at `at`. Returns where it ends.
+priv fn Signs.take_field(mut g: Signs, s: view str, at: u64) -> Option<u64> {
+    let close: u8 = if s.byte(at) == '[' { ']' } else { ')' }
+    let end = at + 1
+    while end < s.len() && s.byte(end) != close { end += 1 }
+    if end == s.len() { return .None }
+    let inner = s[at + 1..end].clone()
+    let cut = inner.find("::") ?? return .None
+    let value = inner[cut + 2..].trim()
+    let sign: Sign = match std.text.lower(inner[0..cut].trim()) {
+        "due" => .Due
+        "scheduled" => .Planned
+        "start" => .Begins
+        "completion" => .Finished
+        "created" => .Made
+        "cancelled" => .Dropped
+        "repeat" => {
+            g.repeats = value
+            return .Some(end + 1)
+        }
+        "priority" => {
+            g.rank = match std.text.lower(value) { "highest" => 1, "high" => 2, "medium" => 3, "low" => 5, "lowest" => 6, _ => return .None }
+            return .Some(end + 1)
+        }
+        _ => return .None
+    }
+    g.take(sign, read_day(value) ?? return .None)
+    .Some(end + 1)
+}
+
+/// Takes the signs out of a task's words. What cannot be read stays as it is written.
+pub fn read_signs(s: view str) -> Signs {
+    let g = Signs {}
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let kept: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        let end: Option<u64> = .None
+        if c == '[' || c == '(' { end = g.take_field(s, i) }
+        // A card of a board may have its day as `@{2026-12-31}`.
+        else if c == '@' && s[i..].starts_with("@{") && i + 13 <= s.len() && s.byte(i + 12) == '}' && read_day(s[i + 2..]) is .Some(day) {
+            g.due = .Some(day)
+            end = .Some(i + 13)
+        } else if sign_at(s, i) is .Some((sign, after)) {
+            let at = past_spaces(s, after)
+            match sign {
+                .Rank { n } => {
+                    g.rank = n
+                    end = .Some(after)
+                }
+                .Repeats => {
+                    let to = at
+                    while to < s.len() && (std.text.is_ascii_alnum(s.byte(to)) || s.byte(to) == ' ' || s.byte(to) == ',' || s.byte(to) == '!') { to += 1 }
+                    g.repeats = s[at..to].trim()
+                    end = .Some(to)
+                }
+                _ => if read_day(s[at..]) is .Some(day) {
+                    g.take(sign, day)
+                    end = .Some(at + 10)
+                }
+            }
+            if end is .Some(_) { g.signed = true }
+        }
+        if end is .Some(e) {
+            out.push_str_range(s, kept, i - kept)
+            // One space is enough where a sign was.
+            i = if !out.is_empty() && out[out.len() - 1] == ' ' { past_spaces(s, e) } else { e }
+            kept = i
+        } else { i += 1 }
+    }
+    out.push_str_range(s, kept, s.len() - kept)
+    g.text = std.text.from_utf8_lossy(out).trim()
+    g
+}
+
+/// Where the words of a list item start, and where the letter in its box is.
+priv fn item_at(line: view str) -> Option<(u64, Option<u64>)> {
+    let i: u64 = 0
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t' || line.byte(i) == '>') { i += 1 }
+    let from = i
+    while i < line.len() && std.text.is_ascii_digit(line.byte(i)) { i += 1 }
+    if i >= line.len() { return .None }
+    let c = line.byte(i)
+    if !(if i == from { c == '-' || c == '*' || c == '+' } else { c == '.' || c == ')' }) { return .None }
+    i += 1
+    if i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { return .None }
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    let boxed = i + 3 <= line.len() && line.byte(i) == '[' && line.byte(i + 2) == ']' && line.byte(i + 1) < 128 && (i + 3 == line.len() || line.byte(i + 3) == ' ' || line.byte(i + 3) == '\t')
+    if !boxed { return .Some((i, .None)) }
+    let mark = i + 1
+    i += 3
+    while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+    .Some((i, .Some(mark)))
+}
+
+/// Where a name such as ` ^plan` starts at the end of a line, or the line's end without trailing spaces.
+priv fn words_end(line: view str) -> u64 {
+    let end = line.trim_end().len()
+    let i = end
+    while i > 0 && (std.text.is_ascii_alnum(line.byte(i - 1)) || line.byte(i - 1) == '-') { i -= 1 }
+    if i < end && i >= 2 && line.byte(i - 1) == '^' && line.byte(i - 2) == ' ' { line[0..i - 2].trim_end().len() } else { end }
+}
+
+/// `x` and `-` are done, and every other letter stands for something still to do.
+priv fn is_done(c: u8) -> bool { c == 'x' || c == 'X' || c == '-' }
+
+/// The task in the line that starts at `start`.
+pub fn task_at(src: view str, start: u64) -> Option<Task> {
+    let end = start
+    while end < src.len() && src.byte(end) != '\n' { end += 1 }
+    if end > start && src.byte(end - 1) == '\r' { end -= 1 }
+    let line = src[start..end]
+    let (words, mark) = item_at(line) ?? return .None
+    let at = mark ?? return .None
+    let to = std.num.max(words_end(line), words)
+    .Some(Task { start, mark: start + at, done: is_done(line.byte(at)), raw: line.clone(), signs: read_signs(line[words..to]) })
+}
+
+/// All tasks of a note, in order. Code and properties are left out, and so are tasks without words.
+pub fn tasks_of(src: str) -> Vec<Task> {
+    let out: Vec<Task> = []
+    let i = front_end(src)
+    let fence: Option<(u8, u64)> = .None
+    while i < src.len() {
+        let from = i
+        let at = i
+        while at < src.len() && (src.byte(at) == ' ' || src.byte(at) == '>' || src.byte(at) == '\t') { at += 1 }
+        let c: u8 = if at < src.len() { src.byte(at) } else { 0 }
+        let n: u64 = 0
+        if c == '`' || c == '~' { while at + n < src.len() && src.byte(at + n) == c { n += 1 } }
+        while i < src.len() && src.byte(i) != '\n' { i += 1 }
+        if fence is .Some((sign, long)) { if c == sign && n >= long { fence = .None } }
+        else if n >= 3 { fence = .Some((c, n)) }
+        else if i - from >= 5 && task_at(src, from) is .Some(t) && !t.signs.text.is_empty() { out.push(move t) }
+        i += 1
+    }
+    out
+}
+
+/// The task that said `raw`, near where it was, in a text that may have changed since.
+pub fn find_task(src: str, raw: str, start: u64) -> Option<Task> {
+    let best: Option<Task> = .None
+    let least: u64 = 0
+    for t in tasks_of(src) {
+        if t.raw != raw { continue }
+        let far = if t.start > start { t.start - start } else { start - t.start }
+        if best is .None || far < least {
+            best = .Some(t.clone())
+            least = far
+        }
+    }
+    best
+}
+
+/// What ticks a task or takes the tick away. Only a task with the plugin's signs gets the day, or loses it.
+pub fn Task.turn(t: Task, today: i64) -> Vec<Patch> {
+    let out: Vec<Patch> = [Patch { from: t.mark, to: t.mark + 1, text: if t.done { " " } else { "x" } }]
+    if !t.signs.signed { return out }
+    if !t.done {
+        let at = t.start + words_end(t.raw)
+        if t.signs.finished is .None { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
+        return out
+    }
+    let at = t.raw.find("✅") ?? return out
+    let end = past_spaces(t.raw, at + "✅".len())
+    if t.raw[at + "✅".len()..].starts_with("\u{fe0f}") { end = past_spaces(t.raw, at + "✅".len() + 3) }
+    if read_day(t.raw[end..]) is .None { return out }
+    while at > 0 && t.raw.byte(at - 1) == ' ' { at -= 1 }
+    out.push(Patch { from: t.start + at, to: t.start + end + 10, text: "" })
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum When { Overdue, Today, Next, Someday, Done }
+
+/// The group a task belongs to, and the day that decides.
+pub fn Task.time(t: Task, today: i64) -> (When, Option<i64>) {
+    let g = t.signs
+    if t.done { return (.Done, g.finished) }
+    if g.due is .Some(d) && d < today { return (.Overdue, g.due) }
+    let day = g.due ?? g.planned ?? g.begins ?? return (.Someday, .None)
+    if g.planned is .Some(p) && p < day { day = p }
+    // What may not start yet waits, and what could have started long ago has no day of its own.
+    if g.begins is .Some(b) && b > day { day = b }
+    if g.due is .None && g.planned is .None && day <= today { return (.Someday, .None) }
+    (if day <= today { .Today } else { .Next }, .Some(if day < today { g.due ?? today } else { day }))
+}

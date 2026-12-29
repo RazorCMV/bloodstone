@@ -1,0 +1,153 @@
+/// Boards: notes that the Kanban plugin of Obsidian shows as lanes with cards. Every change is a small patch, so that all else in
+/// the note stays exactly as it is.
+namespace note
+
+/// A card is a list item with everything indented below it. `start..end` holds its lines, without the last line's end;
+/// `from..to` are its words in the first line, and `more` are the other lines.
+@derive(Eq, Show)
+pub struct Card { start: u64, end: u64, mark: Option<u64> = .None, done: bool = false, from: u64, to: u64, text: str, more: Vec<str> = [] }
+
+/// `room` is where the lane's head ends. A lane that is `complete` ticks what is put in it. `most` is how many cards it should have.
+@derive(Eq, Show)
+pub struct Lane { title: str, room: u64, complete: bool = false, most: Option<u64> = .None, cards: Vec<Card> = [] }
+
+/// `archived` counts the cards that are put away.
+@derive(Eq, Show)
+pub struct Board { lanes: Vec<Lane> = [], archived: u64 = 0 }
+
+/// Whether the properties say that the note is a board.
+pub fn is_board(src: str) -> bool {
+    let front = front_end(src)
+    if front == 0 { return false }
+    for p in read_props(src, front) { if p.name == "kanban-plugin" { return p.value.shown() == "board" || p.value.shown() == "basic" } }
+    false
+}
+
+/// `Doing (3)` is a lane for at most three cards.
+priv fn read_title(text: str) -> (str, Option<u64>) {
+    let t = text.trim()
+    if !t.ends_with(")") { return (t, .None) }
+    let open = t.rfind("(") ?? return (t, .None)
+    let n = try { std.num.parse_u64(t[open + 1..t.len() - 1].clone())? } catch { std.Malformed { .. } | std.Overflow { .. } => return (t, .None) }
+    (t[0..open].trim(), .Some(n))
+}
+
+pub fn read_board(src: str) -> Board {
+    let b = Board {}
+    let i = front_end(src)
+    let archive = false
+    // Whether the last thing read was a card, which lines below may belong to.
+    let open = false
+    while i < src.len() {
+        let from = i
+        while i < src.len() && src.byte(i) != '\n' { i += 1 }
+        let end = if i > from && src.byte(i - 1) == '\r' { i - 1 } else { i }
+        i += 1
+        let line = src[from..end]
+        if line.starts_with("%% kanban:settings") { break }
+        if line.starts_with("***") && line.trim_view() == "***" {
+            archive = true
+            open = false
+            continue
+        }
+        if line.starts_with("## ") || line == "##" {
+            open = false
+            if archive { continue }
+            let (title, most) = read_title(line[2..].clone())
+            b.lanes.push(Lane { title, room: end, most })
+            continue
+        }
+        if line.trim_view().is_empty() { continue }
+        let n = b.lanes.len()
+        let inside = line.byte(0) == ' ' || line.byte(0) == '\t'
+        if inside {
+            if !open || archive || n == 0 { continue }
+            let c = b.lanes[n - 1].cards.len() - 1
+            b.lanes[n - 1].cards[c].end = end
+            b.lanes[n - 1].cards[c].more.push(line.trim())
+            continue
+        }
+        open = false
+        let Some((words, mark)) = item_at(line) else {
+            if !archive && n > 0 && b.lanes[n - 1].cards.is_empty() && line.trim_view() == "**Complete**" {
+                b.lanes[n - 1].complete = true
+                b.lanes[n - 1].room = end
+            }
+            continue
+        }
+        if archive {
+            b.archived += 1
+            continue
+        }
+        if n == 0 { continue }
+        let to = std.num.max(words_end(line), words)
+        let done = if mark is .Some(m) { is_done(line.byte(m)) } else { false }
+        b.lanes[n - 1].cards.push(Card { start: from, end, mark: if mark is .Some(m) { .Some(from + m) } else { .None }, done, from: from + words, to: from + to, text: line[words..to].clone() })
+        open = true
+    }
+    b
+}
+
+priv fn break_of(src: str) -> str { if src.contains("\r\n") { "\r\n" } else { "\n" } }
+
+priv fn blank_at(src: str, from: u64) -> bool { src[from..line_around(src, from).1].trim_view().is_empty() }
+
+/// Puts the lines of a card in front of card `at` of a lane, or behind the last one.
+priv fn Lane.insert(l: Lane, src: str, at: u64, lines: str) -> Patch {
+    let nl = break_of(src)
+    let n = l.cards.len()
+    if at < n { return Patch { from: l.cards[at].start, to: l.cards[at].start, text: "$lines$nl" } }
+    if n > 0 { return Patch { from: l.cards[n - 1].end, to: l.cards[n - 1].end, text: "$nl$lines" } }
+    let next = next_line(src, l.room)
+    if next == l.room || next >= src.len() { return Patch { from: src.len(), to: src.len(), text: if next == l.room { "$nl$nl$lines" } else { "$nl$lines" } } }
+    if !blank_at(src, next) { return Patch { from: next, to: next, text: "$nl$lines$nl$nl" } }
+    // One empty line stays under the head, and one in front of what follows.
+    let after = next_line(src, next)
+    if after == next || after >= src.len() { return Patch { from: src.len(), to: src.len(), text: if after == next { "$nl$lines" } else { "$lines$nl" } } }
+    Patch { from: after, to: after, text: if blank_at(src, after) { "$lines$nl" } else { "$lines$nl$nl" } }
+}
+
+/// Moves card `card` of lane `lane` in front of card `at` of lane `to`. Both count the cards as they are now. Nothing when it stays.
+pub fn Board.shift(b: Board, src: str, lane: u64, card: u64, to: u64, at: u64) -> Vec<Patch> {
+    if lane >= b.lanes.len() || to >= b.lanes.len() || card >= b.lanes[lane].cards.len() { return [] }
+    let goal = std.num.min(at, b.lanes[to].cards.len())
+    if lane == to && (goal == card || goal == card + 1) { return [] }
+    let c = b.lanes[lane].cards[card].clone()
+    let lines = src[c.start..c.end].clone()
+    if b.lanes[to].complete != b.lanes[lane].complete && c.mark is .Some(m) && c.done != b.lanes[to].complete {
+        let k = m - c.start
+        lines = "${lines[0..k]}${if b.lanes[to].complete { "x" } else { " " }}${lines[k + 1..]}"
+    }
+    let put = b.lanes[to].insert(src, goal, lines)
+    // The line's end goes with it, or at the note's end the one before.
+    let (from, end) = (c.start, c.end)
+    if end < src.len() && src.byte(end) == '\r' { end += 1 }
+    if end < src.len() { end += 1 } else {
+        if from > 0 { from -= 1 }
+        if from > 0 && src.byte(from - 1) == '\r' { from -= 1 }
+    }
+    let gone = Patch { from, to: end, text: "" }
+    if put.from <= from { [put, gone] } else { [gone, put] }
+}
+
+/// Adds a card at the end of a lane.
+pub fn Board.add(b: Board, src: str, lane: u64, text: str) -> Vec<Patch> {
+    let words = text.trim()
+    if lane >= b.lanes.len() || words.is_empty() { return [] }
+    [b.lanes[lane].insert(src, b.lanes[lane].cards.len(), "- [${if b.lanes[lane].complete { "x" } else { " " }}] $words")]
+}
+
+/// Gives a card other words. Only what differs is replaced.
+pub fn Card.reword(c: Card, src: str, text: str) -> Vec<Patch> {
+    let new = text.trim()
+    let old = src[c.from..c.to].clone()
+    if new.is_empty() || new == old { return [] }
+    let least = std.num.min(old.len(), new.len())
+    let a: u64 = 0
+    while a < least && old.byte(a) == new.byte(a) { a += 1 }
+    while !old.is_char_boundary(a) || !new.is_char_boundary(a) { a -= 1 }
+    let z: u64 = 0
+    while z < least - a && old.byte(old.len() - 1 - z) == new.byte(new.len() - 1 - z) { z += 1 }
+    while !old.is_char_boundary(old.len() - z) || !new.is_char_boundary(new.len() - z) { z -= 1 }
+    [Patch { from: c.from + a, to: c.to - z, text: new[a..new.len() - z].clone() }]
+}

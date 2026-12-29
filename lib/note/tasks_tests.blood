@@ -1,0 +1,124 @@
+namespace note
+
+priv fn changed_by(src: str, all: Vec<Patch>) -> str {
+    let out = ""
+    let at: u64 = 0
+    for p in all {
+        assert p.from >= at && p.to >= p.from
+        out.push(src[at..p.from].clone())
+        out.push(p.text)
+        at = p.to
+    }
+    out.push(src[at..].clone())
+    out
+}
+
+test "days are read and counted" {
+    assert read_day("1970-01-01") == .Some(0)
+    for d in [0i64, 58, 59, 60, 364, 365, 11016, 20816, 20817, 47481] { assert read_day(day_text(d)) == .Some(d) }
+    assert read_day("2026-02-29") is .None && read_day("2028-02-29") is .Some(_) && read_day("2026-13-01") is .None && read_day("26-1-1") is .None
+    let day = read_day("2026-12-16") ?? 0
+    assert day_said(day, day) == "Today" && day_said(day + 1, day) == "Tomorrow" && day_said(day + 3, day) == "Saturday" && day_said(day - 5, day) == "11 Dec" && day_said(day + 30, day) == "15 Jan 2027"
+    let first = read_day("2026-12-01") ?? 0
+    assert day_text(month_beside(first, 1)) == "2027-01-01" && day_text(month_beside(first, -12)) == "2025-12-01"
+    // The first of December 2026 is a Tuesday.
+    assert weeks_of(first, true).len() == 5 && day_text(weeks_of(first, true)[0]) == "2026-11-30" && day_text(weeks_of(first, false)[0]) == "2026-11-29"
+    assert is_iso("GGGG-[W]WW") && !is_iso("gggg-[W]ww")
+}
+
+test "a task's signs are read and taken out of its words" {
+    let g = read_signs("Order [[Seeds]] ⏫ 🔁 every year 🛫 2026-01-01 ⏳ 2026-01-02 📅 2026-01-03 #garden")
+    assert g.text == "Order [[Seeds]] #garden" && g.rank == 2 && g.repeats == "every year" && g.signed
+    assert g.begins == read_day("2026-01-01") && g.planned == read_day("2026-01-02") && g.due == read_day("2026-01-03")
+    let f = read_signs("Pay [due:: 2026-01-03] the (priority:: high) bill")
+    assert f.text == "Pay the bill" && f.due == g.due && f.rank == 2 && !f.signed
+    // What is no date stays.
+    assert read_signs("Party 📅 soon [note:: x] (a) é").text == "Party 📅 soon [note:: x] (a) é"
+    assert read_signs("Card @{2026-01-03}").due == g.due
+}
+
+const LIST: str = "---\nx: \"- [ ] no\"\n---\n- [ ] one\n  * [x] two ✅ 2026-01-02\n> 1. [/] three\n```\n- [ ] code\n```\n- [ ]\n- [ ](a) link\n- [ ] four 📅 2026-01-05 ^id  \r\n"
+
+test "tasks are found in lists and quotes, and not in code" {
+    let all = tasks_of(LIST)
+    assert [t.signs.text.clone() for t in all] == ["one", "two", "three", "four"]
+    assert [t.done for t in all] == [false, true, false, false]
+    for t in all { assert LIST.byte(t.mark - 1) == '[' && LIST[t.start..].starts_with(t.raw) }
+    let today = read_day("2026-01-05") ?? 0
+    assert all[3].time(today).0 is .Today && all[3].time(today + 1).0 is .Overdue && all[3].time(today - 1).0 is .Next && all[0].time(today).0 is .Someday
+}
+
+test "ticking changes one letter, and adds the day only beside other signs" {
+    let all = tasks_of(LIST)
+    let today = read_day("2026-01-05") ?? 0
+    assert changed_by(LIST, all[0].turn(today)) == LIST.replace("- [ ] one", "- [x] one")
+    assert changed_by(LIST, all[1].turn(today)) == LIST.replace("* [x] two ✅ 2026-01-02", "* [ ] two")
+    let done = changed_by(LIST, all[3].turn(today))
+    assert done == LIST.replace("- [ ] four 📅 2026-01-05 ^id", "- [x] four 📅 2026-01-05 ✅ 2026-01-05 ^id")
+    let again = find_task(done, "- [x] four 📅 2026-01-05 ✅ 2026-01-05 ^id  ", 0) ?? all[0].clone()
+    assert changed_by(done, again.turn(today)) == LIST
+}
+
+const BOARD: str = "---\n\nkanban-plugin: board\n\n---\n\n## To do (3)\n\n- [ ] Beans **now**\n\twith a second line\n- [ ] Peas ^p\n- [ ] Squash\n\n\n## Empty\n\n\n\n## Done\n\n**Complete**\n- [x] Beds\n\n\n***\n\n## Archive\n\n- [x] Old\n\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%"
+
+priv fn names(b: Board) -> Vec<Vec<str>> { [[c.text.clone() for c in l.cards] for l in b.lanes] }
+
+test "a board is read" {
+    assert is_board(BOARD) && !is_board("## To do\n- [ ] x") && !is_board("---\nkanban-plugin: no\n---\n")
+    let b = read_board(BOARD)
+    assert [l.title.clone() for l in b.lanes] == ["To do", "Empty", "Done"] && b.archived == 1
+    assert names(b) == [["Beans **now**", "Peas", "Squash"], [], ["Beds"]]
+    assert b.lanes[0].most == .Some(3) && b.lanes[2].complete && b.lanes[0].cards[0].more == ["with a second line"]
+}
+
+priv fn lines_of(text: str) -> Vec<str> { [l.replace("[x]", "[ ]") for l in text.replace("\r", "").split("\n") if !l.trim_view().is_empty()] }
+
+test "a card can go everywhere, and nothing else changes" {
+    for form in 0u64..4 {
+        // As it is, with Windows line endings, with nothing behind the last card, and with no gaps at all.
+        let src = if form == 0 { BOARD } else if form == 1 { BOARD.replace("\n", "\r\n") } else if form == 2 { BOARD[0..(BOARD.find("- [x] Beds") ?? 0) + 10].clone() } else { "---\nkanban-plugin: board\n---\n## A\n- a\n- b\n## B\n## C" }
+        let b = read_board(src)
+        for lane in 0..b.lanes.len() {
+            for card in 0..b.lanes[lane].cards.len() {
+                for to in 0..b.lanes.len() {
+                    for at in 0..=b.lanes[to].cards.len() {
+                        let edits = b.shift(src, lane, card, to, at)
+                        let now = changed_by(src, edits)
+                        let want = names(b)
+                        let name = want[lane][card].clone()
+                        let goal = at
+                        if lane == to && card < at { goal -= 1 }
+                        try {
+                            let _ = want[lane].remove(card)?
+                            want[to].insert(goal, name)?
+                        } catch { std.NotFound { .. } => assert false }
+                        let after = read_board(now)
+                        assert names(after) == want
+                        assert edits.is_empty() == (lane == to && goal == card)
+                        // The words of the card come along, and all other lines are the same.
+                        let (x, y) = (lines_of(src), lines_of(now))
+                        x.sort()
+                        y.sort()
+                        assert x == y && after.archived == b.archived
+                        if form == 1 { assert now.count("\n") == now.count("\r\n") }
+                        for l in after.lanes { for c in l.cards { if c.mark is .Some(_) { assert c.done == l.complete } } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "a card comes back to the same bytes" {
+    let b = read_board(BOARD)
+    let there = changed_by(BOARD, b.shift(BOARD, 0, 1, 2, 0))
+    assert changed_by(there, read_board(there).shift(there, 2, 0, 0, 1)) == BOARD
+}
+
+test "cards are added and get other words" {
+    let b = read_board(BOARD)
+    assert changed_by(BOARD, b.add(BOARD, 1, " New ")) == BOARD.replace("## Empty\n\n\n\n", "## Empty\n\n- [ ] New\n\n\n")
+    assert changed_by(BOARD, b.add(BOARD, 2, "New")) == BOARD.replace("- [x] Beds\n", "- [x] Beds\n- [x] New\n") && b.add(BOARD, 0, "  ").is_empty()
+    let edits = b.lanes[0].cards[1].reword(BOARD, "Pease")
+    assert edits.len() == 1 && changed_by(BOARD, edits) == BOARD.replace("Peas ^p", "Pease ^p")
+}
