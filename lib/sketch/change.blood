@@ -85,10 +85,14 @@ priv fn in_order(mut all: Vec<index.Edit>) {
     all = move out
 }
 
+/// Whether this is a file that holds nothing yet.
+priv fn Sketch.is_blank(s: Sketch) -> bool { !s.holder.is_note && s.holder.json.trim_view().is_empty() }
+
 /// Whether this can be changed at all here.
 pub fn Sketch.may_change(s: Sketch) -> Result<bool, str> {
     if s.holder.twice { return .Err("This note holds more than one drawing, so it can only be looked at.") }
     if s.holder.json.len() > MOST_CHANGED || s.holder.src.len() > MOST_CHANGED || s.elements.len() > MOST_CHOSEN_FROM { return .Err("This drawing is too large to change here.") }
+    if s.is_blank() { return .Ok(true) }
     let f = s.root.find("elements") ?? return .Err("This drawing has no list of elements, so it cannot be changed here.")
     if !(s.root.fields[f].value.kind is .List) { return .Err("This drawing has no list of elements, so it cannot be changed here.") }
     .Ok(true)
@@ -354,7 +358,6 @@ pub fn Sketch.may_say(s: Sketch, text: str) -> Result<bool, str> {
 
 /// Adds an element on top. The second list is for the file: its words in the note.
 pub fn Sketch.add(s: Sketch, given: New, t: Stamp) -> (Vec<index.Edit>, Vec<index.Edit>) {
-    let f = s.root.find("elements") ?? return ([], [])
     if is_far([given.at.x, given.at.y, given.at.right(), given.at.bottom()]) { return ([], []) }
     let id = s.free_id(t.nonce)
     let name = match given.kind { .Box => "rectangle", .Diamond => "diamond", .Ellipse => "ellipse", .Line => "line", .Arrow => "arrow", .Pen => "freedraw", .Text => "text", _ => return ([], []) }
@@ -370,6 +373,9 @@ pub fn Sketch.add(s: Sketch, given: New, t: Stamp) -> (Vec<index.Edit>, Vec<inde
         _ => ""
     }
     let text = "{\"id\":\"$id\",\"type\":\"$name\",\"x\":${short(given.at.x)},\"y\":${short(given.at.y)},\"width\":${short(given.at.w)},\"height\":${short(given.at.h)},\"angle\":0,\"strokeColor\":${canvas.quoted(given.ink)},\"backgroundColor\":\"transparent\",\"fillStyle\":\"solid\",\"strokeWidth\":${short(given.width)},\"strokeStyle\":\"solid\",\"roughness\":1,\"opacity\":100,\"groupIds\":[],\"frameId\":null,\"index\":null,\"roundness\":$round,\"seed\":${std.num.max(seed, 1)},\"version\":1,\"versionNonce\":$nonce,\"isDeleted\":false,\"boundElements\":[],\"updated\":${t.ms},\"link\":null,\"locked\":false$own}"
+    // An empty file gets the whole drawing.
+    if s.is_blank() { return ([index.Edit { from: 0, to: s.holder.json.len(), text: drawing_of(text) }], []) }
+    let f = s.root.find("elements") ?? return ([], [])
     let list = s.root.fields[f].value
     let n = list.items.len()
     let src = s.holder.json
@@ -420,9 +426,12 @@ pub fn changed(a: Sketch, b: Sketch) -> Vec<str> {
     out
 }
 
+/// A whole drawing with these elements.
+priv fn drawing_of(elements: str) -> str { "{\"type\":\"excalidraw\",\"version\":2,\"source\":\"bloodstone\",\"elements\":[$elements],\"appState\":{\"gridSize\":null,\"viewBackgroundColor\":\"#ffffff\"},\"files\":{}}" }
+
 /// An empty drawing in a note, as the plugin makes one.
 pub fn blank() -> str {
-    "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n{\"type\":\"excalidraw\",\"version\":2,\"source\":\"bloodstone\",\"elements\":[],\"appState\":{\"gridSize\":null,\"viewBackgroundColor\":\"#ffffff\"},\"files\":{}}\n```\n%%"
+    "---\n\nexcalidraw-plugin: parsed\ntags: [excalidraw]\n\n---\n\n# Excalidraw Data\n\n## Text Elements\n%%\n## Drawing\n```json\n${drawing_of("")}\n```\n%%"
 }
 
 /// A new element as it will look, before it is in the drawing.

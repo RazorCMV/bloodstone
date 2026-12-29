@@ -493,3 +493,105 @@ test "a drawing that is known by half says so when it is changed, and its undo g
         }
     }
 }
+
+test "the first shape in an empty file makes a drawing, and undo makes it empty again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/z.excalidraw", "")
+            let s = drawing_desk("z.excalidraw")
+            assert s.pane.easel.edit
+            tell(mut s, .Sketch { act: .Take { tool: .Box } })
+            drag(mut s, 10.0, 10.0, 90.0, 60.0)
+            assert read_back("z.excalidraw").elements.len() == 1 && art_of(s).elements.len() == 1
+            tell(mut s, .Sketch { act: .Undo })
+            drawn_now(mut s)
+            assert on_disk("/e/z.excalidraw") is .Some(t) && t.is_empty()
+            tell(mut s, .Sketch { act: .Redo })
+            drawn_now(mut s)
+            assert read_back("z.excalidraw").elements.len() == 1
+        }
+    }
+}
+
+test "words are kept when their box is closed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = drawing_desk("p.excalidraw.md")
+            // Escape and a click beside the box both say this.
+            for (text, count) in [("Peas", 4u64), ("", 4), ("  ", 4), ("Beans", 5)] {
+                tell(mut s, .Sketch { act: .Take { tool: .Text } })
+                drag(mut s, 450.0, 20.0, 450.0, 20.0)
+                assert s.ask.on is .Some(.DrawWords { .. })
+                tell(mut s, .AskType { text: text.clone() })
+                tell(mut s, .AskClose)
+                drawn_now(mut s)
+                assert s.ask.on is .None && read_back("p.excalidraw.md").elements.len() == count
+            }
+            assert read_back("p.excalidraw.md").elements[3].text == "Peas"
+            // Words that cannot stand there are not lost without a word.
+            tell(mut s, .Sketch { act: .Take { tool: .Text } })
+            drag(mut s, 450.0, 20.0, 450.0, 20.0)
+            tell(mut s, .AskType { text: "50 %% off" })
+            tell(mut s, .AskClose)
+            assert s.ask.on is .Some(_) && !s.ask.trouble.is_empty() && s.ask.text == "50 %% off"
+            tell(mut s, .AskClose)
+            assert s.ask.on is .None
+        }
+    }
+}
+
+test "with real keys: every tool, words kept by Escape, and undo in an empty file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/z.excalidraw", "")
+            let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+            let s = State.new("/e", vault.list_all("/e"), move kind, 1100.0, 700.0)
+            s.may_edit = true
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            s.open("z.excalidraw", "", false)
+            load_all(mut s)
+            tell(mut s, .Sketch { act: .Edit })
+            let w = new_scene(1100.0, 700.0)
+            w.prefer(.Instant)
+            step_once(mut s, mut w, .Move { x: 600.0, y: 300.0 })
+            for (_, tool) in SKETCH_TOOL_KEYS { for (key, one) in SKETCH_TOOL_KEYS { if one == tool {
+                step_once(mut s, mut w, .Key { key: .Char { ch: key } })
+                assert s.pane.easel.tool == tool
+            } } }
+            step_once(mut s, mut w, .Down { x: 600.0, y: 300.0 })
+            step_once(mut s, mut w, .Up { x: 600.0, y: 300.0 })
+            step_once(mut s, mut w, .Commit { text: "Peas" })
+            assert s.ask.on is .Some(.DrawWords { .. }) && s.ask.text == "Peas"
+            step_once(mut s, mut w, .Key { key: .Escape })
+            drawn_now(mut s)
+            assert s.ask.on is .None && read_back("z.excalidraw").elements.len() == 1
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            drawn_now(mut s)
+            assert on_disk("/e/z.excalidraw") is .Some(t) && t.is_empty()
+        }
+    }
+}
+
+priv fn mods_of(i: u32) -> ui.Mods { ui.Mods { cmd: i / 26 % 2 == 1, shift: i / 52 % 2 == 1, opt: i / 104 % 2 == 1 } }
+
+/// Nothing to see, and more keys than the app has.
+priv fn only_keys(_s: State, mut v: ui.View<Msg>) {
+    v.rect("one", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0) })
+    for i in 0u32..180 { v.key(.Char { ch: 0x61 + i % 26 }, mods_of(i), .AskType { text: "$i" }) }
+}
+
+test "a scene takes every key, also when it shows nearly nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("text")
+            let w = new_scene(1100.0, 700.0)
+            w.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, only_keys)
+            for i in [0u32, 60, 179] {
+                w.input_with(mut s, .Key { key: .Char { ch: 0x61 + i % 26 }, mods: mods_of(i) }, only_keys, update)
+                assert s.ask.text == "$i"
+            }
+        }
+    }
+}
