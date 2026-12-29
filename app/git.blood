@@ -3,7 +3,7 @@ namespace bloodsidian
 
 pub enum GitJob {
     Status { root: str }
-    Commit { root: str, items: Vec<repo.Item>, message: str }
+    Commit { root: str, items: Vec<repo.Item>, message: str, allowed: Vec<str> }
     Log { root: str }
     Files { root: str, id: str }
     Patch { root: str, id: str, file: str }
@@ -15,6 +15,8 @@ pub enum GitSaid {
     Log { list: Vec<repo.Commit> }
     Files { id: str, list: Vec<str> }
     Patch { id: str, file: str, text: str }
+    /// The repository starts these programs on a commit, and nobody has agreed yet.
+    Asks { programs: Vec<str> }
     Trouble { why: str }
 }
 
@@ -36,6 +38,8 @@ pub struct Git {
     /// The first row on show.
     first: u64 = 0
     trouble: str = ""
+    /// The repository's own programs that the user was told about since the panel opened.
+    allowed: Vec<str> = []
     busy: bool = false
     jobs: Vec<GitJob> = []
 }
@@ -46,17 +50,21 @@ const GIT_ROWS: u64 = 10
 const MOST_PATCH: u64 = 100000
 
 /// Runs on its own thread.
-pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process } {
+pub fn serve_git(jobs: std.sync.Channel<GitJob>, said: std.sync.Channel<GitSaid>) needs { std.sys.Process, std.sys.Fs } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
         if said.send(do_git(job)) is .Err(_) { return }
     }
 }
 
-fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process } {
+fn do_git(job: GitJob) -> GitSaid needs { std.sys.Process, std.sys.Fs } {
     match job {
         .Status { root } => match repo.status(root) { .Ok(items) => .Status { items }, .Err(why) => .Trouble { why } }
-        .Commit { root, items, message } => match repo.commit(root, items, message) { .Ok(id) => .Done { id }, .Err(why) => .Trouble { why } }
+        .Commit { root, items, message, allowed } => {
+            let programs = match repo.programs(root) { .Ok(p) => p, .Err(why) => return .Trouble { why } }
+            for p in programs { if !allowed.contains(p) { return .Asks { programs: programs.clone() } } }
+            match repo.commit(root, items, message) { .Ok(id) => .Done { id }, .Err(why) => .Trouble { why } }
+        }
         .Log { root } => match repo.log(root, 200) { .Ok(list) => .Log { list }, .Err(why) => .Trouble { why } }
         .Files { root, id } => match repo.files(root, id) { .Ok(list) => .Files { id: id.clone(), list }, .Err(why) => .Trouble { why } }
         .Patch { root, id, file } => match repo.patch(root, id, file) { .Ok(text) => .Patch { id: id.clone(), file: file.clone(), text }, .Err(why) => .Trouble { why } }
@@ -90,6 +98,7 @@ fn State.act_on_git(mut s: State, act: GitAct) {
             s.git.on = true
             s.git.part = .Changes
             s.git.ticked = []
+            s.git.allowed = []
             s.git.first = 0
             // What is typed belongs to the commit too.
             s.save_soon()
@@ -128,7 +137,7 @@ fn State.act_on_git(mut s: State, act: GitAct) {
                     return
                 }
             }
-            s.git.ask(.Commit { root, items, message: s.git.message.clone() })
+            s.git.ask(.Commit { root, items, message: s.git.message.clone(), allowed: s.git.allowed.clone() })
         }
         .Step { down } => {
             let n = s.git.rows()
@@ -170,6 +179,10 @@ pub fn State.hear_git(mut s: State, move said: GitSaid) {
             s.git.items = move items
             let known = [i.path.clone() for i in s.git.items]
             s.git.ticked.retain() { p => known.contains(p) }
+        }
+        .Asks { programs } => {
+            s.git.trouble = "This repository runs its own programs on a commit: ${std.text.join(programs, ", ")}. Commit again to allow them."
+            s.git.allowed = move programs
         }
         .Done { id } => {
             s.git.message = ""

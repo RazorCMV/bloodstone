@@ -39,7 +39,7 @@
 - **Agents:** a request goes from `mcp/` over the socket in `lib/bridge` to `app/agent.blood`, which answers between frames.
   A change names the version it was made for, is one undo step, and gets a mark. Agents can never run code blocks.
 - **Code in notes:** `docs/diff-block.md` has the formats. `lib/diff_note` reads patches and gives lines stable names for S8;
-  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes.
+  `lib/coderef` finds live code; both are drawn by `app/blocks/diff.blood`. `lib/repo` alone starts `git`, and never pushes. Looking at a repository never starts its own programs (filters, hooks); a commit names them first (`repo.programs`).
 - **Running code:** only `lib/runner` starts it, only through `State.want_run` after a click, and it asks once per note and
   again for every new text. `tools/write-places.sh` fails if `lib/bridge`, `lib/script`, `mcp/` or `app/agent.blood` can reach it.
 - **Movement:** state changes at once and only the picture follows; `app/player.blood` holds all of it. `lib/motion_steps` is

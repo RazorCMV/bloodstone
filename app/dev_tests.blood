@@ -128,6 +128,13 @@ test "only ticked files are committed, with a message" {
         s.may_edit = true
         ask_for(mut s, .Git { act: .Commit })
         assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Commit { items, message, .. } && items == [repo.Item { path: "dev.md", kind: .Changed }] && message == "a note"
+        assert s.git.jobs[0] is .Commit { allowed, .. } && allowed.is_empty()
+        s.hear_git(.Asks { programs: ["pre-commit"] })
+        assert s.git.on && s.git.trouble.contains("pre-commit") && s.git.jobs.len() == 1
+        ask_for(mut s, .Git { act: .Commit })
+        assert s.git.jobs.len() == 2 && s.git.jobs[1] is .Commit { allowed, .. } && allowed == ["pre-commit"]
+        ask_for(mut s, .Git { act: .Open })
+        assert s.git.allowed.is_empty()
         s.hear_git(.Done { id: "abc1234" })
         assert !s.git.on && s.notice.contains("abc1234")
     }
