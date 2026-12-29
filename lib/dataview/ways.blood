@@ -1,0 +1,105 @@
+/// What the settings of the two plugins change in an answer. What is not done here is said beside it.
+namespace dataview
+
+/// Dataview's settings that count here.
+@derive(Eq, Show)
+pub struct Look {
+    /// What stands for nothing.
+    nothing: str = "-"
+    day: str = "MMMM dd, yyyy"
+    moment: str = "h:mm a - MMMM dd, yyyy"
+    file_head: str = "File"
+    group_head: str = "Group"
+    /// How many rows there are stands in the head of a table.
+    count: bool = true
+    /// A query that finds nothing says so.
+    warn: bool = true
+    /// Queries between words, and the sign they start with.
+    inline: bool = true
+    sign: str = "="
+    /// What a setting asks for that is not done here, for every answer and for tasks.
+    odd: str = ""
+    odd_ticks: str = ""
+}
+
+/// A letter in the box of a task, as the Tasks plugin was told what it stands for.
+@derive(Eq, Show)
+pub struct State { sign: str, name: str, kind: Kind }
+
+/// Reads `plugins/dataview/data.json`. A missing or damaged file changes nothing.
+pub fn read_look(json: str) -> Look {
+    let out = Look {}
+    if json.is_empty() { return out }
+    try {
+        let bytes: [u8] = json
+        let c = std.json.Cursor.new(bytes)
+        if c.opt_str("renderNullAs")? is .Some(t) {
+            let n = note.read(t)
+            out.nothing = if n.blocks.len() == 1 { n.blocks[0].text.plain.clone() } else { t }
+        }
+        for (key, usual) in [("defaultDateFormat", false), ("defaultDateTimeFormat", true)] {
+            let form = c.opt_str(key)? ?? continue
+            if form.trim_view().is_empty() || form.len() > 200 { continue }
+            match time_as(0, form, 0) {
+                .Ok(_) => { if usual { out.moment = form } else { out.day = form } }
+                .Err(sign) => { out.odd = "Dates are not written as the settings of Dataview say, because the sign $sign is not known here." }
+            }
+        }
+        if c.opt_str("tableIdColumnName")? is .Some(t) && !t.is_empty() { out.file_head = t }
+        if c.opt_str("tableGroupColumnName")? is .Some(t) && !t.is_empty() { out.group_head = t }
+        if c.opt_str("inlineQueryPrefix")? is .Some(t) && !t.is_empty() { out.sign = t }
+        out.count = c.opt_bool("showResultCount")? ?? true
+        out.warn = c.opt_bool("warnOnEmptyResult")? ?? true
+        out.inline = c.opt_bool("enableInlineDataview")? ?? true
+        if c.opt_bool("taskCompletionTracking")? ?? false { out.odd_ticks = "The settings of Dataview ask for the day in a task that is ticked. That is not done here." }
+        else if c.opt_bool("recursiveSubTaskCompletion")? ?? false { out.odd_ticks = "The settings of Dataview ask to tick what is under a task as well. That is not done here." }
+        out
+    } catch { std.json.Bad { .. } => Look { odd: "The settings of Dataview could not be read, so the usual ones count here." } }
+}
+
+/// What the Tasks plugin takes a letter for that nobody told it about.
+fn usual_state(sign: str) -> State {
+    match sign {
+        " " => State { sign: " ", name: "Todo", kind: .Todo }
+        "x" => State { sign: "x", name: "Done", kind: .Done }
+        "X" => State { sign: "X", name: "Unknown", kind: .Done }
+        "/" => State { sign: "/", name: "In Progress", kind: .Going }
+        "-" => State { sign: "-", name: "Cancelled", kind: .Dropped }
+        _ => State { sign: sign.clone(), name: "Unknown", kind: .Todo }
+    }
+}
+
+const STATES_MOST: u64 = 500
+
+/// Reads the states of tasks in `plugins/obsidian-tasks-plugin/data.json`, or says why they are not clear.
+pub fn read_states(json: str) -> Result<Vec<State>, str> {
+    let out: Vec<State> = []
+    if json.is_empty() { return .Ok(out) }
+    try {
+        let bytes: [u8] = json
+        let c = std.json.Cursor.new(bytes)
+        let all = c.opt_field("statusSettings")? ?? return .Ok(out)
+        for key in ["coreStatuses", "customStatuses"] {
+            let some = all.opt_field(key)? ?? continue
+            while some.next_elem()? is .Some(one) {
+                let sign = one.opt_str("symbol")? ?? ""
+                // The first one counts, as in the plugin.
+                if sign.is_empty() || out.any({ o => o.sign == sign }) { continue }
+                let word = one.opt_str("type")? ?? "TODO"
+                let kind: Kind = match word { "TODO" => .Todo, "IN_PROGRESS" => .Going, "ON_HOLD" => .Waiting, "DONE" => .Done, "CANCELLED" => .Dropped, "NON_TASK" => .Plain, "EMPTY" => .Todo, _ => return .Err("the settings of the Tasks plugin have the type $word for the box [$sign], which is not known here") }
+                out.push(State { sign, name: one.opt_str("name")? ?? "", kind })
+                if out.len() > STATES_MOST { return .Err("the settings of the Tasks plugin have more than $STATES_MOST states") }
+            }
+        }
+        .Ok(out)
+    } catch { std.json.Bad { .. } => .Err("the settings of the Tasks plugin could not be read") }
+}
+
+/// What the letter in a box stands for.
+fn Known.state_of(k: Known, sign: str) -> State {
+    for one in k.states { if one.sign == sign { return one.clone() } }
+    usual_state(sign)
+}
+
+/// A date as Dataview was told to write it.
+fn Known.date_shown(k: Known, at: i64, timed: bool) -> str { match time_as(at, if timed { k.look.moment } else { k.look.day }, k.zone) { .Ok(out) => out, .Err(_) => time_shown(at, timed) } }

@@ -11,6 +11,8 @@ pub struct Found {
     rows: Vec<base.Value> = []
     total: u64 = 0
     grouped: bool = false
+    /// The first head stands for the notes or groups, and can say how many there are.
+    counted: bool = false
     /// Rows that could not be worked out, and why the first of them could not.
     left_out: u64 = 0
     why: str = ""
@@ -21,6 +23,8 @@ pub const SHOWN_MOST: u64 = 1000
 const ROWS_MOST: u64 = 200000
 /// All steps of one query together.
 const STEPS_MOST: u64 = 40000000
+/// All that one query may keep at a time, counted like steps.
+const HELD_MOST: u64 = 4000000
 
 pub struct Run {
     query: Query
@@ -30,12 +34,21 @@ pub struct Run {
     at: u64 = 0
     rows: Vec<base.Value> = []
     next: Vec<base.Value> = []
+    /// What each row is sorted or grouped by, and how much that is.
     keys: Vec<Vec<base.Value>> = []
+    sizes: Vec<u64> = []
+    sorting: Option<Sorting> = .None
+    /// The rows of a stage that puts them in order, and the group that is being filled.
+    made: Vec<base.Value> = []
+    group: Vec<base.Value> = []
+    placed: u64 = 0
+    held: u64 = 0
     failed: u64 = 0
     why: str = ""
     spent: u64 = 0
     /// Where the links of FROM lead, in the order they are written.
     aims: Vec<Option<u64>> = []
+    patterns: Vec<Pattern> = []
     out: Found
     done: Option<Result<Found, str>> = .None
 }
@@ -64,13 +77,15 @@ priv fn has_number(all: Vec<u64>, n: u64) -> bool {
     lo < all.len() && all[lo] == n
 }
 
-/// Whether note `at` belongs to `f`. `n` counts the links that were passed.
-priv fn Known.is_from(k: Known, w: base.World, f: From, at: u64, aims: Vec<Option<u64>>, mut n: u64) -> bool {
+/// Whether note `at` belongs to `f`. `n` counts the links that were passed, and `used` the steps.
+priv fn Known.is_from(k: Known, w: base.World, f: From, at: u64, aims: Vec<Option<u64>>, mut n: u64, mut used: u64) -> bool {
+    used += 1
     match f {
         .All => true
         .Tag { tag } => {
             let low = std.text.lower(tag)
             for t in w.files[at].tags {
+                used += 1 + t.len() / 64
                 if t.len() < low.len() { continue }
                 let own = std.text.lower(t)
                 if own == low || (own.starts_with(low) && own.byte(low.len()) == '/') { return true }
@@ -88,11 +103,11 @@ priv fn Known.is_from(k: Known, w: base.World, f: From, at: u64, aims: Vec<Optio
             let .Some(i) = to else { return false }
             if out { i < w.files.len() && at < k.into.len() && has_number(k.into[at], i) } else { i < k.into.len() && has_number(k.into[i], at) }
         }
-        .Not { one } => !k.is_from(w, one[0], at, aims, mut n)
+        .Not { one } => !k.is_from(w, one[0], at, aims, mut n, mut used)
         .Join { and, two } => {
             // Both are asked, so that `n` counts all links.
-            let a = k.is_from(w, two[0], at, aims, mut n)
-            let b = k.is_from(w, two[1], at, aims, mut n)
+            let a = k.is_from(w, two[0], at, aims, mut n, mut used)
+            let b = k.is_from(w, two[1], at, aims, mut n, mut used)
             if and { a && b } else { a || b }
         }
     }
@@ -101,19 +116,28 @@ priv fn Known.is_from(k: Known, w: base.World, f: From, at: u64, aims: Vec<Optio
 /// Goes on for about `steps` steps. True when there is more to do.
 pub fn Known.work(k: Known, w: base.World, mut r: Run, steps: u64) -> bool {
     let left = steps
+    // The query is lent to each step, because a copy for every row would cost more than the row.
+    let q = Query { shape: .List }
+    std.mem.swap(mut q, mut r.query)
     while left > 0 && !r.is_done() {
-        let used = k.work_once(w, mut r)
+        let used = k.work_once(w, mut r, q)
         r.spent += used
         if r.spent > STEPS_MOST { r.end("it takes too long") }
+        if r.held > HELD_MOST { r.end("it finds too much") }
         left -= std.num.min(used, left)
     }
+    std.mem.swap(mut q, mut r.query)
     !r.is_done()
 }
 
 /// Works an expression out for a row, and counts its steps. Nothing when the row has to be left out.
-priv fn Known.of_row(k: Known, w: base.World, mut r: Run, e: Expr, row: base.Value, mut used: u64) -> Option<base.Value> {
-    let s = Spot { row: row.clone(), this: r.this }
+priv fn Known.of_row(k: Known, w: base.World, mut r: Run, e: Expr, mut row: base.Value, mut used: u64) -> Option<base.Value> {
+    let s = Spot { row: .Nothing, this: r.this }
+    std.mem.swap(mut s.row, mut row)
+    std.mem.swap(mut s.patterns, mut r.patterns)
     let v = k.eval(w, mut s, e)
+    std.mem.swap(mut s.row, mut row)
+    std.mem.swap(mut s.patterns, mut r.patterns)
     used += ROW_STEPS - s.left + 1
     if !s.stop.is_empty() {
         r.end(s.stop)
@@ -138,6 +162,9 @@ priv fn Run.turn(mut r: Run, move rows: Vec<base.Value>) {
     r.rows = move rows
     r.next = []
     r.keys = []
+    r.sizes = []
+    r.sorting = .None
+    r.held = 0
     r.at = 0
     r.stage += 1
 }
@@ -148,11 +175,20 @@ priv fn Run.taken(mut r: Run) -> Vec<base.Value> {
     rows
 }
 
+/// Keeps a row for the next stage, and counts what it holds.
+priv fn Run.keep(mut r: Run, move row: base.Value, mut used: u64) {
+    let size = size_of(row)
+    used += size
+    r.held += size
+    r.next.push(row)
+    if r.next.len() > ROWS_MOST { r.end("it makes too many rows") }
+}
+
 /// One row of the stage that is on, or its end. Returns what it cost.
-priv fn Known.work_once(k: Known, w: base.World, mut r: Run) -> u64 {
+priv fn Known.work_once(k: Known, w: base.World, mut r: Run, q: Query) -> u64 {
     let used: u64 = 1
     if r.stage == 0 {
-        if r.at == 0 { r.query.from.aims(w, r.this, mut r.aims) }
+        if r.at == 0 { q.from.aims(w, r.this, mut r.aims) }
         if r.at >= k.notes {
             r.failed = 0
             let rows = r.taken()
@@ -162,139 +198,163 @@ priv fn Known.work_once(k: Known, w: base.World, mut r: Run) -> u64 {
         let i = r.at
         r.at += 1
         let n: u64 = 0
-        if !k.is_from(w, r.query.from, i, r.aims, mut n) { return 1 }
-        if r.query.shape is .Task {
-            if k.leaf(i) is .Some(leaf) { for t in 0..leaf.items.len() { if leaf.items[t].status is .Some(_) { r.next.push(of_item(i, t)) } } }
-            if r.next.len() > ROWS_MOST { r.end("it makes too many rows") }
-        } else { r.next.push(.File { at: i }) }
-        return 2
+        if !k.is_from(w, q.from, i, r.aims, mut n, mut used) { return used }
+        if q.shape is .Task {
+            if k.leaf(i) is .Some(leaf) {
+                used += leaf.items.len()
+                for t in 0..leaf.items.len() { if leaf.items[t].status is .Some(_) { r.keep(of_item(i, t), mut used) } }
+            }
+        } else { r.keep(.File { at: i }, mut used) }
+        return used
     }
-    if r.stage > r.query.steps.len() { return k.finish(w, mut r) }
-    let step = r.query.steps[r.stage - 1].clone()
+    if r.stage > q.steps.len() { return k.finish(w, mut r, q) }
+    let step = q.steps.get_view(r.stage - 1) ?? return used
     if step is .Limit { n } {
-        let v = k.of_row(w, mut r, n, .Nothing, mut used)
+        let none: base.Value = .Nothing
+        let v = k.of_row(w, mut r, n, mut none, mut used)
         if r.is_done() { return used }
         if v is .Some(x) && x is .Num { n: most } && most >= 0.0 {
-            r.rows.truncate(std.num.min(most, r.rows.len().to_f64()).to_u64())
+            let many = whole(most, r.rows.len())
+            r.rows.truncate(many)
             r.failed = 0
-            let rows: Vec<base.Value> = []
-            std.mem.swap(mut rows, mut r.rows)
+            let rows = r.taken_rows()
             r.turn(move rows)
         } else { r.end("LIMIT needs a number") }
         return used
     }
     if r.at < r.rows.len() {
-        let row = r.rows[r.at].clone()
+        // Each row is asked for once in a stage, so it can be taken out.
+        let row: base.Value = .Nothing
+        std.mem.swap(mut row, mut r.rows[r.at])
         r.at += 1
         match step {
-            .Where { expr } => if k.of_row(w, mut r, expr, row, mut used) is .Some(v) && is_true(v) { r.next.push(row.clone()) }
+            .Where { expr } => if k.of_row(w, mut r, expr, mut row, mut used) is .Some(v) && is_true(v) { r.keep(move row, mut used) }
             .Sort { by } => {
                 let keys: Vec<base.Value> = []
-                for (e, _) in by { keys.push(k.of_row(w, mut r, e, row, mut used) ?? return used) }
-                r.keys.push(keys)
-                r.next.push(row.clone())
+                for (e, _) in by { keys.push(k.of_row(w, mut r, e, mut row, mut used) ?? return used) }
+                r.key(keys)
+                r.keep(move row, mut used)
             }
             .Group { by } => {
-                let v = k.of_row(w, mut r, by.expr, row, mut used) ?? return used
-                r.keys.push([v])
-                r.next.push(row.clone())
+                let v = k.of_row(w, mut r, by.expr, mut row, mut used) ?? return used
+                r.key([v])
+                r.keep(move row, mut used)
             }
             .Flat { by } => {
-                let v = k.of_row(w, mut r, by.expr, row, mut used) ?? return used
+                let v = k.of_row(w, mut r, by.expr, mut row, mut used) ?? return used
                 match v {
-                    .List { all } => { for one in all { r.next.push(with_field(row, by.name, one)) } }
-                    _ => r.next.push(with_field(row, by.name, v))
+                    .List { all } => { for one in all { if r.is_done() || r.held > HELD_MOST { break } else { r.keep(with_field(row, by.name, one), mut used) } } }
+                    _ => r.keep(with_field(row, by.name, v), mut used)
                 }
-                if r.next.len() > ROWS_MOST { r.end("it makes too many rows") }
             }
             _ => {}
         }
-        // A copy of a row costs as much as there is in it.
-        return used + row.weight()
+        return used
     }
-    let many = r.next.len()
     match step {
-        .Sort { by } => {
-            let order: Vec<u64> = [i for i in 0..many]
-            let keys: Vec<Vec<base.Value>> = []
-            std.mem.swap(mut keys, mut r.keys)
-            order.sort_by { a, b =>
-                let o: std.Ordering = .Equal
-                for n in 0..by.len() {
-                    if o != .Equal { break }
-                    o = if by[n].1 { compare(w, keys[b][n], keys[a][n]) } else { compare(w, keys[a][n], keys[b][n]) }
-                }
-                ranked(o, a, b)
-            }
-            let rows = [r.next[i].clone() for i in order]
-            r.turn(move rows)
-        }
-        .Group { by } => {
-            let order: Vec<u64> = [i for i in 0..many]
-            let keys: Vec<Vec<base.Value>> = []
-            std.mem.swap(mut keys, mut r.keys)
-            order.sort_by { a, b => ranked(compare(w, keys[a][0], keys[b][0]), a, b) }
-            let rows: Vec<base.Value> = []
-            let i: u64 = 0
-            while i < many {
-                let some: Vec<base.Value> = []
-                let from = i
-                while i < many && compare(w, keys[order[from]][0], keys[order[i]][0]) == .Equal {
-                    some.push(r.next[order[i]].clone())
-                    i += 1
-                }
-                let key = keys[order[from]][0].clone()
-                let group: base.Value = .List { all: some }
-                rows.push(if by.name == "key" || by.name == "rows" { .Object { keys: ["key", "rows"], all: [key, group] } } else { .Object { keys: ["key", by.name.clone(), "rows"], all: [key.clone(), key, group] } })
-            }
-            r.out.grouped = true
-            r.turn(move rows)
-        }
+        .Sort { by } => k.put_in_order(w, mut r, [down for (_, down) in by], .None)
+        .Group { by } => k.put_in_order(w, mut r, [false], .Some(by.name.clone()))
         _ => {
             let rows = r.taken()
             r.turn(move rows)
+            used
         }
     }
-    many + 1
+}
+
+priv fn Run.key(mut r: Run, move keys: Vec<base.Value>) {
+    let size: u64 = 0
+    for v in keys { size += size_of(v) }
+    r.held += size
+    r.sizes.push(size)
+    r.keys.push(keys)
+}
+
+/// One step of sorting the rows, and then of putting them in their places, or into groups called `name`.
+priv fn Known.put_in_order(k: Known, w: base.World, mut r: Run, downs: Vec<bool>, name: Option<str>) -> u64 {
+    let many = r.next.len()
+    let sort: Option<Sorting> = .None
+    std.mem.swap(mut sort, mut r.sorting)
+    let t = move sort ?? Sorting.new(many)
+    if !t.is_done() {
+        let i = t.step() { a, b =>
+            let o: std.Ordering = .Equal
+            for n in 0..downs.len() {
+                if o != .Equal { break }
+                o = if downs[n] { compare(w, r.keys[b][n], r.keys[a][n]) } else { compare(w, r.keys[a][n], r.keys[b][n]) }
+            }
+            o
+        }
+        r.sorting = .Some(move t)
+        return 1 + r.sizes[i]
+    }
+    let at = r.placed
+    if at < many {
+        let i = t.order[at]
+        let row: base.Value = .Nothing
+        std.mem.swap(mut row, mut r.next[i])
+        let used = 1 + r.sizes[i]
+        if name is .Some(own) {
+            r.group.push(move row)
+            // The next row may belong to another group.
+            if at + 1 == many || compare(w, r.keys[i][0], r.keys[t.order[at + 1]][0]) != .Equal {
+                let some: Vec<base.Value> = []
+                std.mem.swap(mut some, mut r.group)
+                let key = r.keys[i][0].clone()
+                let group: base.Value = .List { all: move some }
+                r.made.push(if own == "key" || own == "rows" { .Object { keys: ["key", "rows"], all: [key, group] } } else { .Object { keys: ["key", own.clone(), "rows"], all: [key.clone(), key, group] } })
+                used += 2 * r.sizes[i]
+            }
+        } else { r.made.push(move row) }
+        r.placed += 1
+        r.sorting = .Some(move t)
+        return used
+    }
+    if name is .Some(_) { r.out.grouped = true }
+    r.placed = 0
+    let rows: Vec<base.Value> = []
+    std.mem.swap(mut rows, mut r.made)
+    r.turn(move rows)
+    1
 }
 
 /// The cells of one row, and at the end the result.
-priv fn Known.finish(k: Known, w: base.World, mut r: Run) -> u64 {
+priv fn Known.finish(k: Known, w: base.World, mut r: Run, q: Query) -> u64 {
     let used: u64 = 1
-    let q = r.query.shape
     if r.at == 0 {
         r.out.total = r.rows.len()
-        if q is .Table {
-            if r.query.id { r.out.heads.push(if r.out.grouped { "Group" } else { "File" }) }
-            for c in r.query.cols { r.out.heads.push(c.name.clone()) }
+        if q.shape is .Table {
+            if q.id { r.out.heads.push(if r.out.grouped { k.look.group_head.clone() } else { k.look.file_head.clone() }) }
+            for c in q.cols { r.out.heads.push(c.name.clone()) }
         }
+        r.out.counted = q.shape is .Table && q.id
     }
-    if q is .Task || r.at >= r.rows.len() || (r.out.cells.len() >= SHOWN_MOST && !(q is .Calendar)) {
+    if q.shape is .Task || r.at >= r.rows.len() || (r.out.cells.len() >= SHOWN_MOST && !(q.shape is .Calendar)) {
         if r.failed > 0 && r.failed >= r.at { r.end(r.why); return 1 }
         r.out.total -= r.failed
         r.out.left_out += r.failed
         if r.out.why.is_empty() { r.out.why = r.why.clone() }
-        if q is .Task {
-            r.out.rows = r.taken_rows()
-        }
-        r.done = .Some(.Ok(r.out.clone()))
-        return 1 + r.out.cells.len()
+        if q.shape is .Task { r.out.rows = r.taken_rows() }
+        let out = Found { shape: q.shape }
+        std.mem.swap(mut out, mut r.out)
+        r.done = .Some(.Ok(move out))
+        return 1
     }
-    let row = r.rows[r.at].clone()
+    let row: base.Value = .Nothing
+    std.mem.swap(mut row, mut r.rows[r.at])
     r.at += 1
     let cells: Vec<base.Value> = []
-    let s = Spot { row: row.clone(), this: r.this }
-    if r.query.id || r.query.cols.is_empty() {
+    if q.id || q.cols.is_empty() {
+        let s = Spot { row: .Nothing, this: r.this }
         cells.push(if r.out.grouped { k.get(w, mut s, row, "key") } else {
             let file = k.get(w, mut s, row, "file")
             k.get(w, mut s, file, "link")
         })
+        used += ROW_STEPS - s.left
     }
-    for i in 0..r.query.cols.len() {
-        let e = r.query.cols[i].expr.clone()
-        cells.push(k.of_row(w, mut r, e, row, mut used) ?? return used)
-    }
-    r.out.cells.push(cells)
+    for c in q.cols { cells.push(k.of_row(w, mut r, c.expr, mut row, mut used) ?? return used) }
+    for v in cells { r.held += size_of(v) }
+    r.out.cells.push(move cells)
     used
 }
 

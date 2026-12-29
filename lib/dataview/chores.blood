@@ -11,7 +11,7 @@ pub enum How { On, Before, After, UpTo, From }
 pub enum Part { Path, Folder, Root, FileName, Description, Heading, Tags, Recurrence, StatusName }
 
 @derive(Copy, Eq, Show)
-pub enum Kind { Todo, Going, Waiting, Done, Dropped }
+pub enum Kind { Todo, Going, Waiting, Done, Dropped, Plain }
 
 @derive(Eq, Show)
 pub enum Rule {
@@ -53,7 +53,7 @@ pub struct Chores {
 pub struct Habits { filter: str = "", query: str = "" }
 
 /// A task as the plugin sees it.
-pub struct Chore { at: u64, n: u64, signs: note.Signs, made: Option<i64>, dropped: Option<i64>, kind: Kind, done: bool, tags: Vec<str>, urgency: f64 = 0.0 }
+pub struct Chore { at: u64, n: u64, signs: note.Signs, made: Option<i64>, dropped: Option<i64>, kind: Kind, name: str, done: bool, tags: Vec<str>, urgency: f64 = 0.0 }
 
 /// Fills in `{{query.file.path}}` and the like for the note at `path`.
 priv fn fill_places(line: str, path: str) -> str fails { Unclear } {
@@ -239,7 +239,7 @@ priv fn read_rule(line: str, today: i64, deep: u64) -> Rule fails { Unclear } {
         let rest = low[15..].trim()
         let on = !rest.starts_with("not ")
         if !on { rest = rest[4..].trim() }
-        let kind: Kind = match rest { "todo" => .Todo, "in_progress" => .Going, "on_hold" => .Waiting, "done" => .Done, "cancelled" => .Dropped, _ => fail unclear("“$line” is not known here") }
+        let kind: Kind = match rest { "todo" => .Todo, "in_progress" => .Going, "on_hold" => .Waiting, "done" => .Done, "cancelled" => .Dropped, "non_task" => .Plain, _ => fail unclear("“$line” is not known here") }
         return .Status { kind, on }
     }
     if low.starts_with("filter by function") || low.starts_with("sort by function") || low.starts_with("group by function") { fail unclear("“${line[0..low.find(" by ") ?? 0]} by function” is a script, and scripts in notes are never run") }
@@ -380,12 +380,12 @@ priv fn day_behind(t: Item, name: str) -> Option<i64> {
     .None
 }
 
-fn chore_of(t: Item, at: u64, n: u64, today: i64) -> Chore {
+fn Known.chore_of(k: Known, t: Item, at: u64, n: u64, today: i64) -> Chore {
     let words = t.text.lines().get_cloned(0) ?? ""
     if last_id(words) is .Some(cut) { words = words[0..cut].clone() }
-    let mark = t.status ?? " "
-    let kind: Kind = if mark == "x" || mark == "X" { .Done } else if mark == "-" { .Dropped } else if mark == "/" { .Going } else { .Todo }
-    let c = Chore { at, n, signs: note.read_signs(words), made: day_behind(t, "created"), dropped: day_behind(t, "cancelled"), kind, done: kind is .Done | .Dropped, tags: ["#$one" for one in note.tags_of(words, 0)] }
+    let state = k.state_of(t.status ?? " ")
+    let kind = state.kind
+    let c = Chore { at, n, signs: note.read_signs(words), made: day_behind(t, "created"), dropped: day_behind(t, "cancelled"), kind, name: state.name.clone(), done: kind is .Done | .Dropped | .Plain, tags: ["#$one" for one in note.tags_of(words, 0)] }
     c.urgency = c.press(today)
     c
 }
@@ -418,7 +418,7 @@ fn Chore.day(c: Chore, which: Which) -> Option<i64> {
     }
 }
 
-fn kind_name(k: Kind) -> str { match k { .Todo => "Todo", .Going => "In Progress", .Waiting => "On Hold", .Done => "Done", .Dropped => "Cancelled" } }
+fn kind_name(k: Kind) -> str { match k { .Todo => "Todo", .Going => "In Progress", .Waiting => "On Hold", .Done => "Done", .Dropped => "Cancelled", .Plain => "Non-Task" } }
 
 /// The words that a filter looks at. Tags may be several.
 fn Known.parts_of(k: Known, w: base.World, c: Chore, part: Part) -> Vec<str> {
@@ -432,74 +432,65 @@ fn Known.parts_of(k: Known, w: base.World, c: Chore, part: Part) -> Vec<str> {
         .Heading => [if k.item(c.at, c.n) is .Some(t) { t.section.clone() } else { "" }]
         .Tags => c.tags.clone()
         .Recurrence => [c.signs.repeats.clone()]
-        .StatusName => [kind_name(c.kind)]
+        .StatusName => [c.name.clone()]
     }
 }
 
-fn Known.passes(k: Known, w: base.World, c: Chore, r: Rule) -> Result<bool, str> {
-    .Ok(match r {
+priv fn fits_day(d: i64, how: How, from: i64, to: i64) -> bool { match how { .On => d >= from && d <= to, .Before => d < from, .After => d > to, .UpTo => d <= to, .From => d >= from } }
+
+/// Whether a task passes a filter. What ends the query is in `s`.
+fn Known.passes(k: Known, w: base.World, mut s: Spot, c: Chore, r: Rule) -> bool {
+    if !s.pay(2) { return false }
+    match r {
         .IsDone { on } => c.done == on
         .Status { kind, on } => (c.kind == kind) == on
         .HasDay { which, on } => (c.day(which) is .Some(_)) == on
         .Day { which, how, from, to } => {
+            // Any of the three days may be the one that happens.
+            if which is .Happens { return [c.signs.due, c.signs.planned, c.signs.begins].any({ d => d is .Some(day) && fits_day(day, how, from, to) }) }
             // What has no first day may be started at any time.
-            let .Some(d) = c.day(which) else { return .Ok(which is .Begins) }
-            match how { .On => d >= from && d <= to, .Before => d < from, .After => d > to, .UpTo => d <= to, .From => d >= from }
+            match c.day(which) { .Some(d) => fits_day(d, how, from, to), .None => which is .Begins }
         }
         .Has { part, words, on } => {
             // The plugin's own mark for tasks counts as it is written.
-            if words.starts_with("\u{1}") { return .Ok(if k.item(c.at, c.n) is .Some(t) { t.text.contains(words[1..].clone()) } else { false }) }
+            if words.starts_with("\u{1}") { return if k.item(c.at, c.n) is .Some(t) { s.pay(1 + t.text.len() / 64) && t.text.contains(words[1..].clone()) } else { false } }
+            if !s.pay(1 + words.len() / 32) { return false }
             let low = std.text.lower(words)
-            k.parts_of(w, c, part).any({ p => std.text.lower(p).contains(low) }) == on
+            k.parts_of(w, c, part).any({ p => s.pay(1 + p.len() / 32) && std.text.lower(p).contains(low) }) == on
         }
         .Fits { part, src, flags, on } => {
             let hit = false
-            for p in k.parts_of(w, c, part) {
-                match base.find_all(src, flags, p, false) {
-                    .Some(all) => { if !all.is_empty() { hit = true } }
-                    .None => return .Err("the pattern /$src/ is not understood here")
-                }
-            }
+            for p in k.parts_of(w, c, part) { if !s.search(if flags.contains("i") { "(?i)$src" } else { src }, p, false).is_empty() { hit = true } }
             hit == on
         }
         .Rank { n, turn, on } => (if turn < 0 { c.signs.rank < n } else if turn > 0 { c.signs.rank > n } else { c.signs.rank == n }) == on
         .Repeats { on } => !c.signs.repeats.is_empty() == on
         .HasTags { on } => !c.tags.is_empty() == on
         .Outer => if k.item(c.at, c.n) is .Some(t) { t.parent is .None } else { true }
-        .Not { one } => match k.passes(w, c, one[0]) { .Ok(b) => !b, .Err(why) => return .Err(why) }
-        .Both { two } | .Either { two } | .Odd { two } => {
-            let a = match k.passes(w, c, two[0]) { .Ok(b) => b, .Err(why) => return .Err(why) }
-            let b = match k.passes(w, c, two[1]) { .Ok(b) => b, .Err(why) => return .Err(why) }
-            match r { .Both { .. } => a && b, .Either { .. } => a || b, _ => a != b }
-        }
-    })
+        .Not { one } => !k.passes(w, mut s, c, one[0])
+        .Both { two } => k.passes(w, mut s, c, two[0]) && k.passes(w, mut s, c, two[1])
+        .Either { two } => k.passes(w, mut s, c, two[0]) || k.passes(w, mut s, c, two[1])
+        .Odd { two } => k.passes(w, mut s, c, two[0]) != k.passes(w, mut s, c, two[1])
+    }
 }
 
-/// Days that are missing come last.
-priv fn by_day(a: Option<i64>, b: Option<i64>) -> std.Ordering {
-    match (a, b) { (.Some(x), .Some(y)) => std.Ord.cmp(x, y), (.Some(_), .None) => .Less, (.None, .Some(_)) => .Greater, _ => .Equal }
-}
+priv fn kind_rank(k: Kind) -> u64 { match k { .Going => 0, .Todo => 1, .Waiting => 2, .Done => 3, .Dropped => 4, .Plain => 5 } }
 
-priv fn kind_rank(k: Kind) -> u64 { match k { .Going => 0, .Todo => 1, .Waiting => 2, .Done => 3, .Dropped => 4 } }
-
-priv fn Known.before(k: Known, w: base.World, a: Chore, b: Chore, by: By) -> std.Ordering {
+/// What a task is sorted by, as a value.
+priv fn Known.key_of(k: Known, w: base.World, c: Chore, by: By) -> base.Value {
     match by {
-        .Status => std.Ord.cmp(if a.done { 1u64 } else { 0u64 }, if b.done { 1u64 } else { 0u64 })
-        .Kind => std.Ord.cmp(kind_rank(a.kind), kind_rank(b.kind))
-        .Day { which } => by_day(a.day(which), b.day(which))
-        .Rank => std.Ord.cmp(a.signs.rank, b.signs.rank)
-        .Urgency => if a.urgency > b.urgency { .Less } else if a.urgency < b.urgency { .Greater } else { .Equal }
-        .Repeats => std.Ord.cmp(if a.signs.repeats.is_empty() { 1u64 } else { 0u64 }, if b.signs.repeats.is_empty() { 1u64 } else { 0u64 })
-        .BackLink => k.before(w, a, b, .Part { part: .Path })
+        .Status => yes(c.done)
+        .Kind => count(kind_rank(c.kind))
+        // Days that are missing come last.
+        .Day { which } => .Num { n: if c.day(which) is .Some(d) { d.to_f64() } else { 1.0e18 } }
+        .Rank => count(c.signs.rank)
+        .Urgency => .Num { n: 0.0 - c.urgency }
+        .Repeats => yes(c.signs.repeats.is_empty())
+        .BackLink => k.key_of(w, c, .Part { part: .Path })
         .Part { part } => {
-            let (x, y) = (k.parts_of(w, a, part), k.parts_of(w, b, part))
+            let some = k.parts_of(w, c, part)
             // Tasks without tags come last.
-            if part is .Tags && x.is_empty() != y.is_empty() { return if y.is_empty() { .Less } else { .Greater } }
-            for i in 0..std.num.min(x.len(), y.len()) {
-                let o = by_words(x[i], y[i])
-                if o != .Equal { return o }
-            }
-            std.Ord.cmp(x.len(), y.len())
+            .List { all: [yes(some.is_empty()), .List { all: [words(p) for p in some] }] }
         }
     }
 }
@@ -534,110 +525,190 @@ priv fn Known.groups_of(k: Known, w: base.World, c: Chore, by: By) -> Vec<str> {
 }
 
 priv fn only_named(all: Vec<str>) -> Vec<str> {
-    let out: Vec<str> = []
-    for a in all { if !out.contains(a) { out.push(a.clone()) } }
-    out
+    let seen: std.Set<str> = std.Set.new()
+    [a.clone() for a in all if seen.insert(a.clone())]
 }
 
 /// A group of tasks. `names` has a name for each `group by`.
 pub struct Heap { names: Vec<str>, all: Vec<(u64, u64)> }
 
 /// What a `tasks` block shows. `total` counts what was found before any limit.
-pub struct Chored { heaps: Vec<Heap> = [], total: u64 = 0, shown: u64 = 0 }
+pub struct Chored { heaps: Vec<Heap> = [], total: u64 = 0, shown: u64 = 0, cut: bool = false }
 
-/// A `tasks` block on its way: a note at a time.
-pub struct ChoreRun { chores: Chores, today: i64, at: u64 = 0, found: Vec<Chore> = [], done: Option<Result<Chored, str>> = .None }
+/// A `tasks` block on its way: a note at a time, and then a task at a time.
+pub struct ChoreRun {
+    chores: Chores
+    today: i64
+    at: u64 = 0
+    item: u64 = 0
+    found: Vec<Chore> = []
+    /// What the tasks are sorted by, and how much that is.
+    keys: Vec<Vec<base.Value>> = []
+    sizes: Vec<u64> = []
+    sorting: Option<Sorting> = .None
+    placed: u64 = 0
+    /// Where the heap of each group is.
+    heaps: std.Map<str, u64> = std.Map.new()
+    out: Chored = Chored {}
+    names: Option<Sorting> = .None
+    spent: u64 = 0
+    held: u64 = 0
+    patterns: Vec<Pattern> = []
+    done: Option<Result<Chored, str>> = .None
+}
 
-/// Goes on through some of the notes. True when there is more to do.
+/// No task is put into more groups than this.
+const WAYS_MOST: u64 = 100
+
+priv fn ChoreRun.end(mut r: ChoreRun, why: str) { r.done = .Some(.Err(why.clone())) }
+
+/// Goes on through some of the tasks. True when there is more to do.
 pub fn Known.chore_work(k: Known, w: base.World, mut r: ChoreRun, steps: u64) -> bool {
     let left = steps
+    let q = Chores {}
+    std.mem.swap(mut q, mut r.chores)
     while left > 0 && r.done is .None {
-        if r.at >= k.notes {
-            r.done = .Some(.Ok(k.pile(w, mut r)))
-            return false
-        }
-        let i = r.at
-        r.at += 1
-        left -= 1
-        let leaf = k.leaf(i) ?? continue
-        for n in 0..leaf.items.len() {
-            if leaf.items[n].status is .None { continue }
-            left -= std.num.min(left, 30)
-            let c = chore_of(leaf.items[n], i, n, r.today)
-            let fine = true
-            for rule in r.chores.rules {
-                match k.passes(w, c, rule) {
-                    .Ok(on) => { if !on { fine = false; break } }
-                    .Err(why) => { r.done = .Some(.Err(why)); return false }
-                }
-            }
-            if fine { r.found.push(move c) }
-        }
-        if r.found.len() > ROWS_MOST { r.done = .Some(.Err("it finds too many tasks")) }
+        let used = if r.at < k.notes { k.look_for(w, mut r, q) } else { k.pile(w, mut r, q) }
+        r.spent += used
+        if r.spent > STEPS_MOST { r.end("it takes too long") }
+        if r.held > HELD_MOST { r.end("it finds too much") }
+        left -= std.num.min(left, used)
     }
+    std.mem.swap(mut q, mut r.chores)
     r.done is .None
 }
 
-/// Sorts what was found and puts it into groups.
-priv fn Known.pile(k: Known, w: base.World, mut r: ChoreRun) -> Chored {
-    let q = r.chores.clone()
-    let sort = q.sort.clone()
-    for by in [By.Kind, By.Urgency, .Day { which: .Due }, By.Rank, .Part { part: .Path }] { sort.push((by, false)) }
-    let order: Vec<u64> = [i for i in 0..r.found.len()]
-    order.sort_by { a, b =>
-        let o: std.Ordering = .Equal
-        for (by, back) in sort {
-            if o != .Equal { break }
-            o = if back { k.before(w, r.found[b], r.found[a], by) } else { k.before(w, r.found[a], r.found[b], by) }
-        }
-        ranked(o, a, b)
+/// Asks one item whether the query wants it. Returns what it cost.
+priv fn Known.look_for(k: Known, w: base.World, mut r: ChoreRun, q: Chores) -> u64 {
+    let i = r.at
+    let n = r.item
+    let t = k.item(i, n) ?? {
+        r.at += 1
+        r.item = 0
+        return 1
     }
-    let out = Chored { total: order.len() }
-    if q.limit is .Some(n) && n < order.len() { order.truncate(n) }
-    if q.group.is_empty() {
-        out.shown = order.len()
-        out.heaps.push(Heap { names: [], all: [(r.found[i].at, r.found[i].n) for i in order] })
-        return out
+    r.item += 1
+    if t.status is .None { return 1 }
+    let c = k.chore_of(t, i, n, r.today)
+    let s = Spot { row: .Nothing, this: 0 }
+    std.mem.swap(mut s.patterns, mut r.patterns)
+    let fine = s.pay(30 + t.text.len() / 8) && !q.rules.any() { rule => !k.passes(w, mut s, c, rule) }
+    std.mem.swap(mut s.patterns, mut r.patterns)
+    let used = ROW_STEPS - s.left
+    if !s.stop.is_empty() { r.end(s.stop) } else if fine {
+        let keys: Vec<base.Value> = [k.key_of(w, c, by) for (by, _) in orders(q)]
+        let size: u64 = 0
+        for v in keys { size += size_of(v) }
+        r.held += 2 * size
+        used += 2 * size
+        r.sizes.push(size)
+        r.keys.push(move keys)
+        r.found.push(move c)
+        if r.found.len() > ROWS_MOST { r.end("it finds too many tasks") }
     }
-    let at: std.Map<str, u64> = std.Map.new()
-    for i in order {
-        let c = r.found.get_view(i) ?? break
-        let ways: Vec<Vec<str>> = [[]]
-        for (by, _) in q.group {
-            let more: Vec<Vec<str>> = []
-            for way in ways {
-                for g in k.groups_of(w, c, by) {
-                    if more.len() >= 100 { break }
-                    let next = way.clone()
-                    next.push(g.clone())
-                    more.push(move next)
-                }
-            }
-            ways = move more
-        }
-        for way in ways {
-            let key = std.text.join(way, "\u{1}")
-            let n = at.get_cloned(key) ?? out.heaps.len()
-            if n == out.heaps.len() {
-                at.insert(key, n)
-                out.heaps.push(Heap { names: way.clone(), all: [] })
-            }
-            if q.each is .Some(most) && out.heaps[n].all.len() >= most { continue }
-            out.heaps[n].all.push((c.at, c.n))
-        }
-    }
-    let seen: std.Set<(u64, u64)> = std.Set.new()
-    for h in out.heaps { for t in h.all { let _ = seen.insert(t) } }
-    out.shown = seen.len()
-    out.heaps.sort_by { a, b =>
-        let o: std.Ordering = .Equal
-        for i in 0..q.group.len() {
-            if o != .Equal { break }
-            o = if q.group[i].1 { by_words(plain_name(b.names[i]), plain_name(a.names[i])) } else { by_words(plain_name(a.names[i]), plain_name(b.names[i])) }
-        }
-        o
-    }
+    used
+}
+
+/// What a query sorts by, and behind it what the plugin always sorts by.
+priv fn orders(q: Chores) -> Vec<(By, bool)> {
+    let out = q.sort.clone()
+    for by in [By.Kind, By.Urgency, .Day { which: .Due }, By.Rank, .Part { part: .Path }] { out.push((by, false)) }
     out
+}
+
+/// One step of sorting what was found and of putting it into groups.
+priv fn Known.pile(k: Known, w: base.World, mut r: ChoreRun, q: Chores) -> u64 {
+    let sort: Option<Sorting> = .None
+    std.mem.swap(mut sort, mut r.sorting)
+    let t = move sort ?? Sorting.new(r.found.len())
+    if !t.is_done() {
+        let i = t.step() { a, b =>
+            let o: std.Ordering = .Equal
+            for n in 0..r.keys[a].len() {
+                if o != .Equal { break }
+                let back = n < q.sort.len() && q.sort[n].1
+                o = if back { compare(w, r.keys[b][n], r.keys[a][n]) } else { compare(w, r.keys[a][n], r.keys[b][n]) }
+            }
+            o
+        }
+        r.sorting = .Some(move t)
+        return 1 + r.sizes[i]
+    }
+    r.out.total = t.order.len()
+    if r.placed < std.num.min(q.limit ?? t.order.len(), t.order.len()) {
+        let used = k.put_in_heaps(w, mut r, q, t.order[r.placed])
+        r.placed += 1
+        r.sorting = .Some(move t)
+        return used
+    }
+    r.sorting = .Some(move t)
+    let sort: Option<Sorting> = .None
+    std.mem.swap(mut sort, mut r.names)
+    let names = move sort ?? Sorting.new(r.out.heaps.len())
+    if !names.is_done() {
+        let i = names.step() { a, b =>
+            let o: std.Ordering = .Equal
+            for i in 0..q.group.len() {
+                if o != .Equal { break }
+                let (x, y) = (plain_name(r.out.heaps[a].names[i]), plain_name(r.out.heaps[b].names[i]))
+                o = if q.group[i].1 { by_words(y, x) } else { by_words(x, y) }
+            }
+            o
+        }
+        let used: u64 = 1
+        for name in r.out.heaps[i].names { used += 1 + name.len() / 32 }
+        r.names = .Some(move names)
+        return used
+    }
+    let out = Chored {}
+    std.mem.swap(mut out, mut r.out)
+    let heaps: Vec<Heap> = []
+    for i in names.order {
+        let one = Heap { names: [], all: [] }
+        std.mem.swap(mut one, mut out.heaps[i])
+        heaps.push(move one)
+    }
+    out.heaps = move heaps
+    r.done = .Some(.Ok(move out))
+    1 + names.order.len()
+}
+
+/// Puts one task into its groups. Without any there is a single heap.
+priv fn Known.put_in_heaps(k: Known, w: base.World, mut r: ChoreRun, q: Chores, i: u64) -> u64 {
+    let used: u64 = 1
+    let ways: Vec<Vec<str>> = [[]]
+    for (by, _) in q.group {
+        let more: Vec<Vec<str>> = []
+        let names = k.groups_of(w, r.found[i], by)
+        for way in ways {
+            for g in names {
+                if more.len() >= WAYS_MOST { r.out.cut = true; break }
+                used += 1 + way.len() + g.len() / 64
+                let next = way.clone()
+                next.push(g.clone())
+                more.push(move next)
+            }
+        }
+        ways = move more
+    }
+    let (at, n) = (r.found[i].at, r.found[i].n)
+    let put = false
+    for way in ways {
+        let key = std.text.join(way, "\u{1}")
+        used += 2 + key.len() / 32
+        let h = r.heaps.get_cloned(key) ?? r.out.heaps.len()
+        if h == r.out.heaps.len() {
+            r.held += 2 + key.len() / 32
+            r.heaps.insert(key, h)
+            r.out.heaps.push(Heap { names: way.clone(), all: [] })
+        }
+        if q.each is .Some(most) && r.out.heaps[h].all.len() >= most { continue }
+        r.held += 1
+        r.out.heaps[h].all.push((at, n))
+        put = true
+    }
+    if put { r.out.shown += 1 }
+    used
 }
 
 /// The label of a link, or the name itself.

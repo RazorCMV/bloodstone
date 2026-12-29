@@ -66,13 +66,11 @@ fn Known.call(k: Known, w: base.World, mut s: Spot, name: str, kids: Vec<Expr>) 
         for a in 0..args.len() { own.push(if a < 3 && each[a] && args[a] is .List { all } { all[i].clone() } else { args[a].clone() }) }
         let v = k.one_call(w, mut s, name, own)
         if v is .Broken { .. } { return v }
-        out.push(s.charged(v))
-        if !s.stop.is_empty() { return broken(s.stop) }
+        if !s.pay(size_of(v)) || !s.stop.is_empty() { return broken(s.stop) }
+        out.push(v)
     }
     .List { all: out }
 }
-
-priv fn Spot.charged(mut s: Spot, move v: base.Value) -> base.Value { if s.pay(v.weight()) { v } else { broken("it takes too many steps") } }
 
 /// Works a function such as `(x) => x.due` out for one value.
 priv fn Known.ask(k: Known, w: base.World, mut s: Spot, e: Expr, v: base.Value) -> base.Value {
@@ -91,7 +89,7 @@ priv fn Known.over(k: Known, w: base.World, mut s: Spot, name: str, v: base.Valu
     }
     let found: Vec<base.Value> = []
     for one in all {
-        if !s.pay(one.weight()) { return broken(s.stop) }
+        if !s.pay(size_of(one)) { return broken(s.stop) }
         let x = k.ask(w, mut s, e, one)
         if x is .Broken { .. } { return x }
         // The answer may be clear already.
@@ -106,12 +104,13 @@ priv fn Known.over(k: Known, w: base.World, mut s: Spot, name: str, v: base.Valu
         "filter" => .List { all: [all[i].clone() for i in 0..all.len() if is_true(found[i])] }
         "minby" | "maxby" => {
             if all.is_empty() { return .Nothing }
+            for x in found { if !s.pay(size_of(x)) { return broken(s.stop) } }
             let best: u64 = 0
             for i in 1..all.len() { if compare(w, found[i], found[best]) == (if name == "minby" { std.Ordering.Less } else { std.Ordering.Greater }) { best = i } }
             all[best].clone()
         }
         _ => {
-            if !s.pay(all.len() * 8) { return broken(s.stop) }
+            if !s.pay_order(found) { return broken(s.stop) }
             let order: Vec<u64> = [i for i in 0..all.len()]
             order.sort_by { a, b => ranked(compare(w, found[a], found[b]), a, b) }
             .List { all: [all[i].clone() for i in order] }
@@ -122,26 +121,26 @@ priv fn Known.over(k: Known, w: base.World, mut s: Spot, name: str, v: base.Valu
 /// Alike ones stay in the order they had.
 fn ranked(o: std.Ordering, a: u64, b: u64) -> std.Ordering { if o == .Equal { std.Ord.cmp(a, b) } else { o } }
 
-/// Whether `v` is in `all`, or in a list or text in it.
-priv fn Known.holds(k: Known, w: base.World, all: base.Value, v: base.Value, fold: bool) -> bool {
+/// Whether `v` is in `all`, or in a list or text in it. With `fold` the text of `v` is in small letters already.
+priv fn Known.holds(k: Known, w: base.World, mut s: Spot, all: base.Value, v: base.Value, fold: bool) -> bool {
+    if !s.pay(1) { return false }
     match (all, v) {
         (.List { all: some }, _) => {
-            for one in some { if k.holds(w, one, v, fold) { return true } }
+            for one in some { if k.holds(w, mut s, one, v, fold) { return true } }
             false
         }
-        (.Text { text }, .Text { text: part }) => if fold { std.text.lower(text).contains(std.text.lower(part)) } else { text.contains(part) }
-        (.Object { .. } | .File { .. }, .Text { text }) => k.has_key(w, all, text, fold)
-        _ => compare(w, all, v) == .Equal
+        (.Text { text }, .Text { text: part }) => s.pay((text.len() + part.len()) / 64) && (if fold { std.text.lower(text).contains(part) } else { text.contains(part) })
+        (.Object { .. } | .File { .. }, .Text { text }) => k.has_key(w, mut s, all, text, fold)
+        _ => s.pay(std.num.min(size_of(all), size_of(v))) && compare(w, all, v) == .Equal
     }
 }
 
 /// Whether an object, a note or a list item has a field.
-priv fn Known.has_key(k: Known, w: base.World, v: base.Value, name: str, fold: bool) -> bool {
-    if v is .Object { keys, .. } && !keys.is_empty() && !keys[0].starts_with("\u{1}") && !keys[0].is_empty() {
-        for own in keys { if own == name || (fold && std.text.lower(own) == std.text.lower(name)) { return true } }
+priv fn Known.has_key(k: Known, w: base.World, mut s: Spot, v: base.Value, name: str, fold: bool) -> bool {
+    if v is .Object { keys, .. } && is_plain_object(v) {
+        for own in keys { if !s.pay(1 + own.len() / 64) { return false } else if own == name || (fold && std.text.lower(own) == name) { return true } }
         return false
     }
-    let s = Spot { row: .Nothing, this: 0 }
     !(k.get(w, mut s, v, name) is .Nothing)
 }
 
@@ -185,32 +184,24 @@ priv fn day_word(name: str, now: i64) -> base.Value {
     .Date { at: next * DAY - 1, timed: true }
 }
 
-priv fn Known.date_of(k: Known, w: base.World, v: base.Value) -> base.Value {
+priv fn Known.date_of(k: Known, w: base.World, mut s: Spot, v: base.Value) -> base.Value {
     match v {
         .Date { .. } => v.clone()
         .Text { text } => if text.starts_with("\u{1}") { day_word(text[1..].clone(), w.now) } else { read_time(text, k.zone) ?? .Nothing }
         .Link { to, shown, home } => {
             for one in [shown.clone(), base.bare_name(index.split_target(to).name)] { if read_time(one, k.zone) is .Some(d) { return d } }
-            match aim(w, to, home).2 { .Some(at) => k.day_of(w, at), .None => .Nothing }
+            match aim(w, to, home).2 { .Some(at) => k.day_of(w, mut s, at), .None => .Nothing }
         }
         _ => .Nothing
     }
 }
 
-/// What a pattern finds in a text, every time or once. It ends the query when the pattern cannot be read.
-priv fn Spot.search(mut s: Spot, src: str, text: str, every: bool) -> Vec<regex.Captures> {
-    if !s.pay(50 + text.len() / 8) { return [] }
-    match base.find_all(src, "", text, every) {
-        .Some(all) => all
-        .None => {
-            let _ = s.halt("the pattern $src is not understood here")
-            []
-        }
-    }
-}
-
 /// Texts that a function needs. Nothing gives nothing.
 priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Vec<base.Value>) -> base.Value {
+    // Going through what it is given, once or in small steps, is paid here. What costs more pays for itself.
+    let size: u64 = 1
+    for a in args { size += size_of(a) }
+    if !s.pay(1 + size / 4) { return broken(s.stop) }
     let first = args.get_cloned(0) ?? .Nothing
     match name {
         "list" | "array" => return .List { all: args.clone() }
@@ -227,14 +218,14 @@ priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Ve
             return .Object { keys, all }
         }
         "typeof" => return words(type_name(first))
-        "string" => return words(k.text(w, first))
-        "display" => return words(k.shown(w, first))
+        "string" => return words(k.said(w, mut s, first))
+        "display" => return words(k.said(w, mut s, first, true))
         "default" | "ldefault" => return if first is .Nothing { args[1].clone() } else { first }
         "choice" => return if is_true(first) { args[1].clone() } else { args[2].clone() }
         "date" => {
-            if args.len() < 2 { return k.date_of(w, first) }
+            if args.len() < 2 { return k.date_of(w, mut s, first) }
             if first is .Nothing { return .Nothing }
-            return match time_from(k.text(w, first), k.text(w, args[1]), k.zone) { .Ok(found) => found ?? .Nothing, .Err(sign) => s.halt("the sign $sign for a date is not known here") }
+            return match time_from(k.said(w, mut s, first), k.said(w, mut s, args[1]), k.zone) { .Ok(found) => found ?? .Nothing, .Err(sign) => s.halt("the sign $sign for a date is not known here") }
         }
         "dur" => return match first { .Span { .. } => first, .Text { text } => match read_dur(text) { .Some(span) => .Span { span }, .None => .Nothing }, _ => .Nothing }
         "number" => return match first { .Num { .. } => first, .Text { text } => number_in(text), _ => .Nothing }
@@ -242,21 +233,25 @@ priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Ve
             .Nothing => count(0)
             .List { all } => count(all.len())
             .Text { text } => count(std.text.char_count(text))
-            .Object { keys, .. } => if keys.is_empty() || !(keys[0].is_empty() || keys[0].starts_with("\u{1}")) { count(keys.len()) } else { s.halt("length() of a whole note is not supported here") }
+            .Object { keys, .. } => if is_plain_object(first) { count(keys.len()) } else { s.halt("length() of a whole note is not supported here") }
             _ => wants(name, "a list or text", first)
         }
-        "contains" | "icontains" => return yes(k.holds(w, first, args[1], name == "icontains"))
+        "contains" => return yes(k.holds(w, mut s, first, args[1], false))
+        "icontains" => {
+            let v = if args[1] is .Text { text } { words(std.text.lower(text)) } else { args[1].clone() }
+            return yes(k.holds(w, mut s, first, v, true))
+        }
         "econtains" => {
             if first is .List { all } {
                 for one in all { if compare(w, one, args[1]) == .Equal { return yes(true) } }
                 return yes(false)
             }
-            return yes(k.holds(w, first, args[1], false))
+            return yes(k.holds(w, mut s, first, args[1], false))
         }
         "containsword" => {
             if first is .Nothing || args[1] is .Nothing { return if first is .Nothing { .Nothing } else { yes(false) } }
             let .Text { text: word } = args[1] else { return wants(name, "a word", args[1]) }
-            if first is .List { all } { return .List { all: [yes(one is .Text { text } && has_word(text, word)) for one in all] } }
+            if first is .List { all } { return if !s.pay(all.len() * (1 + word.len() / 16)) { broken(s.stop) } else { .List { all: [yes(one is .Text { text } && has_word(text, word)) for one in all] } } }
             let .Text { text } = first else { return wants(name, "text", first) }
             return yes(has_word(text, word))
         }
@@ -279,6 +274,7 @@ priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Ve
             let all: Vec<base.Value> = []
             for a in args[1..args.len()] {
                 let .Text { text } = a else { return wants(name, "names", a) }
+                if text != safe_key(text) { return broken("extract() needs names") }
                 keys.push(text.clone())
                 all.push(k.get(w, mut s, first, text))
             }
@@ -297,51 +293,51 @@ priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Ve
     if first is .Nothing { return if name == "join" { words("") } else { .Nothing } }
     match name {
         "link" => match first {
-            .Link { to, home, .. } => .Link { to: to.clone(), shown: if args.len() > 1 { k.text(w, args[1]) } else { "" }, home }
-            .Text { text } => .Link { to: text.clone(), shown: if args.len() > 1 { k.text(w, args[1]) } else { "" }, home: s.this }
+            .Link { to, home, .. } => .Link { to: to.clone(), shown: if args.len() > 1 { k.said(w, mut s, args[1]) } else { "" }, home }
+            .Text { text } => .Link { to: text.clone(), shown: if args.len() > 1 { k.said(w, mut s, args[1]) } else { "" }, home: s.this }
             _ => wants(name, "a name", first)
         }
         "elink" => {
             let .Text { text } = first else { return wants(name, "an address", first) }
-            words("[${if args.len() > 1 { k.text(w, args[1]) } else { text }}](<${if text.contains("://") { text } else { "https://$text" }}>)")
+            words("[${if args.len() > 1 { k.said(w, mut s, args[1]) } else { text }}](<${if text.contains("://") { text } else { "https://$text" }}>)")
         }
         "round" | "trunc" | "floor" | "ceil" => {
             let .Num { n } = first else { return wants(name, "a number", first) }
             let places: f64 = if args.len() > 1 && args[1] is .Num { n: p } { p } else { 0.0 }
-            if places < 0.0 || places > 20.0 { return broken("round() takes 0 to 20 digits") }
+            if !(places >= 0.0 && places <= 20.0) { return broken("round() takes 0 to 20 digits") }
             .Num { n: match name { "round" => rounded(n, places), "trunc" => std.f64.trunc(n), "floor" => std.f64.floor(n), _ => std.f64.ceil(n) } }
         }
         "sum" | "product" | "average" | "reduce" => {
             let .List { all } = first else { return if first is .Num { .. } { first } else { wants(name, "a list", first) } }
             if all.is_empty() { return .Nothing }
             let sign: Sign = if name == "product" { .Mul } else if name == "reduce" {
-                match k.text(w, args[1]) { "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "&" => .And, "|" => .Or, _ => return broken("reduce() needs one of + - * / & |") }
+                match k.said(w, mut s, args[1]) { "+" => .Add, "-" => .Sub, "*" => .Mul, "/" => .Div, "&" => .And, "|" => .Or, _ => return broken("reduce() needs one of + - * / & |") }
             } else { .Add }
             let sum = all[0].clone()
             for i in 1..all.len() {
-                sum = if sign == .And { yes(is_true(sum) && is_true(all[i])) } else if sign == .Or { yes(is_true(sum) || is_true(all[i])) } else { k.join(w, sign, sum, all[i]) }
+                sum = if sign == .And { yes(is_true(sum) && is_true(all[i])) } else if sign == .Or { yes(is_true(sum) || is_true(all[i])) } else { k.join(w, mut s, sign, sum, all[i]) }
                 if sum is .Broken { .. } { return sum }
-                if !s.pay(sum.weight()) { return broken(s.stop) }
+                if !s.pay(size_of(sum)) { return broken(s.stop) }
             }
-            if name == "average" { k.join(w, .Div, sum, count(all.len())) } else { sum }
+            if name == "average" { k.join(w, mut s, .Div, sum, count(all.len())) } else { sum }
         }
         "sort" | "reverse" | "unique" | "firstvalue" | "flat" | "slice" => {
-            let .List { all } = first else { return if name == "reverse" && first is .Text { text } { words(turned(text)) } else { wants(name, "a list", first) } }
+            let .List { all } = first else { return if name == "reverse" && first is .Text { text } { if s.pay(text.len() / 8) { words(turned(text)) } else { broken(s.stop) } } else { wants(name, "a list", first) } }
             match name {
                 "sort" => {
-                    if !s.pay(all.len() * 8) { return broken(s.stop) }
+                    if !s.pay_order(all) { return broken(s.stop) }
                     let order: Vec<u64> = [i for i in 0..all.len()]
                     order.sort_by { a, b => ranked(compare(w, all[a], all[b]), a, b) }
                     .List { all: [all[i].clone() for i in order] }
                 }
                 "reverse" => .List { all: [all[all.len() - 1 - i].clone() for i in 0..all.len()] }
-                "unique" => .List { all: only_once(w, all) }
+                "unique" => if s.pay_order(all) { .List { all: only_once(w, all) } } else { broken(s.stop) }
                 "firstvalue" => {
                     for v in all { if !(v is .Nothing) { return v.clone() } }
                     .Nothing
                 }
                 "flat" => {
-                    let deep: u64 = if args.len() > 1 && args[1] is .Num { n } { std.num.clamp(n, 0.0, 20.0).to_u64() } else { 1 }
+                    let deep: u64 = if args.len() > 1 && args[1] is .Num { n } { whole(n, 20) } else { 1 }
                     let out: Vec<base.Value> = []
                     flatten(all, deep, mut out)
                     .List { all: out }
@@ -353,23 +349,25 @@ priv fn Known.one_call(k: Known, w: base.World, mut s: Spot, name: str, args: Ve
             }
         }
         "join" => {
-            let between = if args.len() > 1 && !(args[1] is .Nothing) { k.text(w, args[1]) } else { ", " }
+            let between = if args.len() > 1 && !(args[1] is .Nothing) { k.said(w, mut s, args[1]) } else { ", " }
             if first is .List { all } {
-                // The text between them can be long, and there may be many.
-                if !s.pay(all.len() * (1 + between.len() / 16)) { return broken(s.stop) }
-                words(std.text.join([k.text(w, v) for v in all], between))
-            } else { words(k.text(w, first)) }
+                let out: str = ""
+                for i in 0..all.len() { if (i > 0 && !s.add(mut out, between)) || !k.put_words(w, mut s, all[i], false, mut out) { return broken(s.stop) } }
+                words(out)
+            } else { words(k.said(w, mut s, first)) }
         }
         "striptime" | "localtime" | "dateformat" => {
             let .Date { at, .. } = first else { return wants(name, "a date", first) }
             if name == "localtime" { return first }
             if name == "striptime" { return .Date { at: base.days_in(at) * DAY, timed: false } }
             let .Text { text: format } = args[1] else { return wants(name, "text for its form", args[1]) }
+            if !s.pay(format.len()) { return broken(s.stop) }
             match time_as(at, format, k.zone) { .Ok(out) => words(out), .Err(sign) => s.halt("the sign $sign for a date is not known here") }
         }
         "durationformat" => {
             let .Span { span } = first else { return wants(name, "a length of time", first) }
             let .Text { text: format } = args[1] else { return wants(name, "text for its form", args[1]) }
+            if !s.pay(format.len()) { return broken(s.stop) }
             words(dur_as(span, format))
         }
         _ => k.text_call(mut s, name, args)
@@ -385,9 +383,9 @@ priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>)
     if name == "padleft" || name == "padright" || name == "substring" || name == "truncate" {
         let .Num { n } = args[1] else { return wants(name, "a number", args[1]) }
         let long = std.text.char_count(text)
-        let most = std.num.clamp(n, 0.0, 200000.0).to_u64()
+        let most = whole(n, 2 * LONGEST)
         if name == "substring" {
-            let end: u64 = if args.len() > 2 && args[2] is .Num { n: to } { std.num.clamp(to, 0.0, long.to_f64()).to_u64() } else { long }
+            let end: u64 = if args.len() > 2 && args[2] is .Num { n: to } { whole(to, long) } else { long }
             // As in JavaScript, the smaller one comes first.
             return words(part_of(text, std.num.min(most, end), std.num.max(std.num.min(most, long), end)))
         }
@@ -398,6 +396,9 @@ priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>)
             return words("${part_of(text, 0, most - std.num.min(tail, most))}$fill")
         }
         if long >= most || fill.is_empty() { return args[0].clone() }
+        // This many letters make a text that is too long, whatever they are.
+        if most > LONGEST { return s.halt("it makes a text that is too long") }
+        if !s.pay(most / 8) { return broken(s.stop) }
         let more: str = ""
         let step = std.text.char_count(fill)
         let had: u64 = 0
@@ -418,30 +419,30 @@ priv fn Known.text_call(k: Known, mut s: Spot, name: str, args: Vec<base.Value>)
             if name == "replace" {
                 if other.is_empty() { return args[0].clone() }
                 let times = text.split(other).len()
-                if times * with.len() + text.len() > 200000 { return s.halt("it makes a text that is too long") }
+                if !s.pay(times / 4) { return broken(s.stop) }
+                if times * with.len() + text.len() > 2 * LONGEST { return s.halt("it makes a text that is too long") }
                 return words(text.replace(other, with))
             }
             let out: str = ""
             let at: u64 = 0
             for c in s.search(other, text, true) {
                 let hit = c.get(0) ?? continue
-                out.push(text[at..hit.lo])
-                out.push(base.fill(with, c, text))
+                if !s.add(mut out, text[at..hit.lo].clone()) || !s.fill(with, c, text, mut out) { return broken(s.stop) }
                 at = hit.hi
-                if out.len() > LONGEST { return s.halt("it makes a text that is too long") }
             }
-            out.push(text[at..text.len()])
+            let _ = s.add(mut out, text[at..text.len()].clone())
             words(out)
         }
         _ => {
             // `split`: what is caught in brackets comes between the parts.
-            let most: u64 = if args.len() > 2 && args[2] is .Num { n } { std.num.clamp(n, 0.0, 1.0e6).to_u64() } else { 1000000 }
+            let most: u64 = if args.len() > 2 && args[2] is .Num { n } { whole(n, 1000000) } else { 1000000 }
             let out: Vec<base.Value> = []
             if text.is_empty() && !other.is_empty() { return .List { all: [words("")] } }
             let at: u64 = 0
             for c in s.search(other, text, true) {
                 let hit = c.get(0) ?? continue
-                if hit.hi == hit.lo && (hit.lo == 0 || hit.lo >= text.len()) { continue }
+                if hit.hi == hit.lo && (hit.lo == at || hit.lo >= text.len()) { continue }
+                if !s.pay(c.len()) { return broken(s.stop) }
                 out.push(words(text[at..hit.lo].clone()))
                 for g in 1..c.len() { out.push(words(match c.get(g) { .Some(span) => text[span.lo..span.hi].clone(), .None => "" })) }
                 at = hit.hi
@@ -497,20 +498,7 @@ priv fn flatten(all: Vec<base.Value>, deep: u64, mut out: Vec<base.Value>) {
 priv fn place_in(v: Option<base.Value>, usual: u64, n: u64) -> u64 {
     if v is .Some(own) && own is .Num { n: x } {
         let at = if x < 0.0 { x + n.to_f64() } else { x }
-        return std.num.clamp(std.f64.trunc(at), 0.0, n.to_f64()).to_u64()
+        return whole(at, n)
     }
     usual
-}
-
-/// The words of a value without any Markdown.
-pub fn Known.shown(k: Known, w: base.World, v: base.Value) -> str {
-    match v {
-        .Link { to, shown, .. } => link_label(to, shown)
-        .List { all } => std.text.join([k.shown(w, one) for one in all], ", ")
-        .Text { text } => {
-            let n = note.read(text)
-            if n.blocks.len() == 1 && n.blocks[0].kind is .Para && n.blocks[0].marker is .None { n.blocks[0].text.plain.clone() } else { text.clone() }
-        }
-        _ => k.text(w, v)
-    }
 }

@@ -1,0 +1,174 @@
+/// Random queries over random notes, with values as large, as small and as strange as they can be written. Whatever is asked,
+/// it must end soon and must not stop the app. A test that fails names the query, and the seed makes it again.
+namespace dataview
+
+priv struct Dice { n: u64 }
+
+priv fn Dice.roll(mut d: Dice, most: u64) -> u64 {
+    // xorshift: enough for this, and the same everywhere.
+    d.n = d.n ^ (d.n << 13)
+    d.n = d.n ^ (d.n >> 7)
+    d.n = d.n ^ (d.n << 17)
+    d.n % most
+}
+
+priv fn Dice.one_of(mut d: Dice, all: Vec<str>) -> str { all[d.roll(all.len())].clone() }
+
+/// Values at the edges of what there is.
+priv fn Dice.atom(mut d: Dice) -> str {
+    let far = "9999999999999999999999"
+    d.one_of([
+            "0", "1", "-1", "2", "0.5", "3", "-0.0001", "1000000000000", "-1000000000000", "9007199254740993", "$far$far", "(0 / 0)", "(1 / 0)", "(0 - 1 / 0)", "99999", "100000"
+            "null", "true", "false", "\"\"", "\"a\"", "\" \"", "\"é\"", "\"😀x\"", "\"a,b, c\"", "\"2026-02-30\"", "\"2026-01-31T23:59:59Z\"", "\"9999-12-31T23:59:59-99:99\"", "\"0001-01-01T00:00:00+99:99\"", "\"12:30\"", "\"-5 months\""
+            "(\"ab\" * 40000)", "(\"a\" * 100000)", "(\"é\" * 5000)", "(\"a \" * 3000)", "(\"[[\" * 3000)", "(\"\" * 1000000000000)", "(\"yMd \" * 2000)", "(\"d\" * 60000)"
+            "\"(a*)*b\"", "\"(.*)*\"", "\"[\"", "\"\\\\d+\"", "\"(a{1,900}){1,900}\"", "\"(a|b|ab){0,200}c\"", "\"()()()()()()()()()()\"", "\"a.*c|a\"", "\"$$1$$&$$$$\"", "\"$$&$$&$$&$$&\"", "\"x*\""
+            "date(today)", "date(now)", "date(eoy)", "date(2026-01-31)", "date(9999-12-31)", "date(0001-01-01)", "date(2026-12-16T18:05:00+02:00)", "date(\"yy\", \"yy\")"
+            "dur(1 month)", "dur(9999999 years)", "dur(1000000 months)", "dur(9999999 weeks)", "dur(-9999999 days)", "dur(0.5 months)", "dur(\"1 day, 2 h\")", "dur(1 s)"
+            "\"yyyy-MM-dd'T'HH:mm:ss.SSS kkkk-WW ooo q a cccc\"", "\"X\"", "\"x\"", "\"ffff\"", "\"y M w d h m s S\"", "\"yyyyyyyyyyyy\"", "\"'\"", "\"MM/dd/yyyy\""
+            "[]", "[1, 2, 3]", "[null, \"a\", 1, [2, [3, [4]]]]", "[[1, 2], [1, 3], []]", "{a: 1}", "{a: [1, 2], b: {a: null}}", "{\"\u{1}item\": this}", "{\"\u{1}file\": this, b: 1}", "{\"\": 1}", "object(\"a\", this)"
+            "this", "row", "file", "this.file", "this.file.tasks", "file.lists", "file.tasks.text", "file.outlinks", "file.inlinks", "file.tags", "file.frontmatter", "file.day", "file.mtime", "file.lists.children", "file.lists.fields"
+            "a", "b", "due", "odd-name", "rows", "rows.file.link", "key", "long", "nested", "[[]]", "[[n1]]", "[[n2#Part|shown]]", "[[Nowhere]]", "[[n1]].file.tasks", "#tag", "x", "x.a", "x"
+    ])
+}
+
+priv fn Dice.expr(mut d: Dice, deep: u64) -> str {
+    if deep == 0 || d.roll(6) == 0 { return d.atom() }
+    let m = deep - 1
+    match d.roll(12) {
+        0 | 1 | 2 | 3 => {
+            let sign = d.one_of(["+", "-", "*", "/", "%", "<", "<=", ">", ">=", "=", "!=", "and", "or"])
+            "(${d.expr(m)} $sign ${d.expr(m)})"
+        }
+        4 => "!${d.atom()}"
+        5 => "${d.atom()}[${d.expr(m)}]"
+        6 => "(${d.expr(m)}).${d.one_of(["a", "file", "text", "link", "tags", "name", "year", "week", "children", "path", "position", "none"])}"
+        7 => "[${d.expr(m)}, ${d.expr(m)}, ${d.atom()}]"
+        _ => {
+            let (name, least, most) = FUNCTIONS[d.roll(FUNCTIONS.len())]
+            if name == "map" || name == "filter" || name == "minby" || name == "maxby" || (deep > 1 && d.roll(2) == 0 && (name == "any" || name == "all" || name == "none" || name == "sort")) { return "$name(${d.expr(m)}, (x) => ${d.expr(m)})" }
+            let n = least + d.roll(std.num.min(most, least + 3) - least + 1)
+            "$name(${std.text.join([d.expr(m) for _ in 0..n], ", ")})"
+        }
+    }
+}
+
+priv fn Dice.from(mut d: Dice, deep: u64) -> str {
+    if deep == 0 || d.roll(3) == 0 { return d.one_of(["#tag", "#tag/a", "\"\"", "\"In\"", "[[n1]]", "[[]]", "outgoing([[n2]])", "[[Nowhere]]"]) }
+    match d.roll(3) { 0 => "-${d.from(deep - 1)}", 1 => "(${d.from(deep - 1)} and ${d.from(deep - 1)})", _ => "(${d.from(deep - 1)} or ${d.from(deep - 1)})" }
+}
+
+priv fn Dice.query(mut d: Dice) -> str {
+    let out = match d.roll(5) {
+        0 => "LIST ${d.expr(2)}"
+        1 => "TABLE ${d.expr(2)}, ${d.expr(1)} AS \"b\""
+        2 => "TABLE WITHOUT ID ${d.expr(3)} AS x"
+        3 => "CALENDAR ${d.one_of(["file.day", "file.mtime", "due", "date(9999-12-31)", "date(0001-01-01)"])}"
+        _ => "TASK"
+    }
+    if d.roll(2) == 0 { out.push(" FROM ${d.from(2)}") }
+    for _ in 0..d.roll(5) {
+        out.push(match d.roll(6) {
+            0 => " WHERE ${d.expr(2)}"
+            1 => " SORT ${d.expr(2)} DESC, ${d.expr(1)}"
+            2 => " GROUP BY ${d.expr(1)} AS ${d.one_of(["g", "key", "rows", "\"\u{1}item\"", "\"é\""])}"
+            3 => " FLATTEN ${d.expr(2)} AS ${d.one_of(["x", "a", "file", "\"\u{1}file\""])}"
+            4 => " LIMIT ${d.expr(1)}"
+            _ => " FLATTEN file.lists AS x"
+        })
+    }
+    out
+}
+
+/// A note made of lines that have something in them for a query, or against one.
+priv fn Dice.note(mut d: Dice) -> str {
+    let out = "---\na: ${d.one_of(["1", "[1, 2, 3]", "2026-05-01", "text", "3 hours", "", "\"\u{1}item\""])}\ntags: [tag, tag/a/b]\nnested: {\"\": 1, \"\u{1}file\": 2, \"\u{1}item\": 3}\n---\n"
+    for _ in 0..d.roll(14) {
+        let line = d.one_of([
+                "# Head [b:: 7]", "- [ ] one 📅 2026-12-16 ⏫ #tag", "    - [x] two [due:: 2026-05-01] ✅ 2026-05-02", "        - three (a:: [[n1]])", "- [✓] four", "- [/] five 🔁 every week", "due:: 2026-12-31T10:00:00Z", "odd name:: dur", "b:: 1, 2, \"x, y\", [[n2]]"
+                "a:: 99999999999999999999999", "due:: 9999999 years", "[[n1]] and [[n2#Part|words]]", "#tag/${std.text.join(["a/" for _ in 0..200], "")}x", "long:: ${std.text.join(["ab " for _ in 0..3000], "")}", "- [ ] ${std.text.join(["é" for _ in 0..2000], "")} ^id", "  more [x:: {a: 1}]", ">  - [-] six", "a----------/:: 1", ""
+        ])
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+/// No query may take longer than this for one row, or for the work of one frame. Without a limit some would take years.
+priv const TOO_LONG_NS: u64 = 5_000_000_000
+
+priv fn try_many(seed: u64, times: u64) needs { std.test.Asserts } {
+    let d = Dice { n: seed * 1000003 + 7 }
+    let started = std.perf.now_ns()
+    let (k, w) = vault_of([("In/n0.md", d.note()), ("n1.md", d.note()), ("n2.md", d.note()), ("2026-12-16.md", d.note())])
+    if seed % 2 == 0 { k.zone = 19800000 } else { k.zone = -43200000 }
+    for _ in 0..times {
+        let e = d.expr(4)
+        let t = std.perf.now_ns()
+        let read: Option<Expr> = try { .Some(read_expr(e)?) } catch { Unclear { .. } => .None }
+        if read is .Some(own) {
+            let s = Spot { row: .File { at: 1 }, this: 0 }
+            let v = k.eval(w, mut s, own)
+            // Whoever ran out of steps says so.
+            assert s.left <= ROW_STEPS && (s.left > 0 || !s.stop.is_empty())
+            // A value that came through was paid for.
+            if s.stop.is_empty() { assert size_of(v) <= ROW_STEPS }
+            assert k.show_inline(w, e, 0).blocks.len() == 1
+        }
+        if std.perf.now_ns() - t > TOO_LONG_NS { std.test.fail_msg("seed $seed took ${(std.perf.now_ns() - t) / 1000000} ms: $e") }
+        let q = d.query()
+        let read: Option<Query> = try { .Some(read_query(q)?) } catch { Unclear { .. } => .None }
+        let .Some(own) = read else { continue }
+        let r = Run.new(own, 0)
+        let more = true
+        let frames: u64 = 0
+        while more {
+            let t = std.perf.now_ns()
+            more = k.work(w, mut r, 40000)
+            frames += 1
+            if std.perf.now_ns() - t > TOO_LONG_NS { std.test.fail_msg("seed $seed took ${(std.perf.now_ns() - t) / 1000000} ms: $q") }
+        }
+        // A step does at least one unit of work, so this many frames are enough for all of them.
+        assert frames <= STEPS_MOST / 40000 + 2 && r.spent <= STEPS_MOST + 2 * ROW_STEPS * 100
+        let t = std.perf.now_ns()
+        if r.done is .Some(.Ok(f)) { if k.show(w, f, 0).blocks.is_empty() { std.test.fail_msg("nothing is shown for $q") } }
+        if std.perf.now_ns() - t > TOO_LONG_NS { std.test.fail_msg("seed $seed took ${(std.perf.now_ns() - t) / 1000000} ms to show: $q") }
+        // A slow machine tries fewer of them.
+        if std.perf.now_ns() - started > 12_000_000_000 { break }
+    }
+}
+
+test "random queries end, 1" { try_many(1, 1500) }
+test "random queries end, 2" { try_many(2, 1500) }
+test "random queries end, 3" { try_many(3, 1500) }
+test "random queries end, 4" { try_many(4, 1500) }
+
+priv fn Dice.rule(mut d: Dice, deep: u64) -> str {
+    if deep > 0 && d.roll(3) == 0 { return "(${d.rule(deep - 1)}) ${d.one_of(["AND", "OR", "XOR", "AND NOT"])} (${d.rule(deep - 1)})" }
+    let day = d.one_of(["today", "in 99999 years", "99999 weeks ago", "9999-12-31", "0001-01-01", "next quarter", "2026-W53", "last month", "2026-02", "1000", "2026-01-01 2025-01-01"])
+    match d.roll(6) {
+        0 => "${d.one_of(["due", "happens", "starts", "scheduled", "done", "created"])} ${d.one_of(["before", "after", "on or before", "on or after", "in", "on"])} $day"
+        1 => "${d.one_of(["path", "description", "heading", "tags", "status.name", "root", "folder"])} ${d.one_of(["includes a", "does not include n", "regex matches /(.*)*x/", "regex matches /(\\w{0,99}){0,99}c/i", "regex does not match /a|/"])}"
+        2 => d.one_of(["done", "not done", "is recurring", "no tags", "has due date", "no happens date", "exclude sub-items"])
+        3 => "priority is ${d.one_of(["above none", "below high", "lowest", "not medium"])}"
+        4 => "status.type is ${d.one_of(["todo", "done", "NON_TASK", "not in_progress"])}"
+        _ => d.one_of(["", "# only words", "explain", "due", "()", "NOT ()"])
+    }
+}
+
+test "random lines of the Tasks plugin end as well" {
+    let d = Dice { n: 77 }
+    let (k, w) = vault_of([("In/n0.md", d.note()), ("n1.md", d.note()), ("n2.md", d.note()), ("n3.md", d.note())])
+    let started = std.perf.now_ns()
+    for _ in 0..3000 {
+        let lines: Vec<str> = [d.rule(2) for _ in 0..d.roll(3)]
+        for _ in 0..d.roll(4) { lines.push("${d.one_of(["sort by", "group by"])} ${d.one_of(["due", "tags", "path", "priority", "status", "status.type", "status.name", "happens", "recurring", "description", "heading", "backlink", "filename", "folder"])}${d.one_of(["", " reverse"])}") }
+        lines.push(d.one_of(["", "limit 0", "limit groups to 1", "limit 18446744073709551615", "show tree", "hide tags", "short"]))
+        let c = try { read_chores(std.text.join(lines, "\n"), "In/n0.md", 20803, Habits {})? } catch { Unclear { .. } => continue }
+        let r = ChoreRun { chores: c.clone(), today: 20803 }
+        let t = std.perf.now_ns()
+        while k.chore_work(w, mut r, 10000) {}
+        if r.done is .Some(.Ok(done)) { assert k.show_chores(w, c, done, 0).blocks.len() <= BLOCKS_MOST }
+        if std.perf.now_ns() - t > TOO_LONG_NS { std.test.fail_msg("too slow: ${std.text.join(lines, "\n")}") }
+        if std.perf.now_ns() - started > 12_000_000_000 { break }
+    }
+}
