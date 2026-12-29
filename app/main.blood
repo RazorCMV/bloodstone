@@ -160,12 +160,16 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
         }
         "gitask" => s.act_on_git(.Open)
         "git" | "commits" => {
+            // Git is not started for a picture, because nobody has agreed: the answers are made up.
             s.more.git_mine = true
             s.act_on_git(.Open)
-            if name == "commits" { s.act_on_git(.Show { part: .Commits }) }
-            let jobs: Vec<GitJob> = []
-            std.mem.swap(mut jobs, mut s.git.jobs)
-            for job in move jobs { s.hear_git(do_git(job)) }
+            s.git.jobs.clear()
+            s.hear_git(.Status { items: [repo.Item { path: "Garden plan.md", kind: .Changed }, repo.Item { path: "Seeds/Tomato.md", kind: .New }, repo.Item { path: "Old list.md", kind: .Gone }] })
+            if name == "commits" {
+                s.act_on_git(.Show { part: .Commits })
+                s.git.jobs.clear()
+                s.hear_git(.Log { list: [repo.Commit { id: "4f1c2ab", date: "2026-12-15", title: "Plan the summer beds" }, repo.Commit { id: "9d03e77", date: "2026-12-02", title: "Add the seed list" }] })
+            }
             if name == "git" {
                 s.git.message = "Plan the summer beds"
                 if !s.git.items.is_empty() { s.act_on_git(.Tick { path: s.git.items[0].path.clone() }) }
