@@ -172,6 +172,7 @@ pub struct State {
     large: Option<draw.Drawing> = .None
     /// The text of all notes, once something was searched.
     books: index.Books = index.Books {}
+    shelf: Shelf = Shelf {}
     /// Whether notes show their properties.
     props: bool = false
     sidebar: bool = true
@@ -439,6 +440,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
 /// Loads the wanted note. True when something changed.
 pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     s.tend_canvas()
+    s.tend_shelf()
     let taken: Option<Goal> = .None
     std.mem.swap(mut taken, mut s.pane.wanted)
     let .Some(goal) = move taken else { return false }

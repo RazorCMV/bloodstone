@@ -1,0 +1,11 @@
+namespace canvas
+
+test "the words of a canvas are one text, and each knows its card" {
+    let src = "{\"nodes\":[{\"id\":\"a\",\"type\":\"text\",\"text\":\"```\\nopen [[x]]\",\"x\":0,\"y\":0,\"width\":1,\"height\":1},{\"id\":\"b\",\"type\":\"file\",\"file\":\"In/n.md\",\"subpath\":\"#Part\",\"x\":0,\"y\":0,\"width\":1,\"height\":1},{\"id\":\"c\",\"type\":\"group\",\"label\":\"Beds\",\"x\":0,\"y\":0,\"width\":1,\"height\":1},{\"id\":\"d\",\"type\":\"text\",\"text\":\" \",\"x\":0,\"y\":0,\"width\":1,\"height\":1}],\"edges\":[{\"id\":\"e\",\"fromNode\":\"a\",\"toNode\":\"b\",\"label\":\"goes to\"}]}"
+    let .Ok(b) = read(src) else { assert false; return }
+    let (text, places) = b.words()
+    assert text == "```\nopen [[x]]\n```\n\n[[In/n#Part]]\n\nBeds\n\ngoes to\n\n"
+    assert [(p.at, p.edge) for p in places] == [(0, false), (1, false), (2, false), (0, true)]
+    assert place_at(places, 5) is .Some(p) && p.at == 0 && place_at(places, text.len()) is .Some(q) && q.edge
+    assert place_at([], 5) is .None && (Board {}).words().0.is_empty()
+}

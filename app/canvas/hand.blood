@@ -253,6 +253,7 @@ priv fn State.click_title(mut s: State) {
     let (at, z) = (s.pane.canvas.down, s.pane.canvas.cam.scale)
     let p = s.pane.canvas.cam.under(at.x, at.y, w, h)
     let n = s.pane.canvas.node_at(p, false) ?? return
+    if s.click_in_card(n) { return }
     let area = s.pane.canvas.board.nodes[n].at
     let head = head_of(s.pane.canvas.board.nodes[n].what)
     if head == 0.0 || p.y > area.y + head || z < READABLE { return }

@@ -28,6 +28,10 @@ fn State.want_missing(mut s: State, row: u64, cell: u64, mark: u64) {
 /// The name in a link that the page only knows as missing.
 priv fn State.name_at(s: State, from: str, at: LinkSpot) -> Option<str> needs { vault.Files } {
     let src = if s.draft_at(from) is .Some(i) { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, from) { .Ok(t) => t, .Err(_) => return .None } }
+    linked_name(src, at)
+}
+
+fn linked_name(src: str, at: LinkSpot) -> Option<str> {
     for b in note.read(src).blocks {
         if b.start != at.start { continue }
         let text = if at.cell == 0 { b.text.clone() } else { b.cells.get_cloned(at.cell - 1) ?? continue }

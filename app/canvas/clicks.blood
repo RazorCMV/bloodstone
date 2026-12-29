@@ -1,0 +1,202 @@
+/// Links and tasks in the cards of a canvas, and canvases in the search and among the links to a note.
+namespace bloodsidian
+
+/// A task that was ticked in a card that shows a note.
+priv struct CardTick { path: str, raw: str, start: u64 }
+
+/// Canvases as the search sees them. They are kept apart from the notes, because nothing else may take them for notes.
+pub struct Shelf {
+    books: index.Books = index.Books {}
+    unread: Vec<str> = []
+    /// What a search led to: a canvas, and a byte of its words.
+    goal: Option<(str, u64)> = .None
+    ticks: Vec<CardTick> = []
+}
+
+/// What lies under a point of a card.
+priv enum Under { Tick { start: u64 }, Link { link: note.Link, from: str, spot: LinkSpot } }
+
+/// `x` and `y` are measured from the corner of the text.
+priv fn Reader.under(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<Under> {
+    let shown = r.list.shown()
+    for i in shown.first..std.num.min(shown.end, r.rows.len()) {
+        let top = ui.engine.points(r.list.offset() - r.list.rows.top(i))
+        if y < -top || y >= ui.engine.points(r.list.rows.height(i)) - top || !r.rows[i].laid { continue }
+        let row = r.rows.get_view(i) ?? return .None
+        let b = r.page.note.blocks.get_view(row.block) ?? return .None
+        let (dy, left) = (y + top - row.above - row.pad_top, r.sides(b, look).0)
+        let edge = if b.kind is .Title && b.group is .Some(own) { r.spans[own].left } else { left }
+        if row.line == 0 && b.marker is .Task { .. } && !r.page.note.is_embedded(b) && x >= edge - look.space.list_indent && x < edge && dy >= 0.0 && dy < look.text.body.line { return .Some(.Tick { start: b.start }) }
+        if b.kind is .Code || b.kind is .Rule || row.extra.picture is .Some(_) || row.extra.diff is .Some(_) || row.extra.panel is .Some(_) || row.extra.base { return .None }
+        for n in 0..row.placed.len() {
+            let table = b.kind is .Table { .. }
+            let (px, py): (f32, f32) = if table { (left + row.cols[n] + look.space.cell_x, look.space.cell_y) } else { (left, 0.0) }
+            let mark = row.placed[n].mark_at(x - px, dy - py) ?? continue
+            let cell = if b.kind is .Table { cols } { row.line * cols + n + 1 } else { 0 }
+            let text = if cell == 0 { b.text.clone() } else { b.cells[cell - 1].clone() }
+            let link = if mark < text.marks.len() { text.marks[mark].link.clone() } else { note.Link.None }
+            if link is .None { return .None }
+            return .Some(.Link { link, from: r.page.path_of(row.block), spot: LinkSpot { start: b.start, plain: text.plain.clone(), cell, mark } })
+        }
+        return .None
+    }
+    .None
+}
+
+/// Follows the link or ticks the task under a click. False when there is neither.
+fn State.click_in_card(mut s: State, n: u64) -> bool {
+    let (w, h) = s.canvas_room(s.right)
+    let (down, z) = (s.pane.canvas.down, s.pane.canvas.cam.scale)
+    if z < READABLE || s.pane.canvas.cards[n].reader.rows.is_empty() || !s.pane.canvas.cards[n].why.is_empty() { return false }
+    let what = s.pane.canvas.board.nodes[n].what.clone()
+    let at = s.pane.canvas.cam.rect(s.pane.canvas.board.nodes[n].at, w, h)
+    let box = text_box(at, what, z)
+    let (x, y) = (down.x - at.x - box.x, down.y - at.y - box.y)
+    if x < 0.0 || y < 0.0 || x >= box.w || y >= box.h { return false }
+    let under = s.pane.canvas.cards[n].reader.under(x, y, s.look.scaled(z)) ?? return false
+    let own = s.pane.canvas.cards[n].src.clone()
+    let src = if what is .Text { text } { text.clone() } else { own }
+    match under {
+        .Link { link, from, spot } => match link {
+            .Web { url } => { s.errands.url = url }
+            .Note { target } => {
+                let t = index.split_target(target)
+                if s.lib.path_for(t.name, from) is .Some(path) && !vault.is_picture(path) { s.open(path, t.part, false) }
+            }
+            .Missing => { if linked_name(src, spot) is .Some(name) { s.jobs.push(.Grow { from, name, spot: .None }) } else { s.notice = "This address is not opened from a note." } }
+            .None => ()
+        }
+        .Tick { start } => {
+            if !s.may_edit {
+                s.notice = "This vault is open for reading only."
+                return true
+            }
+            let task = note.task_at(src, note.line_around(src, start).0) ?? return false
+            if what is .File { path, .. } {
+                s.shelf.ticks.push(CardTick { path: path.clone(), raw: task.raw.clone(), start: task.start })
+                return true
+            }
+            let i = s.draft_at(s.path()) ?? return true
+            if s.drafts[i].needs_care() { return true }
+            let said = index.apply(src, ticked(task, s.days.today, note.break_of(src)))
+            s.change_canvas(s.pane.canvas.board.say(n, said))
+            s.tell_odd_rule(task)
+        }
+    }
+    true
+}
+
+/// A tick as a click in a note makes it: only the letter changes, but a task that comes again gets its next one.
+priv fn ticked(t: note.Task, today: i64, eol: str) -> Vec<index.Edit> {
+    if !t.signs.repeats.is_empty() && today > 0 { return [index.Edit { from: p.from, to: p.to, text: p.text.clone() } for p in t.turn(today, eol)] }
+    let on = t.raw.byte(t.mark - t.start) != ' '
+    [index.Edit { from: t.mark, to: t.mark + 1, text: if on { " " } else { "x" } }]
+}
+
+/// Ticks in the notes what was ticked in cards, and shows the card that a search led to.
+fn State.tend_shelf(mut s: State) needs { vault.Files } {
+    let ticks: Vec<CardTick> = []
+    std.mem.swap(mut ticks, mut s.shelf.ticks)
+    for t in move ticks {
+        let .Some(i) = s.fresh_draft(t.path) else {
+            s.notice = "${file_title(t.path)} cannot be changed now. Open it to see why."
+            continue
+        }
+        let before = s.drafts[i].doc.to_str()
+        let .Some(task) = note.find_task(before, t.raw, t.start) else {
+            s.notice = "This task changed in the meantime, so it was left alone."
+            continue
+        }
+        let edits = ticked(task, s.days.today, s.drafts[i].line_break())
+        s.drafts[i].change(edits)
+        s.changed_draft(i)
+        s.may_go_back(Swept { notes: [Followed { path: t.path.clone(), after: s.drafts[i].doc.to_str(), back: index.back(before, edits) }] })
+        s.notice = keys("Changed in ${file_title(t.path)}. Ctrl+Z takes it back.")
+        s.tell_odd_rule(task)
+    }
+    let .Some((path, byte)) = s.shelf.goal.clone() else { return }
+    if s.path() != path {
+        s.shelf.goal = .None
+        return
+    }
+    if !(s.pane.sheet() is .Canvas) || !s.pane.canvas.ready || s.pane.wanted is .Some(_) { return }
+    s.shelf.goal = .None
+    let place = canvas.place_at(s.pane.canvas.board.words().1, byte) ?? return
+    if place.edge {
+        let e = place.at
+        s.pane.canvas.chosen = []
+        s.pane.canvas.line = .Some(e)
+        let mid = s.pane.canvas.board.curve(s.pane.canvas.board.edges[e]).at(0.5)
+        s.pane.canvas.cam = Camera { x: mid.x, y: mid.y, scale: std.num.max(s.pane.canvas.cam.scale, 0.8) }
+    } else {
+        let n = place.at
+        s.pane.canvas.chosen = [n]
+        s.pane.canvas.line = .None
+        let at = s.pane.canvas.board.nodes[n].at
+        let (w, _) = s.canvas_room(s.right)
+        s.pane.canvas.cam = Camera { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0, scale: std.num.clamp((w - 24.0) / at.w, 0.3, 1.0) }
+        s.reveal_area(at)
+    }
+    s.pane.canvas.fit = false
+}
+
+/// The words of a canvas. One that is damaged has none, and is found by its name.
+priv fn board_words(src: str) -> (str, Vec<canvas.Place>) { match canvas.read(src) { .Ok(b) => b.words(), .Err(_) => ("", []) } }
+
+/// Looks again at which canvases there are.
+fn State.check_shelf(mut s: State) { s.shelf.unread = s.shelf.books.keep([p.clone() for p in s.lib.others if sheet_of(p) is .Canvas]) }
+
+/// Reads canvases that are not known yet, a part of them for each frame. True when there are more.
+fn State.read_shelf(mut s: State) -> bool needs { vault.Files } {
+    let size: u64 = 0
+    while size < READ_AT_ONCE && !s.shelf.unread.is_empty() {
+        let path = s.shelf.unread[s.shelf.unread.len() - 1].clone()
+        s.shelf.unread.truncate(s.shelf.unread.len() - 1)
+        let src = match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" }
+        size += src.len() + 1000
+        let (text, _) = board_words(src)
+        s.shelf.books.add(path, text, note.tags_of(text, 0))
+        s.find.stale = true
+    }
+    !s.shelf.unread.is_empty()
+}
+
+/// What was typed in open canvases counts as well.
+fn State.sync_shelf(mut s: State) {
+    for d in s.drafts {
+        if d.card is .Some(_) || !(sheet_of(d.path) is .Canvas) { continue }
+        let (text, _) = board_words(d.doc.to_str())
+        if s.shelf.books.has(d.path, text) is .Some(same) && !same { s.shelf.books.put(d.path, text, note.tags_of(text, 0)) }
+    }
+}
+
+fn State.close_shelf(mut s: State) {
+    s.shelf.books.close()
+    s.shelf.unread = []
+}
+
+/// Notes and canvases that match, in the order of the search. Lines of a canvas have no number.
+fn State.search_all(s: State, q: index.Query) -> Vec<index.Hit> {
+    let all = s.books.search(q)
+    let more = s.shelf.books.search(q)
+    if more.is_empty() { return all }
+    for h in more { all.push(without_numbers(h)) }
+    all.sort_by { a, b =>
+        if a.named != b.named { if a.named { std.Ordering.Less } else { std.Ordering.Greater } }
+        else if a.total != b.total { std.Ord.cmp(b.total, a.total) } else { std.Ord.cmp(a.path, b.path) }
+    }
+    all.truncate(60)
+    all
+}
+
+priv fn without_numbers(h: index.Hit) -> index.Hit { index.Hit { lines: [index.HitLine { line: 0, ..l.clone() } for l in h.lines], ..h.clone() } }
+
+/// The canvases that show the note at `path`, or link to it in a card.
+fn State.boards_to(s: State, path: str) -> Vec<index.Hit> { [without_numbers(h) for h in s.shelf.books.links_to(s.lib.index, path)] }
+
+/// Leads to the card that holds byte `at` of the words of a canvas. False when `path` is no canvas.
+fn State.aim_at_card(mut s: State, path: str, at: u64) -> bool {
+    if !(sheet_of(path) is .Canvas) { return false }
+    s.shelf.goal = .Some((path.clone(), at))
+    true
+}

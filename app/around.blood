@@ -165,6 +165,7 @@ priv fn State.open_hit(mut s: State, part: u64, hit: u64, line: u64, tab: bool) 
     s.open(h.path, "", tab)
     if line >= h.lines.len() { return }
     let l = h.lines[line].clone()
+    if s.aim_at_card(h.path, l.at) { return }
     let long = if l.marks.is_empty() { 0 } else { l.marks[0].1 - l.marks[0].0 }
     s.pane.wanted = .Some(Goal { path: h.path, found: .Some((l.at, l.at + long)) })
 }
@@ -228,6 +229,7 @@ pub fn State.run_around(mut s: State) -> bool needs { vault.Files, Ruler } {
     s.sync_books()
     if s.around.tab is .Tags { s.around.tags = s.books.tag_tree() } else if !path.is_empty() {
         s.around.back = s.books.links_to(s.lib.index, path)
+        for h in s.boards_to(path) { s.around.back.push(h.clone()) }
         s.around.said = s.books.mentions(path, s.aliases())
         s.around.ways = s.books.ways_from(s.lib.index, s.lib.notes, path)
     }
