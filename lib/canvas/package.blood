@@ -1,0 +1,7 @@
+/// Reads Obsidian's canvas files (JSON Canvas 1.0), and says which bytes a change replaces. It touches no files.
+Package {
+    name: "canvas"
+    version: "0.1.0"
+    deps: [Dep { name: "index" }]
+    caps: []
+}

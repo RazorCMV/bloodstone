@@ -1,0 +1,194 @@
+/// What a canvas holds: cards, groups, and the lines between them. https://jsoncanvas.org/spec/1.0
+namespace canvas
+
+@derive(Copy, Eq, Show)
+pub enum Side { Top, Right, Bottom, Left }
+
+/// One of the six named colours, from 0, or one of its own.
+@derive(Copy, Eq, Show)
+pub enum Color { Preset { n: u64 }, Own { rgb: u32 } }
+
+@derive(Eq, Show)
+pub enum What {
+    Text { text: str }
+    /// `part` is a heading or a block, with its `#`.
+    File { path: str, part: str }
+    Link { url: str }
+    Group { label: str, picture: str }
+    /// A kind this program does not know. It keeps its place and all it says.
+    Other { name: str }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Area { x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+@derive(Eq, Show)
+pub struct Node { id: str, what: What, at: Area, color: Option<Color> = .None, item: u64 }
+
+/// A line from node `from` to node `to`, both places in `Board.nodes`.
+@derive(Eq, Show)
+pub struct Edge {
+    id: str
+    from: u64
+    to: u64
+    from_side: Option<Side> = .None
+    to_side: Option<Side> = .None
+    from_arrow: bool = false
+    to_arrow: bool = true
+    color: Option<Color> = .None
+    label: str = ""
+    item: u64
+}
+
+/// Nodes are in the order of the file: later ones lie on top.
+pub struct Board {
+    nodes: Vec<Node> = []
+    edges: Vec<Edge> = []
+    /// Nodes and lines that say too little to be drawn. They stay in the file.
+    left_out: u64 = 0
+    src: str = ""
+    root: Json = Json {}
+}
+
+pub fn Side.name(s: Side) -> str { match s { .Top => "top", .Right => "right", .Bottom => "bottom", .Left => "left" } }
+
+priv fn side_of(name: Option<str>) -> Option<Side> {
+    let n = name ?? return .None
+    match n { "top" => .Some(.Top), "right" => .Some(.Right), "bottom" => .Some(.Bottom), "left" => .Some(.Left), _ => .None }
+}
+
+/// `"1"` to `"6"`, `"#F80"` or `"#FF8800"`. Anything else is no colour.
+pub fn color_of(text: str) -> Option<Color> {
+    if text.len() == 1 && text.byte(0) >= '1' && text.byte(0) <= '6' { return .Some(.Preset { n: (text.byte(0) - '1').to_u64() }) }
+    if !text.starts_with("#") || (text.len() != 4 && text.len() != 7) { return .None }
+    let n: u32 = 0
+    for i in 1..text.len() {
+        let d = hex_of(text.byte(i)) ?? return .None
+        n = if text.len() == 4 { n * 256 + d * 17 } else { n * 16 + d }
+    }
+    .Some(.Own { rgb: n })
+}
+
+/// A colour as the file has it.
+pub fn Color.text(c: Color) -> str {
+    match c {
+        .Preset { n } => "${n + 1}"
+        .Own { rgb } => {
+            let out = "#"
+            for i in 0u32..6 { let n = ((rgb >> (20 - 4 * i)) & 15).to_u64(); out.push("0123456789ABCDEF"[n..n + 1].clone()) }
+            out
+        }
+    }
+}
+
+/// A list of the file, or nothing when it is missing. It is wrong when it is something else.
+priv fn list_in(root: Json, name: str) -> Result<Option<u64>, Trouble> {
+    let i = root.find(name) ?? return .Ok(.None)
+    if root.fields[i].value.kind is .List { .Ok(.Some(i)) } else { .Err(Trouble { line: 1, why: "Its \"$name\" are not a list." }) }
+}
+
+priv fn node_of(j: Json, item: u64) -> Option<Node> {
+    let id = j.text("id")?
+    let kind = j.text("type")?
+    let at = Area { x: j.number("x")?, y: j.number("y")?, w: j.number("width")?, h: j.number("height")? }
+    if at.w < 1.0 || at.h < 1.0 { return .None }
+    let what: What = match kind {
+        "text" => .Text { text: j.text("text")? }
+        "file" => .File { path: j.text("file")?, part: j.text("subpath") ?? "" }
+        "link" => .Link { url: j.text("url")? }
+        "group" => .Group { label: j.text("label") ?? "", picture: j.text("background") ?? "" }
+        _ => .Other { name: kind.clone() }
+    }
+    let color: Option<Color> = match j.text("color") { .Some(c) => color_of(c), .None => .None }
+    .Some(Node { id, what, at, color, item })
+}
+
+/// Reads a canvas. An empty file is an empty canvas, as in Obsidian.
+pub fn read(src: str) -> Result<Board, Trouble> {
+    if src.trim_view().is_empty() || src == "\u{feff}" { return .Ok(Board { src: src.clone() }) }
+    let root = match read_json(src) { .Ok(j) => move j, .Err(t) => return .Err(t) }
+    if !(root.kind is .Object) { return .Err(Trouble { line: 1, why: "It holds something else than a canvas." }) }
+    let b = Board { src: src.clone() }
+    let place: std.Map<str, u64> = std.Map.new()
+    match list_in(root, "nodes") {
+        .Err(t) => return .Err(t.clone())
+        .Ok(.None) => ()
+        .Ok(.Some(f)) => {
+            for i in 0..root.fields[f].value.items.len() {
+                match node_of(root.fields[f].value.items[i], i) {
+                    .Some(n) => {
+                        // Of two with one name, lines lead to the first.
+                        if !place.contains(n.id) { place.insert(n.id.clone(), b.nodes.len()) }
+                        b.nodes.push(move n)
+                    }
+                    .None => b.left_out += 1
+                }
+            }
+        }
+    }
+    match list_in(root, "edges") {
+        .Err(t) => return .Err(t.clone())
+        .Ok(.None) => ()
+        .Ok(.Some(f)) => {
+            for i in 0..root.fields[f].value.items.len() {
+                let edge = edge_of(root.fields[f].value.items[i], i, place)
+                if edge is .Some(e) { b.edges.push(e.clone()) } else { b.left_out += 1 }
+            }
+        }
+    }
+    b.root = move root
+    .Ok(move b)
+}
+
+priv fn edge_of(j: Json, item: u64, place: std.Map<str, u64>) -> Option<Edge> {
+    let from = place.lookup(j.text("fromNode")?)?
+    let to = place.lookup(j.text("toNode")?)?
+    .Some(Edge {
+        id: j.text("id") ?? "", from, to, item
+        from_side: side_of(j.text("fromSide")), to_side: side_of(j.text("toSide"))
+        from_arrow: j.text("fromEnd") == .Some("arrow"), to_arrow: j.text("toEnd") != .Some("none")
+        color: match j.text("color") { .Some(c) => color_of(c), .None => .None }
+        label: j.text("label") ?? ""
+    })
+}
+
+pub fn Node.is_group(n: Node) -> bool { n.what is .Group { .. } }
+
+pub fn Area.right(a: Area) -> f32 { a.x + a.w }
+pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
+pub fn Area.holds(a: Area, b: Area) -> bool { b.x >= a.x && b.y >= a.y && b.right() <= a.right() && b.bottom() <= a.bottom() }
+pub fn Area.has(a: Area, x: f32, y: f32) -> bool { x >= a.x && x <= a.right() && y >= a.y && y <= a.bottom() }
+
+/// The nodes that move with node `n`: what lies wholly in a group. `n` comes first.
+pub fn Board.with_inside(b: Board, n: u64) -> Vec<u64> {
+    let out = [n]
+    if !b.nodes[n].is_group() { return out }
+    for i in 0..b.nodes.len() {
+        // Of two groups on the same place, the later one lies in the earlier one.
+        if i != n && b.nodes[n].at.holds(b.nodes[i].at) && !(b.nodes[i].at == b.nodes[n].at && i < n && b.nodes[i].is_group()) { out.push(i) }
+    }
+    out
+}
+
+/// The room all nodes take, or nothing in an empty canvas.
+pub fn Board.bounds(b: Board) -> Option<Area> {
+    if b.nodes.is_empty() { return .None }
+    let (x, y, r, d) = (b.nodes[0].at.x, b.nodes[0].at.y, b.nodes[0].at.right(), b.nodes[0].at.bottom())
+    for n in b.nodes {
+        x = std.num.min(x, n.at.x)
+        y = std.num.min(y, n.at.y)
+        r = std.num.max(r, n.at.right())
+        d = std.num.max(d, n.at.bottom())
+    }
+    .Some(Area { x, y, w: r - x, h: d - y })
+}
+
+/// The files that the cards show, each once.
+pub fn Board.files(b: Board) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in b.nodes {
+        let path = match n.what { .File { path, .. } => path.clone(), .Group { picture, .. } => picture.clone(), _ => continue }
+        if !path.is_empty() && !out.contains(path) { out.push(path) }
+    }
+    out
+}

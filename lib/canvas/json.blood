@@ -1,0 +1,255 @@
+/// A JSON reader that remembers where every value stands, so that a change can leave all other bytes alone.
+namespace canvas
+
+/// Why a file cannot be read, and in which line.
+@derive(Eq, Show)
+pub struct Trouble { line: u64, why: str }
+
+@derive(Eq, Show)
+enum Kind { Object, List, Text { text: str }, Number { n: f64 }, Word }
+
+/// A value from byte `from` up to `to`, with what is in it.
+struct Json { from: u64 = 0, to: u64 = 0, kind: Kind = Kind.Word, fields: Vec<Field> = [], items: Vec<Json> = [] }
+
+/// `at` is where the name's first quotation mark stands.
+struct Field { name: str, at: u64, value: Json }
+
+/// Files nested deeper than this are damaged, or made to harm.
+const DEEPEST: u64 = 64
+
+priv struct Scan { src: str, at: u64 = 0, why: str = "" }
+
+/// Notes the first thing that is wrong.
+priv fn Scan.wrong<T>(mut s: Scan, why: str) -> Option<T> {
+    if s.why.is_empty() { s.why = why.clone() }
+    .None
+}
+
+priv fn Scan.peek(s: Scan) -> u8 { if s.at < s.src.len() { s.src.byte(s.at) } else { 0u8 } }
+
+priv fn Scan.blank(mut s: Scan) {
+    while s.at < s.src.len() {
+        let c = s.src.byte(s.at)
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' { return }
+        s.at += 1
+    }
+}
+
+fn hex_of(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u32()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a' + 10).to_u32()) } else if c >= 'A' && c <= 'F' { .Some((c - 'A' + 10).to_u32()) } else { .None }
+}
+
+/// The four digits after `\u`.
+priv fn Scan.four(mut s: Scan) -> Option<u32> {
+    if s.at + 4 > s.src.len() { return s.wrong("A letter's number ends too early.") }
+    let n: u32 = 0
+    for i in 0..4 {
+        let d = hex_of(s.src.byte(s.at + i)) ?? return s.wrong("A letter's number is not a number.")
+        n = n * 16 + d
+    }
+    s.at += 4
+    .Some(n)
+}
+
+priv fn put_char(mut out: Vec<u8>, c: u32) {
+    if c < 0x80 { out.push(c.to_u8()) }
+    else if c < 0x800 {
+        out.push((0xc0 | (c >> 6)).to_u8())
+        out.push((0x80 | (c & 63)).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xe0 | (c >> 12)).to_u8())
+        out.push((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push((0x80 | (c & 63)).to_u8())
+    } else {
+        out.push((0xf0 | (c >> 18)).to_u8())
+        out.push((0x80 | ((c >> 12) & 63)).to_u8())
+        out.push((0x80 | ((c >> 6) & 63)).to_u8())
+        out.push((0x80 | (c & 63)).to_u8())
+    }
+}
+
+/// A letter given by its number. Letters beyond the first 65,536 come in two halves; half a letter becomes a sign for that.
+priv fn Scan.numbered(mut s: Scan) -> Option<u32> {
+    let c = s.four()?
+    if c < 0xd800 || c > 0xdfff { return .Some(c) }
+    if c < 0xdc00 && s.at + 6 <= s.src.len() && s.src.byte(s.at) == '\\' && s.src.byte(s.at + 1) == 'u' {
+        let back = s.at
+        s.at += 2
+        let low = s.four()?
+        if low >= 0xdc00 && low <= 0xdfff { return .Some(0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00)) }
+        s.at = back
+    }
+    .Some(0xfffd)
+}
+
+priv fn Scan.text(mut s: Scan) -> Option<str> {
+    if s.peek() != '"' { return s.wrong("A name or text in quotation marks is missing.") }
+    s.at += 1
+    let out: Vec<u8> = []
+    while s.at < s.src.len() {
+        let c = s.src.byte(s.at)
+        s.at += 1
+        if c == '"' { return try { .Some(std.text.from_utf8(out)?) } catch { std.Malformed { .. } => s.wrong("A text has letters that do not exist.") } }
+        if c < 32 { return s.wrong("A text runs over the end of its line.") }
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        let e = s.peek()
+        s.at += 1
+        match e {
+            'n' => out.push(10u8)
+            't' => out.push(9u8)
+            'r' => out.push(13u8)
+            'b' => out.push(8u8)
+            'f' => out.push(12u8)
+            '"' | '\\' | '/' => out.push(e)
+            'u' => {
+                let c = s.numbered()?
+                put_char(mut out, c)
+            }
+            _ => return s.wrong("A text has a sign after \\ that means nothing.")
+        }
+    }
+    s.wrong("A text never ends.")
+}
+
+priv fn Scan.number(mut s: Scan) -> Option<f64> {
+    let from = s.at
+    while s.at < s.src.len() {
+        let c = s.src.byte(s.at)
+        if !(std.text.is_ascii_digit(c) || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') { break }
+        s.at += 1
+    }
+    if s.at == from { return s.wrong("Something here is not JSON.") }
+    try { .Some(std.num.parse_f64(s.src[from..s.at].clone())?) } catch { std.Malformed { .. } => s.wrong("A number is not written as one.") }
+}
+
+priv fn Scan.value(mut s: Scan, depth: u64) -> Option<Json> {
+    if depth > DEEPEST { return s.wrong("It is nested too deeply.") }
+    s.blank()
+    let out = Json { from: s.at }
+    match s.peek() {
+        '{' => {
+            out.kind = .Object
+            s.at += 1
+            s.blank()
+            while s.peek() != '}' {
+                if !out.fields.is_empty() {
+                    if s.peek() != ',' { return s.wrong("A comma or } is missing.") }
+                    s.at += 1
+                    s.blank()
+                }
+                let at = s.at
+                let name = s.text()?
+                s.blank()
+                if s.peek() != ':' { return s.wrong("A colon is missing after \"$name\".") }
+                s.at += 1
+                let value = s.value(depth + 1)?
+                out.fields.push(Field { name, at, value: move value })
+                s.blank()
+            }
+            s.at += 1
+        }
+        '[' => {
+            out.kind = .List
+            s.at += 1
+            s.blank()
+            while s.peek() != ']' {
+                if !out.items.is_empty() {
+                    if s.peek() != ',' { return s.wrong("A comma or ] is missing.") }
+                    s.at += 1
+                }
+                let item = s.value(depth + 1)?
+                out.items.push(move item)
+                s.blank()
+            }
+            s.at += 1
+        }
+        '"' => { let text = s.text()?; out.kind = .Text { text } }
+        't' | 'f' | 'n' => {
+            let word = ""
+            for w in ["true", "false", "null"] { if s.src[s.at..].starts_with(w) { word = w.clone() } }
+            if word.is_empty() { return s.wrong("Something here is not JSON.") }
+            s.at += word.len()
+        }
+        _ => { let n = s.number()?; out.kind = .Number { n } }
+    }
+    out.to = s.at
+    .Some(move out)
+}
+
+fn read_json(src: str) -> Result<Json, Trouble> {
+    let s = Scan { src: src.clone() }
+    // A mark at the start says which letters the file uses.
+    if src.starts_with("\u{feff}") { s.at = 3 }
+    let got = s.value(0)
+    if got is .Some(_) {
+        s.blank()
+        if s.at < src.len() {
+            got = .None
+            s.why = "There is more after its end."
+        }
+    }
+    match move got {
+        .Some(j) => .Ok(move j)
+        .None => {
+            let line: u64 = 1
+            for i in 0..std.num.min(s.at, src.len()) { if src.byte(i) == '\n' { line += 1 } }
+            .Err(Trouble { line, why: if s.at >= src.len() { "The file ends too early." } else { s.why.clone() } })
+        }
+    }
+}
+
+/// The place of a field. Of two with one name the last one counts, as in other programs.
+fn Json.find(j: Json, name: str) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..j.fields.len() { if j.fields[i].name == name { at = .Some(i) } }
+    at
+}
+
+fn Json.text(j: Json, name: str) -> Option<str> {
+    let i = j.find(name) ?? return .None
+    match j.fields[i].value.kind { .Text { text } => .Some(text.clone()), _ => .None }
+}
+
+fn Json.number(j: Json, name: str) -> Option<f32> {
+    let i = j.find(name) ?? return .None
+    match j.fields[i].value.kind {
+        // Farther away nothing could be drawn or clicked.
+        .Number { n } => if n > -FARTHEST && n < FARTHEST { .Some(n.to_f32()) } else { .None }
+        _ => .None
+    }
+}
+
+const FARTHEST: f64 = 1_000_000.0
+
+/// A text as JSON, written as JavaScript would.
+pub fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 32 && c != '"' && c != '\\' { continue }
+        out.push_str(text[from..i].clone())
+        from = i + 1
+        match c {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            10 => out.push_str("\\n")
+            13 => out.push_str("\\r")
+            9 => out.push_str("\\t")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            _ => {
+                let (a, b) = ((c / 16).to_u64(), (c % 16).to_u64())
+                out.push_str("\\u00${"0123456789abcdef"[a..a + 1]}${"0123456789abcdef"[b..b + 1]}")
+            }
+        }
+    }
+    out.push_str(text[from..].clone())
+    out.push_byte('"')
+    // It was put together from whole letters.
+    try { out.to_str()? } catch { std.Malformed { .. } => "\"\"" }
+}

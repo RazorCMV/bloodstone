@@ -1,0 +1,68 @@
+/// The way a line takes from one card to another.
+namespace canvas
+
+@derive(Copy, Eq, Show)
+pub struct Spot { x: f32 = 0.0, y: f32 = 0.0 }
+
+/// A curve from `a` to `b`, pulled towards `p` and `q`.
+@derive(Copy, Eq, Show)
+pub struct Curve { a: Spot, p: Spot, q: Spot, b: Spot, start: Side, end: Side }
+
+/// The middle of a side.
+pub fn Area.side(a: Area, s: Side) -> Spot {
+    match s {
+        .Top => Spot { x: a.x + a.w / 2.0, y: a.y }
+        .Right => Spot { x: a.right(), y: a.y + a.h / 2.0 }
+        .Bottom => Spot { x: a.x + a.w / 2.0, y: a.bottom() }
+        .Left => Spot { x: a.x, y: a.y + a.h / 2.0 }
+    }
+}
+
+/// The direction away from the card.
+pub fn Side.out(s: Side) -> Spot {
+    match s { .Top => Spot { y: -1.0 }, .Right => Spot { x: 1.0 }, .Bottom => Spot { y: 1.0 }, .Left => Spot { x: -1.0 } }
+}
+
+/// The side of `a` that looks at the middle of `b`.
+pub fn facing(a: Area, b: Area) -> Side {
+    let (dx, dy) = (b.x + b.w / 2.0 - a.x - a.w / 2.0, b.y + b.h / 2.0 - a.y - a.h / 2.0)
+    // Seen from a wide card, most things are above or below it.
+    if std.f32.abs(dx) * a.h > std.f32.abs(dy) * a.w { if dx > 0.0 { .Right } else { .Left } } else if dy > 0.0 { .Bottom } else { .Top }
+}
+
+/// The curve between two places, each on a side of a card.
+pub fn curve_between(a: Spot, start: Side, b: Spot, end: Side) -> Curve {
+    let far = std.f32.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
+    let pull = std.num.clamp(far * 0.4, 30.0, 240.0)
+    let (u, w) = (start.out(), end.out())
+    Curve { a, b, start, end, p: Spot { x: a.x + u.x * pull, y: a.y + u.y * pull }, q: Spot { x: b.x + w.x * pull, y: b.y + w.y * pull } }
+}
+
+pub fn Board.curve(b: Board, e: Edge) -> Curve {
+    let (f, t) = (b.nodes[e.from].at, b.nodes[e.to].at)
+    let (s, d) = (e.from_side ?? facing(f, t), e.to_side ?? facing(t, f))
+    curve_between(f.side(s), s, t.side(d), d)
+}
+
+/// The place at share `t` of the way.
+pub fn Curve.at(c: Curve, t: f32) -> Spot {
+    let u = 1.0 - t
+    let (i, j, k, l) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+    Spot { x: i * c.a.x + j * c.p.x + k * c.q.x + l * c.b.x, y: i * c.a.y + j * c.p.y + k * c.q.y + l * c.b.y }
+}
+
+/// How far a place is from the curve, nearly.
+pub fn Curve.far(c: Curve, x: f32, y: f32) -> f32 {
+    let best: f32 = FARTHEST.to_f32()
+    let last = c.a
+    for i in 1..25 {
+        let next = c.at(i.to_f32() / 24.0)
+        let (dx, dy) = (next.x - last.x, next.y - last.y)
+        let long = dx * dx + dy * dy
+        let t = if long < 0.0001 { 0.0 } else { std.num.clamp(((x - last.x) * dx + (y - last.y) * dy) / long, 0.0, 1.0) }
+        let (ex, ey) = (last.x + dx * t - x, last.y + dy * t - y)
+        best = std.num.min(best, std.f32.sqrt(ex * ex + ey * ey))
+        last = next
+    }
+    best
+}
