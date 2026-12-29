@@ -1,0 +1,84 @@
+namespace eyes
+
+/// A reader made of a few lines of Python: it answers in capital letters, and some words make it do something else.
+const FAKE: str = r#"
+import sys, struct, time, os
+r = sys.stdin.buffer; w = sys.stdout.buffer
+def say(k, t): w.write(k + struct.pack("<I", len(t)) + t); w.flush()
+while True:
+    h = r.read(9)
+    if len(h) < 9: break
+    b = r.read(struct.unpack("<Q", h[1:])[0])
+    if b == b"die": os._exit(9)
+    if b == b"none": os._exit(3)
+    if b == b"hang": time.sleep(60)
+    if b == b"lie": w.write(b"t\xff\xff\xff\xff"); w.flush(); time.sleep(60)
+    if b == b"more": w.write(b"t\x01\0\0\0abc"); w.flush(); time.sleep(60)
+    if b == b"half": w.write(b"t\x05\0\0\0ab"); w.flush(); os._exit(0)
+    if b == b"bad": say(b"n", b"")
+    elif b == b"odd": say(b"t", b"a\xff\xc3")
+    elif b == b"who": say(b"t", str(os.getpid()).encode())
+    elif b[:3] == b"big": say(b"t", b"x" * len(b))
+    else: say(b"t", h[:1] + b" " + b.upper())
+"#
+
+priv fn fake() -> Reader { Reader { program: "/usr/bin/env", args: ["python3", "-c", FAKE] } }
+
+priv fn words(a: Answer) -> str { match a { .Text { text } => text.clone(), .Unreadable => "unreadable", .NoReader => "no reader", .Stopped => "stopped" } }
+
+priv fn ask(mut e: Eyes, what: str, ends: std.sync.Channel<u64>, most_ms: u64 = 10_000) -> str needs { std.sys.Process, std.sys.Clock } {
+    words(e.read(std.bytes.of_str(what).view_of(), false, false, ends, most_ms))
+}
+
+test "one reader answers one file after another" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(fake())
+        assert ask(mut e, "bean", ends) == "I BEAN" && ask(mut e, "", ends) == "I "
+        assert words(e.read(std.bytes.of_str("pea").view_of(), true, false, ends)) == "P PEA"
+        assert words(e.read(std.bytes.of_str("pea").view_of(), true, true, ends)) == "p PEA"
+        let who = ask(mut e, "who", ends)
+        assert ask(mut e, "bad", ends) == "unreadable"
+        assert ask(mut e, "odd", ends).starts_with("a") && ask(mut e, "who", ends) == who
+        // More than fits into a pipe, in both directions.
+        let big = "big${std.text.repeat("y", 900_000)}"
+        assert ask(mut e, big, ends).len() == 900_003
+        e.rest()
+        assert ask(mut e, "who", ends) != who
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "a file that breaks or holds up the reader costs only itself" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(fake())
+        for bad in ["die", "half", "lie", "more"] {
+            assert ask(mut e, bad, ends) == "unreadable"
+            assert ask(mut e, "bean", ends) == "I BEAN"
+        }
+        assert ask(mut e, "hang", ends, 300) == "unreadable" && ask(mut e, "bean", ends) == "I BEAN"
+        assert ask(mut e, "none", ends) == "no reader"
+        ends.close()
+        assert ask(mut e, "bean", ends) == "stopped"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "without a reader there is a plain answer" {
+    provide { std.sys.Host } {
+        let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+        let e = open(Reader { program: "/no/such/program", args: [] })
+        assert ask(mut e, "bean", ends) == "no reader"
+        (move e).close()
+        ends.release()
+    }
+}
+
+test "what was kept comes back, and a damaged file is as good as none" {
+    let k = Known { seen: [Seen { path: "a \"b\".png", size: 3, changed: -5, text: "Grüße\n\u{c}\n🌱" }] }
+    assert read_known(std.json.encode(k)) == k
+    for bad in ["", "{", "[]", "{\"version\":2,\"seen\":[]}", "{\"seen\":[{\"path\":1}]}"] { assert read_known(bad).seen.is_empty() }
+}

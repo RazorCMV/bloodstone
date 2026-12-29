@@ -19,6 +19,7 @@ in this repository. This port adds:
 
 - the Mac app: vault picker, reopening the last vault, room for the window buttons, Cmd keys, and packaging
 - pasted pictures, opening links, and the agent socket on macOS
+- search in the text of pictures and PDFs, copying text out of a picture, and notes in Spotlight if you want them there
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
 - Obsidian's bases as tables, cards and lists, and canvases you can edit
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
@@ -57,7 +58,9 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
 - Ticking a repeating task does not make the next one. Lanes of a board cannot be added or renamed on the board itself.
-- Bases have no map view and no `html()` or `icon()`. Links and tasks inside canvas cards cannot be clicked, and search and the graph see notes only.
+- Bases have no map view and no `html()` or `icon()`. Links and tasks inside canvas cards cannot be clicked, and search and the graph do not see canvases or bases.
+- Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread.
+- Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
@@ -144,6 +147,11 @@ text("In", years, "years")
 
 - `Cmd+Shift+F` searches the text of every note and opens the result at the matching line.
 - All words must match; `"exact words"` must stay together; `path:folder` and `tag:name` narrow the search.
+- On a Mac the search also finds words in pictures and PDFs, with the page. A picture opens in the note that shows it, and a PDF in its own app. The Mac reads
+  them by itself, in the background from the first search on, and what it read stays in `~/.local/state/bloodstone/`.
+- **Copy text** shows on a picture under the pointer, and is in the command palette too.
+- **Show my notes in Spotlight** (command palette, off until you turn it on) puts one vault's notes into this Mac's own search. A click there
+  opens the note. **Take my notes out of Spotlight** removes them.
 - `Cmd+O` opens a note by part of its name.
 - `Cmd+F` finds words in the open note, and `Cmd+H` finds and replaces.
 - `Cmd+Shift+H` replaces words in all notes. Every change is shown first and can be left out, and `Cmd+Z` takes all of them back.

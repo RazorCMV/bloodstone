@@ -254,6 +254,8 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     let s = start(args, saved, mut sh)
     s.sections = args.sections
     s.more.past.place = backup_place(args.root) ?? ""
+    s.sight.on = on_mac()
+    s.spot.may = on_mac()
     s.tell_time()
     // Late enough that everything has finished appearing.
     s.now = 10_000_000_000
@@ -296,6 +298,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
     provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
     for _ in 0..3 {
+        see_now(mut s, sight_place(args.root, .None))
         while ready(mut s, sh) {}
         load_pictures_now(mut s, mut sh)
     }
@@ -319,7 +322,7 @@ priv fn decode_pictures(jobs: std.sync.Channel<str>, done: std.sync.Channel<Deco
     }
 }
 
-priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap, Native } {
+priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, std.sys.Unix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, std.tasks.Tasks, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap, Native, SpotClicks, SpotIndex } {
     let name = state.name_for(args.root)
     let saved = sized(args, state.load(name))
     let from = std.perf.now_ns()
@@ -333,6 +336,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     s.graph.maps.place = graphify_place(args.root)
     s.more.past.place = backup_place(args.root) ?? ""
     s.may_switch = program_path() is .Some(exe) && bundle_of(exe) is .Some(_)
+    let shelf = state_folder(args.root)
+    let sight = sight_place(args.root, shelf)
+    s.sight.on = on_mac()
+    s.spot.may = on_mac() && s.may_switch && shelf is .Some(_)
+    if s.spot.may { s.spot.asks.push(.Start) }
     let jobs: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     let done: std.sync.Channel<Decoded> = std.sync.Channel.unbounded<Decoded>()
     let changes: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
@@ -343,6 +351,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     let calls: std.sync.Channel<bridge.Call> = std.sync.Channel.unbounded<bridge.Call>()
     let replies: std.sync.Channel<bridge.Reply> = std.sync.Channel.unbounded<bridge.Reply>()
     let line = Workers {
+        sights: std.sync.Channel.unbounded<SightAsk>(), sight_ends: std.sync.Channel.unbounded<u64>(), sighted: std.sync.Channel.unbounded<SightSaid>()
+        spots: std.sync.Channel.unbounded<SpotAsk>(), spotted: std.sync.Channel.unbounded<SpotSaid>()
         runs: std.sync.Channel.unbounded<runner.Job>(), stops: std.sync.Channel.unbounded<u64>(), news: std.sync.Channel.unbounded<runner.News>()
         webs: std.sync.Channel.unbounded<GraphJob>(), placed: std.sync.Channel.unbounded<GraphDone>()
         maps: std.sync.Channel.unbounded<graphify.Job>(), map_ends: std.sync.Channel.unbounded<u64>(), mapped: std.sync.Channel.unbounded<graphify.News>()
@@ -366,8 +376,13 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let clerk = fork { serve_git(line.gits, line.said) }
         let keeper = fork { serve_past(line.pasts, line.found) }
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
+        let seer = fork { serve_sight(line.sights, line.sight_ends, line.sighted, sight) }
+        let teller = fork { if shelf is .Some(folder) { provide { state.Shelf.Disk(folder), SpotStore.Mac } { serve_spotlight(line.spots, line.spotted, root) } } }
         let ear = fork { hear_agents(socket, calls, replies) }
         provide { export.Outbox.Disk(export_folder()) } { run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line) }
+        line.sight_ends.close()
+        line.sights.close()
+        line.spots.close()
         line.stops.close()
         line.runs.close()
         line.gits.close()
@@ -377,6 +392,8 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         line.map_ends.close()
         line.maps.close()
         guide.join_ok()
+        seer.join_ok()
+        teller.join_ok()
         mapper.join_ok()
         hand.join_ok()
         clerk.join_ok()
@@ -402,6 +419,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
     saved_ones.release()
     scripts.release()
     shown.release()
+    line.sights.release()
+    line.sight_ends.release()
+    line.sighted.release()
+    line.spots.release()
+    line.spotted.release()
     line.runs.release()
     line.stops.release()
     line.news.release()
@@ -423,6 +445,11 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
 
 /// The threads for running code blocks and for git.
 priv struct Workers {
+    sights: std.sync.Channel<SightAsk>
+    sight_ends: std.sync.Channel<u64>
+    sighted: std.sync.Channel<SightSaid>
+    spots: std.sync.Channel<SpotAsk>
+    spotted: std.sync.Channel<SpotSaid>
     runs: std.sync.Channel<runner.Job>
     stops: std.sync.Channel<u64>
     news: std.sync.Channel<runner.News>
@@ -439,7 +466,7 @@ priv struct Workers {
     said: std.sync.Channel<GitSaid>
 }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native, SpotClicks, SpotIndex } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = ui.Scene.new<Msg>(s.width, s.height)
@@ -503,6 +530,19 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             s.hear_past(move a)
             w.invalidate()
         }
+        while line.sighted.try_recv() is .Ok(a) {
+            s.hear_sight(move a)
+            w.invalidate()
+        }
+        while line.spotted.try_recv() is .Ok(a) {
+            s.hear_spotlight(a)
+            w.invalidate()
+        }
+        if s.spot.may && spotlight_click() is .Some(id) {
+            if s.follow_click(id) is .Some(other) && spotlight_root(other.0) is .Some(folder) && program_path() is .Some(exe) && bundle_of(exe) is .Some(app) { Browser.open_note(app, folder, other.1) }
+            w.invalidate()
+        }
+        s.tend_spotlight()
         while line.said.try_recv() is .Ok(a) {
             s.hear_git(move a)
             w.invalidate()
@@ -541,6 +581,9 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         std.mem.swap(mut webs, mut s.graph.jobs)
         for job in move webs { let _ = line.webs.send(move job) }
         for job in std.mem.take(mut s.graph.maps.jobs) { let _ = line.maps.send(job.clone()) }
+        for a in std.mem.take(mut s.sight.asks) { let _ = line.sights.send(a.clone()) }
+        for a in std.mem.take(mut s.spot.asks) { let _ = line.spots.send(a.clone()) }
+        if s.open_outside() { w.invalidate() }
         let asks: Vec<GitJob> = []
         std.mem.swap(mut asks, mut s.git.jobs)
         for job in move asks { let _ = line.gits.send(move job) }
@@ -660,6 +703,11 @@ fn graphify_place(root: str) -> Option<graphify.Place> needs { std.sys.Env } {
     .Some(graphify.Place { home: std.sys.Env.var_non_empty("HOME") ?? return .None, path: std.sys.Env.var_non_empty("PATH") ?? "", out: "$folder/graphify/${state.name_for(root)}" })
 }
 
+/// What reads the text in pictures: this program itself, in a process of its own.
+fn sight_place(root: str, folder: Option<str>) -> SightPlace needs { Native } {
+    SightPlace { root: root.clone(), reader: eyes.Reader { program: program_path() ?? "", args: [READ_PICTURES] }, folder: folder.clone() }
+}
+
 /// The folder with the file for the look. Checks run without a window, and must not touch the user's own look.
 priv fn look_folder(args: Args) -> Option<str> needs { std.sys.Env } {
     if args.plain { return .None }
@@ -683,8 +731,10 @@ priv fn own_folder() -> Option<str> needs { std.sys.Env } { state_folder("") }
 
 /// Exit codes: 0 done, 1 could not draw, 2 bad options.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, Heap, Native, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, Heap, Native, SpotClicks, SpotIndex, std.tasks.Tasks = std.tasks.PoolTasks } {
         keep_small()
+        // Only the app itself starts it like this.
+        if std.os.args() == [READ_PICTURES] { return Native.read_pictures().to_u8() }
         let args = match read_args(std.os.args()) {
             .Ok(a) => a
             .Err(why) => {
@@ -693,6 +743,7 @@ pub fn main() -> u8 {
             }
         }
         let app: Option<str> = if program_path() is .Some(exe) { bundle_of(exe) } else { .None }
+        if app is .Some(_) { SpotClicks.listen() }
         if app is .Some(_) && std.os.args().is_empty() {
             args.root = vault_from_dock() ?? return 0
             args.edit = true

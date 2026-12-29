@@ -1,0 +1,25 @@
+/// Which files of the vault may be handed to another program: pictures and PDFs, and only when they are what they are called.
+namespace vault
+
+pub fn is_pdf(path: str) -> bool { std.text.lower(path).ends_with(".pdf") }
+
+priv fn begins(b: [u8], what: str) -> bool { b.len >= what.len() && std.bytes.of_str(what).view_of() == b[0..what.len()] }
+
+/// Whether the bytes begin like a file with this name does. A drawing in SVG can hold scripts, so it is never among them.
+fn is_what_it_says(path: str, b: [u8]) -> bool {
+    let low = std.text.lower(path)
+    if low.ends_with(".pdf") { return begins(b, "%PDF-") }
+    if low.ends_with(".png") { return b.len > 8 && b[0] == 137 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return b.len > 3 && b[0] == 255 && b[1] == 216 && b[2] == 255 }
+    if low.ends_with(".gif") { return begins(b, "GIF8") }
+    if low.ends_with(".webp") { return b.len > 12 && begins(b, "RIFF") && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' }
+    low.ends_with(".bmp") && begins(b, "BM")
+}
+
+/// The real place of a picture or PDF that another program may open, or why it may not.
+pub fn for_outside(root: str, path: str) -> Result<str, str> needs { Files } {
+    let bytes = match read_picture(root, path) { .Ok(b) => b, .Err(why) => return .Err(why) }
+    let real = try { real_inside(root, path)? } catch { std.sys.IoError { .. } => return .Err("it no longer exists") }
+    // A link in the vault may have another ending than the file it leads to.
+    if is_what_it_says(path, bytes.view_of()) && is_what_it_says(real, bytes.view_of()) { .Ok(real) } else { .Err("it is not what its name says") }
+}

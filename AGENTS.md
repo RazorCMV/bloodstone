@@ -103,6 +103,11 @@
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
   date signs. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
+- **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
+  Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
+  through `vault.read_picture`, and only `vault.for_outside` says what another program may open.
+- **Spotlight:** `app/spotlight.blood` and `app/native/spotlight_mac.m`, off by default and only inside an app bundle. `spotlight-NAME.json` in the app's state says what was handed over.
+  Try it only with a scratch vault, a bundle identifier of its own and `--off-screen`, and turn it off afterwards. To look, a program must be signed with the same identifier.
 - **Tasks, month, boards:** `lib/note/tasks.blood` and `lib/note/board.blood` read them and return the smallest `Patch`es; `app/tasks.blood`,
   `app/calendar.blood` and `app/board.blood` show them and change notes only through a `Draft`. `State.run_days` does their work before a
   frame, and `State.days.today` is the day. `--show tasks|tasksdone|calendar|dragging|card|addcard`; a board needs only `--note "Summer board.md"`.

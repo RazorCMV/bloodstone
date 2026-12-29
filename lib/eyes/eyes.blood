@@ -1,0 +1,137 @@
+/// Text in pictures and PDFs. A second process of this program reads them (`app/native/reading_mac.m`), so the memory that
+/// takes is given back, and a file that hangs or breaks the reader does nothing to the app.
+namespace eyes
+
+/// What the reader is started with: this program and `--read-pictures`.
+@derive(Eq, Show)
+pub struct Reader { program: str, args: Vec<str> }
+
+pub enum Answer {
+    Text { text: str }
+    /// The file is damaged, locked, too large, or took too long.
+    Unreadable
+    /// There is no reader.
+    NoReader
+    /// The app closes.
+    Stopped
+}
+
+/// Longer than any file should take. The first one also waits for the system to load what reads it.
+pub const MOST_MS: u64 = 30_000
+
+/// The reader never says more than this about one file.
+const MOST_TEXT: u64 = 2_000_000
+
+/// The reader while it runs. It is started for the first file and must be closed.
+pub linear struct Eyes { reader: Reader, child: Option<std.sys.IoChild> }
+
+pub fn open(reader: Reader) -> Eyes { Eyes { reader: reader.clone(), child: .None } }
+
+pub fn Eyes.close(move e: Eyes) needs { std.sys.Process } {
+    let Eyes { child, .. } = move e
+    match move child { .Some(c) => (move c).abort(), .None => () }
+}
+
+/// Ends the reader, and with it gives back its memory. The next file starts it again.
+pub fn Eyes.rest(mut e: Eyes) needs { std.sys.Process } {
+    let was: Option<std.sys.IoChild> = .None
+    std.mem.swap(mut was, mut e.child)
+    match move was { .Some(c) => (move c).abort(), .None => () }
+}
+
+priv fn start(r: Reader) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let c = std.sys.command(r.program)
+    for a in r.args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, "/")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    try { .Some(std.sys.spawn_io(c, options)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+/// What came of one file, and whether the reader can go on with the next.
+priv struct Said { answer: Answer, whole: bool = false, broke: bool = false }
+
+/// Reads one file. With `urgent`, somebody waits for it. When `ends` closes, it stops at once.
+pub fn Eyes.read(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64 = MOST_MS) -> Answer needs { std.sys.Process, std.sys.Clock } {
+    let used = e.child is .Some(_)
+    let said = e.ask(file, pdf, urgent, ends, most_ms)
+    // The system may have ended a reader that rested, so the file gets a new one before it is called unreadable.
+    if said.broke && used { said = e.ask(file, pdf, urgent, ends, most_ms) }
+    said.answer
+}
+
+priv fn Eyes.ask(mut e: Eyes, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+    let was: Option<std.sys.IoChild> = .None
+    std.mem.swap(mut was, mut e.child)
+    let c = match move was {
+        .Some(c) => move c
+        .None => match start(e.reader) { .Some(c) => move c, .None => return Said { answer: .NoReader } }
+    }
+    let said = talk(mut c, file, pdf, urgent, ends, most_ms)
+    // After anything but a whole answer nobody knows what it says next.
+    if said.whole {
+        let back: Option<std.sys.IoChild> = .Some(move c)
+        std.mem.swap(mut e.child, mut back)
+        match move back { .Some(old) => (move old).abort(), .None => () }
+    } else { (move c).abort() }
+    said
+}
+
+priv fn number(b: [u8], from: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..n { out = out * 256 + b[from + n - 1 - i].to_u64() }
+    out
+}
+
+/// Hands over the file and waits for the answer.
+priv fn talk(mut c: std.sys.IoChild, file: [u8], pdf: bool, urgent: bool, ends: std.sync.Channel<u64>, most_ms: u64) -> Said needs { std.sys.Process, std.sys.Clock } {
+    let until = std.sys.Clock.now() + most_ms * 1_000_000
+    let head = std.bytes.Bytes.new()
+    head.push_byte(if pdf { if urgent { 'p' } else { 'P' } } else if urgent { 'i' } else { 'I' })
+    head.push_u64_le(file.len)
+    // A reader that ended says why below.
+    let _ = try { c.write_all(head.view_of())? } catch { std.sys.IoError { .. } => () }
+    let _ = try { c.write_all(file)? } catch { std.sys.IoError { .. } => () }
+    let got = std.bytes.Bytes.new()
+    loop {
+        if ends.is_closed() { return Said { answer: .Stopped } }
+        if std.sys.Clock.now() >= until { return Said { answer: .Unreadable } }
+        let over = false
+        let n = try { c.read_stdout_within(mut got, 100_000_000)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .TimedOut) { over = true }
+                1
+            }
+        }
+        if n == 0 || over {
+            let exit = try { c.wait_within(1_000_000_000)? } catch { std.sys.IoError { .. } => .None }
+            // This is how it says that this system has nothing to read with.
+            if exit is .Some(.Code { code }) && (code == 3 || code == 127) { return Said { answer: .NoReader } }
+            return Said { answer: .Unreadable, broke: true }
+        }
+        let b = got.view_of()
+        if b.len < 5 { continue }
+        let len = number(b, 1, 4)
+        if len > MOST_TEXT || b.len > len + 5 { return Said { answer: .Unreadable } }
+        if b.len < len + 5 { continue }
+        if b[0] != 't' { return Said { answer: .Unreadable, whole: b[0] == 'n' } }
+        return Said { answer: .Text { text: std.text.from_utf8_lossy(b[5..b.len]) }, whole: true }
+    }
+}
+
+/// What is known about one file. It counts as long as the file has this size and time.
+@derive(Eq, Show, std.Json)
+pub struct Seen { path: str, size: u64, changed: i64, text: str = "" }
+
+/// Everything known about a vault, as it is kept between two starts.
+@derive(Eq, Show, std.Json)
+pub struct Known { version: u64 = 1, seen: Vec<Seen> = [] }
+
+/// No more files than this are read in one vault, and no more text is kept.
+pub const MOST_FILES: u64 = 5000
+pub const MOST_KEPT: u64 = 16 * 1024 * 1024
+
+/// What was kept, or nothing when it is damaged.
+pub fn read_known(text: str) -> Known {
+    let k = try { std.json.decode<Known>(text)? } catch { std.json.Bad { .. } => return Known {} }
+    if k.version != 1 { Known {} } else { k }
+}

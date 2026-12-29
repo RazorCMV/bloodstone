@@ -97,6 +97,9 @@ pub enum Msg {
     /// Changes in many notes at once.
     Sweep { act: SweepAct }
     Vault { act: VaultAct }
+    /// Text in pictures, and notes in Spotlight.
+    Sight { act: SightAct }
+    Spot { act: SpotAct }
     /// Shows or hides the properties of notes.
     Props
     /// Something done to the text. It waits until the next frame, because it may need to know where letters are.
@@ -202,6 +205,8 @@ pub struct State {
     /// The names on offer while a link is typed.
     names: Names = Names {}
     more: More = More {}
+    sight: Sight = Sight {}
+    spot: Spotlight = Spotlight {}
     git: Git = Git {}
     looks: Looks = Looks {}
     graph: Graph = Graph {}
@@ -911,6 +916,8 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         }
         .Sweep { act } => { if s.act_on_sweep(act) is .Some(id) { cmds.focus(id) } }
         .Vault { act } => { if s.act_on_vault(act) is .Some(id) { cmds.focus(id) } }
+        .Sight { act } => s.act_on_sight(act)
+        .Spot { act } => { if s.act_on_spotlight(act) { cmds.focus(ui.Id.none()) } }
         .FindPick { row } => s.pick_found(row)
         .FindEnter => {
             let row = s.find.chosen

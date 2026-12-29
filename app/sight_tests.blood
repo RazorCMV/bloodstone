@@ -1,0 +1,192 @@
+/// Text in pictures and PDFs, with a reader that is only a few lines of Python: a "picture" holds its own words.
+namespace bloodsidian
+
+const SIGHT_FAKE: str = r#"
+import sys, struct, os
+r = sys.stdin.buffer; w = sys.stdout.buffer
+while True:
+    h = r.read(9)
+    if len(h) < 9: break
+    b = r.read(struct.unpack("<Q", h[1:])[0])
+    if b == b"die": os._exit(9)
+    k = b"n" if b == b"bad" else b"t"
+    t = b"" if b == b"bad" else b.replace(b"PAGE", b"\n\f\n")
+    w.write(k + struct.pack("<I", len(t)) + t); w.flush()
+"#
+
+priv fn sight_fake(program: str = "/usr/bin/env") -> SightPlace { SightPlace { root: "/p", reader: eyes.Reader { program: program.clone(), args: ["python3", "-c", SIGHT_FAKE] }, folder: .Some("/state") } }
+
+priv fn sight_desk() -> State needs { std.sys.Fs, vault.Files } {
+    put("/p/Kiln.md", "# Kiln\n\nOne glaze.\n\n![[receipt.png]]\n\nEnd.\n")
+    put("/p/Plain.md", "No picture here.\n")
+    put("/p/receipt.png", "Hilltop Pottery\nStoneware glaze, 4 kg")
+    put("/p/files/lone.JPG", "Glaze on its own")
+    put("/p/files/manual.pdf", "Cover glazePAGEPreheat slowlyPAGEThe end")
+    for f in [("bad.png", "bad"), ("die.png", "die"), ("empty.png", ""), ("drawing.svg", "glaze"), ("glaze.png", "other words")] { put("/p/files/${f.0}", f.1) }
+    let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+    let s = State.new("/p", vault.list_all("/p"), move kind, 1200.0, 800.0)
+    s.sight.on = true
+    s
+}
+
+priv fn seek(mut s: State, words: str, place: SightPlace) needs { vault.Files, Ruler, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    s.find.on = true
+    s.find.text = words.clone()
+    s.find.stale = true
+    for _ in 0..3 {
+        while s.run_find() {}
+        see_now(mut s, place)
+    }
+    while s.run_find() {}
+}
+
+priv fn found_paths(s: State) -> Vec<str> { [h.path.clone() for h in s.find.hits] }
+
+test "a search finds pictures and PDFs by the words in them, below the notes" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+            let s = sight_desk()
+            seek(mut s, "glaze", sight_fake())
+            // Neither the name of a picture nor a drawing counts.
+            assert found_paths(s) == ["Kiln.md", "files/lone.JPG", "files/manual.pdf", "receipt.png"]
+            assert say_found_files(s.find.hits) == "1 note, 2 pictures and 1 PDF" && s.sight_summary("Four.") == "Four."
+            assert s.sight_sign("receipt.png") == .Some("picture in Kiln") && s.sight_sign("files/lone.JPG") == .Some("picture, opens in its own app") && s.sight_sign("Kiln.md") is .None
+            seek(mut s, "preheat", sight_fake())
+            assert s.find.hits.len() == 1 && s.find.hits[0].lines[0].line == 2 && sight_line("a.pdf", 2) == "p. 2" && sight_line("a.png", 0) == ""
+            seek(mut s, "path:files", sight_fake())
+            assert s.find.hits.is_empty()
+        }
+    }
+}
+
+test "a found picture opens the note that shows it, and other files open outside" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+            let s = sight_desk()
+            seek(mut s, "hilltop", sight_fake())
+            assert s.find.hits.len() == 1 && s.find.chosen == 1
+            s.pick_found(s.find.chosen)
+            assert s.path() == "Kiln.md" && !s.find.on && s.sight.opens.is_empty()
+            assert s.pane.wanted is .Some(g) && g.found is .Some((from, _)) && from >= 20
+            turn(mut s)
+            assert s.sight_target() == .Some("receipt.png")
+            seek(mut s, "preheat", sight_fake())
+            s.pick_found(1)
+            assert s.path() == "Kiln.md" && s.sight.opens == "files/manual.pdf"
+        }
+    }
+}
+
+test "what was read is kept outside the vault, and read again only after a change" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+            let s = sight_desk()
+            seek(mut s, "glaze", sight_fake())
+            // Now there is no reader, and everything is still known.
+            let gone = sight_fake("/no/such/program")
+            let again = sight_desk()
+            put("/p/files/new.png", "fresh glaze")
+            seek(mut again, "glaze", gone)
+            assert again.sight.trouble == "The text in pictures cannot be read here."
+            // After the next change it is tried again.
+            again.heard(["files/new.png"])
+            seek(mut again, "hilltop", sight_fake())
+            assert again.find.hits.len() == 1 && again.sight.trouble.is_empty()
+            let third = State.new("/p", vault.list_all("/p"), again.kind.clone(), 1200.0, 800.0)
+            third.sight.on = true
+            seek(mut third, "glaze", gone)
+            assert found_paths(third) == ["Kiln.md", "files/lone.JPG", "files/manual.pdf", "files/new.png", "receipt.png"] && third.sight.trouble.is_empty()
+            // A file that is gone is found no longer.
+            std.sys.Fs.remove("/p/files/lone.JPG")?
+            third.heard(["files/lone.JPG"])
+            seek(mut third, "glaze", gone)
+            assert !found_paths(third).contains("files/lone.JPG")
+            for name in std.sys.Fs.list("/p")? { assert !name.name.contains("pictures-") }
+            assert std.sys.Fs.list("/state")?.len() == 1
+        }
+    }
+}
+
+test "the chosen row stays while more is read" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+            let s = sight_desk()
+            s.find.on = true
+            s.find.text = "glaze"
+            s.find.stale = true
+            while s.run_find() {}
+            s.hear_sight(.Known { texts: [SightText { path: "files/z.png", text: "a glaze" }, SightText { path: "files/none.png", text: "" }], left: 2 })
+            while s.run_find() {}
+            assert s.sight.books.docs.len() == 1 && s.sight_summary("Two.") == "Two. Reading the text in 2 more files…"
+            s.find.step(true, 9)
+            let was = s.find.rows[s.find.chosen]
+            assert s.find.hits[was.hit].path == "files/z.png"
+            s.hear_sight(.Seen { path: "files/a.png", text: "much glaze, more glaze", left: 1 })
+            while s.run_find() {}
+            assert s.find.hits.len() == 3 && s.find.hits[s.find.rows[s.find.chosen].hit].path == "files/z.png"
+            s.hear_sight(.Over { trouble: "" })
+            assert s.sight_summary("Two.") == "Two."
+        }
+    }
+}
+
+test "the words of a picture are copied, and nothing else is" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+            let s = sight_desk()
+            for want in [("receipt.png", "Copied 2 lines"), ("files/empty.png", "No text was found"), ("files/bad.png", "cannot be read"), ("files/die.png", "cannot be read"), ("../out.png", "cannot be read"), ("files/none.png", "cannot be read")] {
+                s.errands.clip = .None
+                s.act_on_sight(.CopyWords { path: want.0.clone() })
+                assert s.sight.asks.len() == 1
+                see_now(mut s, sight_fake())
+                assert s.notice.contains(want.1) && (s.errands.clip is .Some(_)) == (want.0 == "receipt.png")
+            }
+            // Of two wishes only the last one is answered.
+            s.act_on_sight(.CopyWords { path: "receipt.png" })
+            s.act_on_sight(.CopyWords { path: "files/lone.JPG" })
+            see_now(mut s, sight_fake())
+            assert s.errands.clip == .Some("Glaze on its own")
+            for no in ["files/drawing.svg", "Kiln.md"] {
+                s.act_on_sight(.CopyWords { path: no.clone() })
+                assert s.sight.asks.is_empty()
+            }
+            s.sight.on = false
+            s.act_on_sight(.CopyWords { path: "receipt.png" })
+            s.look_at_pictures()
+            assert s.sight.asks.is_empty()
+        }
+    }
+}
+
+test "the thread answers while it reads, and quitting does not wait for it" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk } {
+            for i in 0..400 { put("/p/many/$i.png", "picture $i") }
+            put("/p/last.png", "wanted")
+            let asks: std.sync.Channel<SightAsk> = std.sync.Channel.unbounded<SightAsk>()
+            let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+            let said: std.sync.Channel<SightSaid> = std.sync.Channel.unbounded<SightSaid>()
+            let (seen, copied) = (0u64, false)
+            scope {
+                let place = sight_fake()
+                let t = fork { serve_sight(asks, ends, said, place) }
+                let _ = asks.send(.All)
+                let _ = asks.send(.One { path: "last.png" })
+                while !copied {
+                    match try { said.recv()? } catch { std.sync.ChannelClosed { .. } => break } {
+                        .Copied { text, .. } => { copied = text == .Some("wanted") }
+                        .Seen { .. } => { seen += 1 }
+                        _ => ()
+                    }
+                }
+                ends.close()
+                asks.close()
+                t.join_ok()
+            }
+            assert copied && seen < 400
+            asks.release()
+            ends.release()
+            said.release()
+        }
+    }
+}

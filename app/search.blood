@@ -45,6 +45,8 @@ pub fn State.heard(mut s: State, paths: Vec<str>) {
         s.bases.heard(p)
     }
     s.find.check = true
+    s.sight.check = true
+    s.spot.check = true
     s.around.stale = true
 }
 
@@ -101,11 +103,14 @@ pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
     if s.tools.unused.on { return s.run_unused() }
     if s.sweep.on { return s.run_sweep() }
     let more = s.read_books()
+    s.look_at_pictures()
+    let stood = s.sight_place()
     if s.find.stale {
         s.find.stale = false
         // What was typed and is not saved yet counts as well, and what was undone no longer does.
         s.sync_books()
         s.find.hits = s.books.search(index.read_query(s.find.text))
+        s.add_sight_hits(index.read_query(s.find.text))
         s.find.rows = []
         s.find.placed = []
         for h in 0..s.find.hits.len() {
@@ -117,7 +122,9 @@ pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
         s.find.chosen = 0
         while s.find.chosen < s.find.rows.len() && !s.find.may_choose(s.find.chosen) { s.find.chosen += 1 }
     }
+    if stood is .Some(p) { s.find.back_to(p) }
     let end = std.num.min(s.find.top + s.find_rows(), s.find.rows.len())
+    s.find_homes(s.find.top, end)
     let room = s.find_width()
     for i in s.find.top..end {
         let row = s.find.rows[i]
@@ -140,7 +147,7 @@ fn State.pick_found(mut s: State, row: u64) {
     if row >= s.find.rows.len() { return }
     let r = s.find.rows[row]
     let path = s.find.hits[r.hit].path.clone()
-    if s.tree.find(path) is .None { return }
+    if s.pick_sight(path) || s.tree.find(path) is .None { return }
     let line: Option<u64> = if r.line is .None && !s.find.hits[r.hit].lines.is_empty() { .Some(0) } else { r.line }
     s.stop_writing()
     s.open(path, "", false)
@@ -233,7 +240,7 @@ pub fn draw_find(s: State, f: Find, mut v: ui.View<Msg>) {
             }
             for i in f.top..std.num.min(f.top + s.find_rows(), f.rows.len()) { draw_found(s, f, i, inner, mut v) }
             v.stack("say", ui.Box { h: .Fixed(look.text.small.line) }) { mut v =>
-                let _ = v.paint_text(f.summary(), mark_at(12.0, inner - 24.0, look.text.small, rgb(c.muted), .Body))
+                let _ = v.paint_text(s.sight_summary(f.summary()), mark_at(12.0, inner - 24.0, look.text.small, rgb(c.muted), .Body))
             }
         }
         v.on_input() { move e => match e.kind { .Down { .. } => .Take, .Wheel { dy, .. } => .Send(.FindScroll { dy }), _ => .Pass } }
@@ -252,7 +259,7 @@ priv fn Find.summary(f: Find) -> str {
         total += h.total
         if h.total >= index.COUNT_MAX { most = true }
     }
-    let notes = if f.hits.len() == 1 { "1 note" } else { "${f.hits.len()} notes" }
+    let notes = say_found_files(f.hits)
     if total == 0 { return "$notes." }
     "${if most { "More than " } else { "" }}$total ${if total == 1 { "match" } else { "matches" }} in $notes."
 }
@@ -268,7 +275,7 @@ priv fn draw_found(s: State, f: Find, i: u64, w: f32, mut v: ui.View<Msg>) {
     v.stack("r$i", ui.Box { h: .Fixed(size.line), style }) { mut v =>
         if row.line is .Some(l) {
             let line = hit.lines[l].clone()
-            let _ = v.paint_text("${line.line}", mark_to(0.0, 52.0, small, rgb(c.muted), .Body, .Right))
+            let _ = v.paint_text(sight_line(hit.path, line.line), mark_to(0.0, 52.0, small, rgb(c.muted), .Body, .Right))
             if f.placed[i] is .Some(p) {
                 let x: f32 = 66.0
                 let (_, end) = p.runs_between(0, 1)
@@ -280,7 +287,7 @@ priv fn draw_found(s: State, f: Find, i: u64, w: f32, mut v: ui.View<Msg>) {
                 paint_runs(p, found_text(line), Pen { x, y: 0.0, top: 0.0, bottom: 0.0, ink: c.text }, found_setting(look), s.kind, look, mut v)
             }
         } else {
-            let folder = std.path.parent(hit.path) ?? ""
+            let folder = s.sight_sign(hit.path) ?? (std.path.parent(hit.path) ?? "")
             let _ = v.paint_text(file_title(hit.path), mark_at(12.0, w * 0.6, size, rgb(c.link), .Bold))
             let _ = v.paint_text(folder, mark_to(w * 0.62, w * 0.38 - 12.0, small, rgb(c.muted), .Body, .Right))
         }

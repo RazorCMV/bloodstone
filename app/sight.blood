@@ -1,0 +1,389 @@
+/// Text in the vault's pictures and PDFs: a Mac reads it by itself, so that the search in all notes finds them too, and the
+/// words in a picture can be copied. `lib/eyes` reads the files, one after another, on a thread of its own and at low priority.
+/// It begins with the first search. What was read is kept outside the vault, and a file is read again only when it changed.
+namespace bloodsidian
+
+@derive(Eq)
+pub enum SightAct {
+    /// The pointer is over a picture, or left it.
+    Point { path: str }
+    Unpoint
+    CopyWords { path: str }
+}
+
+pub enum SightAsk {
+    /// Goes through the whole vault.
+    All
+    /// Somebody waits for the text of this picture.
+    One { path: str }
+}
+
+pub struct SightText { path: str, text: str }
+
+pub enum SightSaid {
+    /// Everything that was known before, and how many files are still to be read.
+    Known { texts: Vec<SightText>, left: u64 }
+    Seen { path: str, text: str, left: u64 }
+    /// The text that was waited for, or nothing when the picture cannot be read.
+    Copied { path: str, text: Option<str> }
+    /// It goes no further. `trouble` says why, or is empty when all is done.
+    Over { trouble: str }
+}
+
+pub struct Sight {
+    /// This system can do it.
+    on: bool = false
+    asks: Vec<SightAsk> = []
+    /// The files must be looked through before the next search.
+    check: bool = true
+    /// What was read. It is searched like the notes, but never counts as one of them.
+    books: index.Books = index.Books {}
+    left: u64 = 0
+    trouble: str = ""
+    /// Something was read since the last search.
+    fresh: bool = false
+    /// Which note shows a picture that was found, as far as it was asked, and for which state of the notes.
+    homes: std.Map<str, Option<index.Hit>> = std.Map.new()
+    homes_rev: u64 = 0
+    pointed: str = ""
+    copying: str = ""
+    /// A file for another program to open.
+    opens: str = ""
+}
+
+/// Whether text can be read out of a file. A drawing in SVG is no picture to the reader.
+fn has_sight(path: str) -> bool { vault.is_pdf(path) || (vault.is_picture(path) && !std.text.lower(path).ends_with(".svg")) }
+
+/// How many pictures and PDFs one search shows.
+const SIGHT_HITS: u64 = 20
+
+// The search.
+
+/// Asks for the text in pictures when somebody searches.
+fn State.look_at_pictures(mut s: State) {
+    if !s.sight.on || !s.sight.check { return }
+    s.sight.check = false
+    s.sight.asks.push(.All)
+}
+
+/// Adds the pictures and PDFs with these words below the notes.
+fn State.add_sight_hits(mut s: State, q: index.Query) {
+    let n: u64 = 0
+    for h in s.sight.books.search(q) {
+        // Only words in them count: names of pictures say little.
+        if n == SIGHT_HITS || h.total == 0 || h.lines.is_empty() { continue }
+        n += 1
+        let hit = h.clone()
+        for l in mut hit.lines { l.line = if vault.is_pdf(h.path) { s.sight.books.page_at(h.path, l.at) } else { 0 } }
+        s.find.hits.push(move hit)
+    }
+}
+
+/// Where the list stood, when it has to be made again only because more was read.
+fn State.sight_place(mut s: State) -> Option<(FindRow, str, u64)> {
+    if !s.sight.fresh { return .None }
+    s.sight.fresh = false
+    if s.find.stale { return .None }
+    s.find.stale = true
+    let row = s.find.rows.get_cloned(s.find.chosen) ?? return .None
+    .Some((row, s.find.hits[row.hit].path.clone(), s.find.top))
+}
+
+fn Find.back_to(mut f: Find, place: (FindRow, str, u64)) {
+    for i in 0..f.rows.len() {
+        if f.rows[i].line != place.0.line || f.hits[f.rows[i].hit].path != place.1 { continue }
+        f.chosen = i
+        f.top = std.num.min(place.2, i)
+        return
+    }
+}
+
+/// Finds out which notes show the pictures in these rows.
+fn State.find_homes(mut s: State, from: u64, to: u64) {
+    if s.sight.homes_rev != s.books.rev {
+        s.sight.homes = std.Map.new()
+        s.sight.homes_rev = s.books.rev
+    }
+    for i in from..to {
+        let path = s.find.hits[s.find.rows[i].hit].path.clone()
+        if !has_sight(path) || s.sight.homes.contains(path) { continue }
+        s.sight.homes.insert(path.clone(), s.books.links_to(s.lib.index, path).get_cloned(0))
+    }
+}
+
+/// Opens a picture in the note that shows it, and anything else in the program that the Mac has for it. False when the
+/// path is a note.
+fn State.pick_sight(mut s: State, path: str) -> bool {
+    if !has_sight(path) { return false }
+    if !vault.is_pdf(path) && s.sight.homes.get_cloned(path) is .Some(.Some(home)) && s.tree.find(home.path) is .Some(_) && !home.lines.is_empty() {
+        let l = home.lines[0].clone()
+        let long = if l.marks.is_empty() { 0 } else { l.marks[0].1 - l.marks[0].0 }
+        s.stop_writing()
+        s.open(home.path, "", false)
+        s.pane.wanted = .Some(Goal { path: home.path.clone(), found: .Some((l.at, l.at + long)) })
+    } else { s.sight.opens = path.clone() }
+    true
+}
+
+/// What stands at the right of a found file.
+fn State.sight_sign(s: State, path: str) -> Option<str> {
+    if !has_sight(path) { return .None }
+    if vault.is_pdf(path) { return .Some("PDF, opens in its own app") }
+    if s.sight.homes.get_cloned(path) is .Some(.Some(home)) { .Some("picture in ${file_title(home.path)}") } else { .Some("picture, opens in its own app") }
+}
+
+/// The number in front of a line: a page, a line, or nothing in a picture.
+fn sight_line(path: str, line: u64) -> str { if vault.is_pdf(path) { "p. $line" } else if line == 0 { "" } else { "$line" } }
+
+/// `notes` counts the notes among the hits, and here come the others.
+fn say_found_files(hits: Vec<index.Hit>) -> str {
+    let (pictures, pdfs) = (0u64, 0u64)
+    for h in hits { if vault.is_pdf(h.path) { pdfs += 1 } else if has_sight(h.path) { pictures += 1 } }
+    let notes = hits.len() - pictures - pdfs
+    let parts: Vec<str> = []
+    if notes > 0 || pictures + pdfs == 0 { parts.push(count_of(notes, "note")) }
+    if pictures > 0 { parts.push(count_of(pictures, "picture")) }
+    if pdfs > 0 { parts.push(count_of(pdfs, "PDF")) }
+    if parts.len() < 3 { std.text.join(parts, " and ") } else { "${parts[0]}, ${parts[1]} and ${parts[2]}" }
+}
+
+/// The line under the results, with what is still being read.
+fn State.sight_summary(s: State, said: str) -> str {
+    if !s.sight.on || s.find.text.trim_view().is_empty() { return said.clone() }
+    if s.sight.left > 0 { return "$said Reading the text in ${count_of(s.sight.left, "more file")}…" }
+    if s.sight.trouble.is_empty() { said.clone() } else { "$said ${s.sight.trouble}" }
+}
+
+// What the reader says.
+
+fn State.hear_sight(mut s: State, move said: SightSaid) {
+    match move said {
+        .Known { texts, left } => {
+            s.sight.books.close()
+            for t in texts { if !t.text.is_empty() { s.sight.books.add(t.path, t.text, []) } }
+            s.sight.left = left
+            s.sight.trouble = ""
+            s.sight.fresh = true
+        }
+        .Seen { path, text, left } => {
+            s.sight.left = left
+            if text.is_empty() { return }
+            s.sight.books.put(path, text, [])
+            s.sight.fresh = true
+        }
+        .Copied { path, text } => {
+            if s.sight.copying != path { return }
+            s.sight.copying = ""
+            s.copy_words(text)
+        }
+        .Over { trouble } => {
+            s.sight.left = 0
+            s.sight.trouble = trouble
+        }
+    }
+}
+
+priv fn State.copy_words(mut s: State, text: Option<str>) {
+    s.notice = match text {
+        .None => "This picture cannot be read."
+        .Some(t) => if t.trim_view().is_empty() { "No text was found in this picture." } else {
+            s.errands.clip = .Some(t.clone())
+            "Copied ${count_of(t.trim().split("\n").len(), "line")} of text from the picture."
+        }
+    }
+}
+
+fn State.act_on_sight(mut s: State, act: SightAct) {
+    match act {
+        .Point { path } => { s.sight.pointed = path.clone() }
+        .Unpoint => { s.sight.pointed = "" }
+        .CopyWords { path } => {
+            if !s.sight.on || !has_sight(path) { return }
+            s.sight.copying = path.clone()
+            s.notice = "Reading the picture…"
+            s.sight.asks.push(.One { path: path.clone() })
+        }
+    }
+}
+
+/// The picture that a command means: the one under the pointer, or the first one on show.
+fn State.sight_target(s: State) -> Option<str> {
+    if !s.sight.on || !s.pane.reader.message.is_empty() || !(s.pane.sheet() is .Note) { return .None }
+    let first: Option<str> = .None
+    let at = s.pane.reader.list.shown()
+    for i in at.first..std.num.min(at.end, s.pane.reader.rows.len()) {
+        let b = s.pane.reader.page.note.blocks.get_view(s.pane.reader.rows[i].block) ?? continue
+        if !(b.kind is .Embed) || !has_sight(b.target) { continue }
+        if b.target == s.sight.pointed { return .Some(b.target.clone()) }
+        if first is .None { first = .Some(b.target.clone()) }
+    }
+    first
+}
+
+/// The button over a picture while the pointer is there. It is drawn inside the picture's own node.
+fn draw_copy_words(path: str, w: f32, h: f32, s: State, mut v: ui.View<Msg>) {
+    if !s.sight.on || s.sight.pointed != path || !has_sight(path) || w < 100.0 || h < 40.0 { return }
+    let look = s.look
+    let at = ui.Rect { x: w - 92.0, y: 8.0, w: 84.0, h: 26.0 }
+    let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(rgb(look.color.ground)), hover_bg: .Some(rgb(look.color.panel)), border_w: look.space.rule, border: .Some(rgb(look.color.strong_rule)) })
+    let size = theme.TextSize { size: look.text.small.size, line: at.h }
+    let target = path.clone()
+    v.stack("words", ui.Box { w: .Fixed(w), h: .Fixed(h), pad: ui.Insets { left: at.x, top: at.y }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        v.stack("on", within(at, style)) { mut v =>
+            let _ = v.paint_text("Copy text", mark_to(0.0, at.w, size, rgb(look.color.text), .Body, .Center))
+            v.on_click(.Sight { act: .CopyWords { path: target } })
+        }
+    }
+}
+
+/// Hands a found file to the program that the Mac has for it. True when there was one.
+fn State.open_outside(mut s: State) -> bool needs { vault.Files, Browser } {
+    if s.sight.opens.is_empty() { return false }
+    let path = std.mem.replace(mut s.sight.opens, "")
+    match vault.for_outside(s.lib.root, path) {
+        .Ok(real) => Browser.open_file(real)
+        .Err(why) => { s.notice = "Cannot open ${std.path.file_name(path) ?? path}: $why." }
+    }
+    true
+}
+
+// The thread.
+
+/// The word that makes this program read pictures and nothing else.
+const READ_PICTURES: str = "--read-pictures"
+
+/// What it needs: the vault, this program, and the folder for what was read. Without a folder nothing is kept.
+pub struct SightPlace { root: str, reader: eyes.Reader, folder: Option<str> }
+
+/// It saves what it read this often, and reads no longer than an hour without a pause until the next search.
+const SIGHT_SAVE_NS: u64 = 60_000_000_000
+const SIGHT_MOST_NS: u64 = 3_600_000_000_000
+
+priv fn sight_name(root: str) -> str { "pictures-${state.name_for(root)}" }
+
+/// What is still to be done in one vault.
+priv struct SightWork { known: eyes.Known = eyes.Known {}, queue: Vec<vault.About> = [], paths: Vec<str> = [], next: u64 = 0, kept: u64 = 0, begun: u64 = 0, saved: u64 = 0, dirty: bool = false }
+
+/// Looks through the vault: what is known and still true, and what has to be read.
+priv fn SightWork.survey(place: SightPlace) -> SightWork needs { vault.Files, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let w = SightWork { begun: now, saved: now }
+    let old = match place.folder {
+        .Some(folder) => provide { state.Shelf.Disk(folder) } { eyes.read_known(try { state.Shelf.load(sight_name(place.root))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }) }
+        .None => eyes.Known {}
+    }
+    let at: std.Map<str, u64> = std.Map.new()
+    for i in 0..old.seen.len() { at.insert(old.seen[i].path.clone(), i) }
+    let all = vault.list_all(place.root)
+    let files = [p.clone() for p in all.pictures if has_sight(p)]
+    for p in all.others { if vault.is_pdf(p) { files.push(p.clone()) } }
+    for p in files {
+        if w.known.seen.len() + w.paths.len() >= eyes.MOST_FILES { break }
+        let about = try { vault.Files.about("${place.root}/$p")? } catch { std.sys.IoError { .. } => continue }
+        if at.get_cloned(p) is .Some(i) && old.seen[i].size == about.size && old.seen[i].changed == about.changed && w.kept + old.seen[i].text.len() <= eyes.MOST_KEPT {
+            w.kept += old.seen[i].text.len()
+            w.known.seen.push(old.seen[i].clone())
+        } else {
+            w.paths.push(p.clone())
+            w.queue.push(about)
+        }
+    }
+    w.dirty = w.known.seen.len() != old.seen.len()
+    w
+}
+
+priv fn SightWork.save(mut w: SightWork, place: SightPlace) needs { std.sys.Fs, std.sys.Clock } {
+    w.saved = std.sys.Clock.now()
+    if !w.dirty { return }
+    w.dirty = false
+    if place.folder is .Some(folder) { provide { state.Shelf.Disk(folder) } { let _ = try { state.Shelf.save(sight_name(place.root), std.json.encode(w.known))? } catch { std.sys.IoError { .. } => () } } }
+}
+
+priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool, ends: std.sync.Channel<u64>) -> eyes.Answer needs { vault.Files, std.sys.Process, std.sys.Clock } {
+    match vault.read_picture(place.root, path) { .Ok(b) => e.read(b.view_of(), vault.is_pdf(path), urgent, ends), .Err(_) => .Unreadable }
+}
+
+/// Reads until the channel closes, and stops at once when `ends` closes.
+pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>, said: std.sync.Channel<SightSaid>, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let e = eyes.open(place.reader)
+    let work: Option<SightWork> = .None
+    while !ends.is_closed() {
+        // While there is work, it only looks whether something else was asked.
+        let ask: Option<SightAsk> = if work is .Some(_) { match asks.try_recv() { .Ok(a) => .Some(a), .Err(_) => .None } } else {
+            e.rest()
+            try { .Some(asks.recv()?) } catch { std.sync.ChannelClosed { .. } => break }
+        }
+        match move ask {
+            .Some(.One { path }) => {
+                let text = match read_words(mut e, place, path, true, ends) { .Text { text } => Option<str>.Some(text), .Stopped => break, _ => Option<str>.None }
+                let _ = said.send(.Copied { path, text })
+                continue
+            }
+            .Some(.All) => {
+                if work is .Some(old) {
+                    let last = old.clone()
+                    last.save(place)
+                }
+                let w = SightWork.survey(place)
+                let _ = said.send(.Known { texts: [SightText { path: k.path.clone(), text: k.text.clone() } for k in w.known.seen], left: w.paths.len() })
+                work = .Some(move w)
+            }
+            .None => ()
+        }
+        let taken: Option<SightWork> = .None
+        std.mem.swap(mut taken, mut work)
+        let .Some(w) = move taken else { continue }
+        let now = std.sys.Clock.now()
+        if w.next == w.paths.len() || now > w.begun + SIGHT_MOST_NS {
+            w.save(place)
+            let _ = said.send(.Over { trouble: "" })
+            continue
+        }
+        let (path, about) = (w.paths[w.next].clone(), w.queue[w.next])
+        w.next += 1
+        let text: str = match read_words(mut e, place, path, false, ends) {
+            .Text { text: t } => t
+            .Unreadable => ""
+            .Stopped => {
+                w.save(place)
+                break
+            }
+            .NoReader => {
+                w.save(place)
+                let _ = said.send(.Over { trouble: "The text in pictures cannot be read here." })
+                continue
+            }
+        }
+        if w.kept + text.len() > eyes.MOST_KEPT {
+            w.save(place)
+            let _ = said.send(.Over { trouble: "There is too much text in pictures and PDFs, so not all of them were read." })
+            continue
+        }
+        w.kept += text.len()
+        w.dirty = true
+        w.known.seen.push(eyes.Seen { path: path.clone(), size: about.size, changed: about.changed, text: text.clone() })
+        let _ = said.send(.Seen { path, text, left: w.paths.len() - w.next })
+        if now > w.saved + SIGHT_SAVE_NS { w.save(place) }
+        work = .Some(move w)
+    }
+    if work is .Some(old) {
+        let last = old.clone()
+        last.save(place)
+    }
+    (move e).close()
+}
+
+/// Does all of it at once. For pictures of the app, which have no threads.
+fn see_now(mut s: State, place: SightPlace) needs { vault.Files, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if s.sight.asks.is_empty() { return }
+    let asks: std.sync.Channel<SightAsk> = std.sync.Channel.unbounded<SightAsk>()
+    let ends: std.sync.Channel<u64> = std.sync.Channel.unbounded<u64>()
+    let said: std.sync.Channel<SightSaid> = std.sync.Channel.unbounded<SightSaid>()
+    for a in std.mem.take(mut s.sight.asks) { let _ = asks.send(a.clone()) }
+    asks.close()
+    serve_sight(asks, ends, said, place)
+    while said.try_recv() is .Ok(n) { s.hear_sight(move n) }
+    asks.release()
+    ends.release()
+    said.release()
+}

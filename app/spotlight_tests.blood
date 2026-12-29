@@ -1,0 +1,189 @@
+/// Notes in Spotlight, with an index that is a file in memory.
+namespace bloodsidian
+
+@derive(Eq, Show, std.Json)
+priv struct FakeItem { vault: str, id: str, title: str, text: str }
+
+@derive(Eq, Show, std.Json)
+priv struct FakeAll { items: Vec<FakeItem> = [] }
+
+priv fn fake_all() -> FakeAll needs { std.sys.Fs } {
+    try { std.json.decode<FakeAll>(std.sys.Fs.read_text("/index")?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => FakeAll {} }
+}
+
+priv fn fake_set(a: FakeAll) needs { std.sys.Fs } { put("/index", std.json.encode(a)) }
+
+priv fn fake_broken() -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists("/broken")? } catch { std.sys.IoError { .. } => false } }
+
+priv layer FakeIndex: SpotStore needs { std.sys.Fs } {
+    fn put(vault: [u8], items: [u8]) -> i64 {
+        if fake_broken() { return -1 }
+        let a = fake_all()
+        let parts: Vec<str> = []
+        let at: u64 = 0
+        while at < items.len {
+            let n = items[at].to_u64() + items[at + 1].to_u64() * 256 + items[at + 2].to_u64() * 65536
+            parts.push(std.text.from_utf8_lossy(items[at + 4..at + 4 + n]))
+            at += 4 + n
+        }
+        for i in 0..parts.len() / 3 {
+            let id = parts[i * 3].clone()
+            a.items.retain() { x => x.id != id }
+            a.items.push(FakeItem { vault: std.text.from_utf8_lossy(vault), id, title: parts[i * 3 + 1].clone(), text: parts[i * 3 + 2].clone() })
+        }
+        fake_set(a)
+        0
+    }
+    fn drop(ids: [u8]) -> i64 {
+        if fake_broken() { return -1 }
+        let a = fake_all()
+        let gone = std.text.from_utf8_lossy(ids).split("\u{0}")
+        a.items.retain() { x => !gone.contains(x.id) }
+        fake_set(a)
+        0
+    }
+    fn clear(vault: [u8]) -> i64 {
+        if fake_broken() { return -1 }
+        let a = fake_all()
+        let who = std.text.from_utf8_lossy(vault)
+        a.items.retain() { x => x.vault != who }
+        fake_set(a)
+        0
+    }
+}
+
+/// One start of the app: what the thread says to these wishes.
+priv fn spot_run(root: str, wishes: Vec<SpotAsk>) -> Vec<SpotSaid> needs { vault.Files, state.Shelf, std.sys.Clock, std.tasks.Tasks, SpotStore } {
+    let asks: std.sync.Channel<SpotAsk> = std.sync.Channel.unbounded<SpotAsk>()
+    let said: std.sync.Channel<SpotSaid> = std.sync.Channel.unbounded<SpotSaid>()
+    let out: Vec<SpotSaid> = []
+    scope {
+        let t = fork { serve_spotlight(asks, said, root) }
+        let _ = asks.send(.Start)
+        for w in wishes { let _ = asks.send(w.clone()) }
+        // Start and each switch answer once.
+        let answers: u64 = 1
+        for w in wishes { if w is .Set { .. } { answers += 1 } }
+        for _ in 0..answers {
+            let one = try { said.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+            out.push(one.clone())
+        }
+        while asks.len() > 0 { std.sys.Clock.sleep(std.time.millis(5)) }
+        std.sys.Clock.sleep(std.time.millis(700))
+        asks.close()
+        t.join_ok()
+    }
+    asks.release()
+    said.release()
+    out
+}
+
+priv fn titles() -> Vec<str> needs { std.sys.Fs } {
+    let out = [x.title.clone() for x in fake_all().items]
+    out.sort()
+    out
+}
+
+test "notes go into Spotlight only after a yes, follow the disk, and leave again" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "---\nsecret: x\n---\nAlpha words")
+            put("/w/sub/B.md", "Beta")
+            put("/w/picture.png", "no note")
+            put("/w/.trash/Old.md", "gone")
+            std.sys.Fs.write("/w/Raw.md", [255, 254])?
+            put("/other/A.md", "Another vault")
+            assert !spot_run("/w", [.Look])[0].on && fake_all().items.is_empty()
+            let _ = spot_run("/other", [.Set { on: true }])
+            let said = spot_run("/w", [.Set { on: true }])
+            assert said[1].on && said[1].notice == "3 notes can be found in Spotlight now." && titles() == ["A", "A", "B", "Raw"]
+            let a = fake_all().items.find_index() { x => x.id == "${state.name_for("/w")}\nA.md" } ?? 99
+            assert fake_all().items[a].text == "Alpha words"
+            // At the next start only what changed goes over.
+            put("/w/New.md", "New")
+            put("/w/sub/B.md", "Beta has changed")
+            std.sys.Fs.remove("/w/A.md")?
+            assert spot_run("/w", [.Look])[0].on && titles() == ["A", "B", "New", "Raw"] && fake_all().items.any({ x => x.text == "Beta has changed" })
+            assert spotlight_root(state.name_for("/w")) == .Some("/w") && spotlight_root("w-1") is .None
+            // A disk that is gone takes nothing away.
+            std.sys.Fs.rename("/w", "/away")?
+            let _ = spot_run("/w", [.Look])
+            assert titles().len() == 4
+            std.sys.Fs.rename("/away", "/w")?
+            let off = spot_run("/w", [.Set { on: false }, .Look])
+            assert !off[1].on && titles() == ["A"] && spotlight_root(state.name_for("/w")) is .None
+        }
+    }
+}
+
+test "when Spotlight does not answer, the app says so and tries again later" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/A.md", "Alpha")
+            put("/broken", "")
+            assert !spot_run("/w", [.Set { on: true }])[1].on && fake_all().items.is_empty()
+            std.sys.Fs.remove("/broken")?
+            let _ = spot_run("/w", [.Set { on: true }])
+            put("/broken", "")
+            let off = spot_run("/w", [.Set { on: false }])
+            assert !off[1].on && off[1].notice.contains("tries again") && titles() == ["A"]
+            std.sys.Fs.remove("/broken")?
+            assert !spot_run("/w", [])[0].on && fake_all().items.is_empty()
+        }
+    }
+}
+
+test "a long note is cut between two letters" {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks } {
+        provide { std.sys.MemFs, vault.Files.Disk, state.Shelf.Disk("/state"), FakeIndex } {
+            put("/w/Long.md", "x${std.text.repeat("ä", 60_000)}")
+            let _ = spot_run("/w", [.Set { on: true }])
+            let t = fake_all().items[0].text
+            assert t.len() == SPOT_TEXT - 1 && t.ends_with("ä")
+        }
+    }
+}
+
+test "a click opens the note, or tells which other vault has it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            turn(mut s)
+            let me = state.name_for(s.lib.root)
+            put("/e/Other words.md", "x")
+            s.refresh(vault.list_all("/e"))
+            s.find.on = true
+            assert s.follow_click("$me\nOther words.md") is .None && s.path() == "Other words.md" && !s.find.on && s.pane.tabs.len() == 2
+            assert s.follow_click("$me\nOther words.md") is .None && s.pane.tabs.len() == 2
+            assert s.follow_click("$me\nGone.md") is .None && s.path() == "Other words.md" && s.notice.contains("no note Gone")
+            assert s.follow_click("else-1\nsub/A.md") == .Some(("else-1", "sub/A.md"))
+            for bad in ["", "\n", "x", "\nA.md", "$me\n../A.md", "$me\n/etc/hosts", "$me\n"] { assert s.follow_click(bad) is .None && s.path() == "Other words.md" }
+        }
+    }
+}
+
+priv fn spot_has(s: State, name: str) -> bool { s.commands().any({ c => c.name == name }) }
+
+test "the question comes first, and only the Mac app has the command" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("One")
+            turn(mut s)
+            assert !spot_has(s, "Show my notes in Spotlight") && !s.act_on_spotlight(.Ask) && s.ask.on is .None
+            s.spot.may = true
+            assert spot_has(s, "Show my notes in Spotlight") && s.act_on_spotlight(.Ask) && s.ask.on == .Some(.Spotlight) && s.spot.asks.is_empty()
+            let _ = update(mut s, .AskClose, ui.Cmds.new<Msg>())
+            assert s.ask.on is .None && s.spot.asks.is_empty()
+            let _ = s.act_on_spotlight(.Ask)
+            let _ = update(mut s, .AskEnter, ui.Cmds.new<Msg>())
+            assert s.ask.on is .None && s.spot.asks.len() == 1 && s.spot.asks[0] is .Set { on: true }
+            s.hear_spotlight(SpotSaid { on: true, notice: "Done." })
+            assert spot_has(s, "Take my notes out of Spotlight") && !spot_has(s, "Show my notes in Spotlight") && s.notice == "Done."
+            s.tend_spotlight()
+            s.tend_spotlight()
+            assert s.spot.asks.len() == 2
+            let _ = s.act_on_spotlight(.Stop)
+            assert !s.spot.on && s.spot.asks.len() == 3
+        }
+    }
+}

@@ -1,0 +1,267 @@
+/// Notes in Spotlight, the search of the Mac itself. It is off until the user turns it on for a vault. Then the names and words
+/// of its notes are copied into this Mac's own index, and a click there opens the note here. Turning it off takes them out again.
+namespace bloodsidian
+
+@derive(Eq)
+pub enum SpotAct {
+    /// Asks first, and says what it does.
+    Ask
+    Stop
+}
+
+pub enum SpotAsk {
+    /// Finds out whether it is on for this vault.
+    Start
+    Set { on: bool }
+    /// Notes may have changed.
+    Look
+}
+
+/// Whether it is on now, and something to tell the user.
+pub struct SpotSaid { on: bool, notice: str = "" }
+
+pub struct Spotlight {
+    /// This is the Mac app, with a place to remember what was handed over.
+    may: bool = false
+    on: bool = false
+    /// Notes may have changed since the last look.
+    check: bool = false
+    asks: Vec<SpotAsk> = []
+}
+
+/// `native/spotlight_mac.m`: 0 when it worked, and -1 when it did not. They hold nothing between two calls, and any thread may call them.
+pub shareable extern service SpotIndex {
+    fn put(vault: [u8], items: [u8]) -> i64 = "bloodstone_spotlight_put";
+    fn drop(ids: [u8]) -> i64 = "bloodstone_spotlight_drop";
+    fn clear(vault: [u8]) -> i64 = "bloodstone_spotlight_clear";
+}
+
+/// The same for the rest of the app, so that a test can stand in for it.
+pub shareable service SpotStore {
+    /// `items` holds for each note its identifier, title and text, each after 4 bytes with its length.
+    fn put(vault: [u8], items: [u8]) -> i64
+    /// `ids` has a zero after each.
+    fn drop(ids: [u8]) -> i64
+    fn clear(vault: [u8]) -> i64
+}
+
+pub layer SpotStore.Mac: SpotStore needs { SpotIndex } {
+    fn put(vault: [u8], items: [u8]) -> i64 { SpotIndex.put(vault, items) }
+    fn drop(ids: [u8]) -> i64 { SpotIndex.drop(ids) }
+    fn clear(vault: [u8]) -> i64 { SpotIndex.clear(vault) }
+}
+
+/// The clicks come to the main thread.
+pub extern service SpotClicks {
+    fn listen() -> () = "bloodstone_spotlight_listen";
+    fn clicked(mut into: [u8]) -> i64 = "bloodstone_spotlight_clicked";
+}
+
+/// True when the box with the question appeared.
+fn State.act_on_spotlight(mut s: State, act: SpotAct) -> bool {
+    if !s.spot.may { return false }
+    match act {
+        .Ask => {
+            s.close_panels()
+            s.ask(.Spotlight)
+            true
+        }
+        .Stop => {
+            s.spot.on = false
+            s.spot.asks.push(.Set { on: false })
+            s.notice = "Taking the notes of this vault out of Spotlight…"
+            false
+        }
+    }
+}
+
+/// The commands that only a Mac has.
+fn State.mac_commands(s: State, mut out: Vec<Command>) {
+    if s.sight_target() is .Some(path) { out.push(command("Copy text from this picture", "", .Sight { act: .CopyWords { path } })) }
+    if !s.spot.may { return }
+    if s.spot.on { out.push(command("Take my notes out of Spotlight", "", .Spot { act: .Stop })) } else { out.push(command("Show my notes in Spotlight", "", .Spot { act: .Ask })) }
+}
+
+fn State.agree_to_spotlight(mut s: State) {
+    s.spot.asks.push(.Set { on: true })
+    s.notice = "Putting the notes of this vault into Spotlight…"
+}
+
+/// Before a frame: hands on that notes changed.
+fn State.tend_spotlight(mut s: State) {
+    if !s.spot.on || !s.spot.check { return }
+    s.spot.check = false
+    s.spot.asks.push(.Look)
+}
+
+fn State.hear_spotlight(mut s: State, said: SpotSaid) {
+    if said.on && !s.spot.on { s.spot.check = true }
+    s.spot.on = said.on
+    if !said.notice.is_empty() { s.notice = said.notice.clone() }
+}
+
+/// What a click in Spotlight names: the vault, by the name of its state, and the note.
+fn read_click(id: str) -> Option<(str, str)> {
+    let cut = id.find("\n") ?? return .None
+    let path = id[cut + 1..].clone()
+    if cut == 0 || !save.is_plain(path) { .None } else { .Some((id[0..cut].clone(), path)) }
+}
+
+/// Opens the note that was clicked in Spotlight. A note of another vault is given back.
+fn State.follow_click(mut s: State, id: str) -> Option<(str, str)> {
+    let (vault_name, path) = read_click(id) ?? return .None
+    if vault_name != state.name_for(s.lib.root) { return .Some((vault_name, path)) }
+    s.close_panels()
+    s.large = .None
+    if s.tree.find(path) is .None {
+        s.notice = "There is no note ${file_title(path)} in this vault any more."
+        return .None
+    }
+    // It may already be open in a tab.
+    if s.path() != path { s.open(path, "", !s.pane.tabs.is_empty()) }
+    .None
+}
+
+/// The folder of another vault, as long as its notes are in Spotlight.
+fn spotlight_root(vault_name: str) -> Option<str> needs { state.Shelf } {
+    let r = load_record(vault_name)
+    if r.on && r.root.starts_with("/") && state.name_for(r.root) == vault_name { .Some(r.root) } else { .None }
+}
+
+/// The note that was clicked in Spotlight since the last look.
+fn spotlight_click() -> Option<str> needs { SpotClicks } {
+    let buf = std.Vec.zeroed_u8(8192)
+    let n = SpotClicks.clicked(mut buf)
+    text_of_native(buf, n)
+}
+
+// The thread.
+
+@derive(Eq, Show, std.Json)
+pub struct SpotNote { path: str, size: u64, changed: i64 }
+
+/// What was handed over from one vault. When it is off and there are still notes, they must be taken out.
+@derive(Eq, Show, std.Json)
+pub struct SpotRecord { version: u64 = 1, root: str = "", on: bool = false, notes: Vec<SpotNote> = [] }
+
+/// No more notes than this, and no more of a note's text.
+const SPOT_NOTES: u64 = 20_000
+const SPOT_TEXT: u64 = 100_000
+/// How many notes and bytes are handed over at once.
+const SPOT_BATCH: u64 = 200
+const SPOT_BATCH_BYTES: u64 = 4_000_000
+
+const NO_ANSWER: str = "Spotlight did not answer."
+
+priv fn record_name(vault_name: str) -> str { "spotlight-$vault_name" }
+
+priv fn load_record(vault_name: str) -> SpotRecord needs { state.Shelf } {
+    let text = try { state.Shelf.load(record_name(vault_name))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => return SpotRecord {} }
+    let r = try { std.json.decode<SpotRecord>(text)? } catch { std.json.Bad { .. } => return SpotRecord {} }
+    if r.version == 1 { r } else { SpotRecord {} }
+}
+
+priv fn save_record(vault_name: str, r: SpotRecord) -> bool needs { state.Shelf } {
+    try {
+        state.Shelf.save(record_name(vault_name), std.json.encode(r))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn add_part(mut to: std.bytes.Bytes, part: str) {
+    to.push_u32_le(part.len().to_u32())
+    to.push_str(part)
+}
+
+/// Brings Spotlight up to date with the notes on disk. False when it did not answer.
+fn SpotRecord.look(mut r: SpotRecord, vault_name: str, asks: std.sync.Channel<SpotAsk>) -> bool needs { vault.Files, state.Shelf, SpotStore } {
+    let was: std.Map<str, SpotNote> = std.Map.new()
+    for n in r.notes { was.insert(n.path.clone(), n.clone()) }
+    let all = vault.list_all(r.root)
+    // A vault that cannot be read now, such as on a disk that was pulled out, has not lost its notes.
+    if !all.entries.is_empty() && all.entries[0].path.is_empty() { return true }
+    let (kept, todo): (Vec<SpotNote>, Vec<SpotNote>) = ([], [])
+    for e in all.entries {
+        if !(e.kind is .Note) || kept.len() + todo.len() >= SPOT_NOTES { continue }
+        let about = try { vault.Files.about("${r.root}/${e.path}")? } catch { std.sys.IoError { .. } => continue }
+        let now = SpotNote { path: e.path.clone(), size: about.size, changed: about.changed }
+        if was.remove(e.path) is .Some(old) && old == now { kept.push(now) } else { todo.push(now) }
+    }
+    // What is left are notes that are gone.
+    let ids = std.bytes.Bytes.new()
+    for path in was.keys() {
+        ids.push_str("$vault_name\n$path")
+        ids.push_byte(0)
+    }
+    if !ids.is_empty() && SpotStore.drop(ids.view_of()) != 0 { return false }
+    if ids.is_empty() && todo.is_empty() { return true }
+    r.notes = move kept
+    let at: u64 = 0
+    while at < todo.len() && !asks.is_closed() {
+        let items = std.bytes.Bytes.new()
+        let from = at
+        while at < todo.len() && at - from < SPOT_BATCH && items.len() < SPOT_BATCH_BYTES {
+            let path = todo[at].path.clone()
+            // A note that is no text is still found by its name.
+            let text = match vault.read_note(r.root, path) { .Ok(t) => t, .Err(_) => "" }
+            let front = note.front_end(text)
+            add_part(mut items, "$vault_name\n$path")
+            add_part(mut items, file_title(path))
+            add_part(mut items, text[front..text.floor_char_boundary(std.num.min(front + SPOT_TEXT, text.len()))].clone())
+            at += 1
+        }
+        if SpotStore.put(std.bytes.of_str(vault_name).view_of(), items.view_of()) != 0 { return false }
+        for i in from..at { r.notes.push(todo[i].clone()) }
+        let _ = save_record(vault_name, r)
+    }
+    let _ = save_record(vault_name, r)
+    true
+}
+
+/// Works until the channel closes.
+pub fn serve_spotlight(asks: std.sync.Channel<SpotAsk>, said: std.sync.Channel<SpotSaid>, root: str) needs { vault.Files, state.Shelf, std.sys.Clock, SpotStore } {
+    let name = state.name_for(root)
+    let domain = std.bytes.of_str(name)
+    let r = SpotRecord {}
+    loop {
+        let ask = try { asks.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+        match ask {
+            .Start => {
+                r = load_record(name)
+                // It was turned off, and Spotlight did not hear of it.
+                if !r.on && !r.notes.is_empty() && SpotStore.clear(domain.view_of()) == 0 {
+                    r.notes = []
+                    let _ = save_record(name, r)
+                }
+                let _ = said.send(SpotSaid { on: r.on })
+            }
+            .Set { on: true } => {
+                // First remembered and then done, so that nothing can be in Spotlight that the app does not know of.
+                r = SpotRecord { root: root.clone(), on: true }
+                let notice = if !save_record(name, r) { "This cannot be remembered, so nothing was put into Spotlight." } else if SpotStore.clear(domain.view_of()) != 0 || !r.look(name, asks) { NO_ANSWER } else { "" }
+                if !notice.is_empty() {
+                    r.on = false
+                    // Clearing is still owed when a part of them went over.
+                    let _ = save_record(name, r)
+                } else { notice = "${count_of(r.notes.len(), "note")} can be found in Spotlight now." }
+                let _ = said.send(SpotSaid { on: r.on, notice })
+            }
+            .Set { on: false } => {
+                r.on = false
+                let _ = save_record(name, r)
+                let gone = SpotStore.clear(domain.view_of()) == 0
+                if gone {
+                    r.notes = []
+                    let _ = save_record(name, r)
+                }
+                let _ = said.send(SpotSaid { on: false, notice: if gone { "The notes of this vault are no longer in Spotlight." } else { "$NO_ANSWER The app tries again when it starts next." } })
+            }
+            .Look => {
+                if !r.on { continue }
+                // Many changes at once are one look.
+                std.sys.Clock.sleep(std.time.millis(500))
+                let _ = r.look(name, asks)
+            }
+        }
+    }
+}
