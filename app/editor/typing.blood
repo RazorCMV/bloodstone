@@ -2,7 +2,7 @@
 namespace bloodsidian
 
 @derive(Copy, Eq, Show)
-pub enum Way { Left, Right, Up, Down, Start, End, Top, Bottom, PageUp, PageDown }
+pub enum Way { Left, Right, Up, Down, Start, End, Top, Bottom, PageUp, PageDown, LineStart, LineEnd }
 
 @derive(Eq, Show)
 pub enum Op {
@@ -18,6 +18,10 @@ pub enum Op {
     Wrap { sign: str }
     /// Erases to the start or the end of the line on screen.
     EraseLine { back: bool }
+    /// Erases to the end of the line in the file, as Control+K does on a Mac.
+    Kill
+    /// Letters that are not finished, such as an accent that waits for its letter.
+    Compose { text: str }
     /// Checks or unchecks a task, or makes the line one.
     Check
     /// Deletes the lines with the cursor or the chosen text.
@@ -64,7 +68,7 @@ pub enum Op {
 /// Whether it changes the text, and needs to know nothing about where letters are on the screen.
 fn Op.is_writing(op: Op) -> bool {
     match op {
-        .Type { .. } | .Enter | .Erase { .. } | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
+        .Type { .. } | .Enter | .Erase { .. } | .Kill | .Indent { .. } | .Wrap { .. } | .Check | .DropLines | .Link | .Cut | .Paste | .Undo | .Redo | .Tick { .. } | .SetProp { .. } | .AddProp { .. } | .DropProp { .. } | .Replace { .. } | .Put { .. } | .KeepValues { .. } | .Rewrite { .. } | .AddBlock { .. } | .Fill { .. } => true
         _ => false
     }
 }
@@ -85,10 +89,20 @@ pub layer Board.Window(host: u64): Board needs { ui.WindowHost } {
 
 /// Which text and which raw part the reader shows.
 @derive(Copy, Eq)
-pub struct Shown { rev: Option<u64> = .None, raw: Option<(u64, u64)> = .None }
+pub struct Shown { rev: Option<u64> = .None, raw: Option<(u64, u64)> = .None, live: Option<Opened> = .None }
 
 @derive(Copy)
-pub struct Press { held: bool = false, x: f32 = 0.0, y: f32 = 0.0, moved: bool = false }
+pub struct Press {
+    held: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    moved: bool = false
+    /// How often it was clicked, and what that chose.
+    clicks: u32 = 1
+    unit: Option<(u64, u64)> = .None
+    /// Where the pointer is held above or below the note, which then goes on scrolling.
+    beyond: Option<(f32, f32)> = .None
+}
 
 fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
     // Until the user has chosen a version, nothing more is typed.
@@ -102,6 +116,7 @@ fn note_input(s: State, p: Pane, e: ui.InputEvent, gap: f32) -> ui.Reply<Msg> {
         .Up { .. } | .Cancel => if p.press.held { .Send(.Edit { op: .Release }) } else { .Pass }
         .Blur => if s.may_edit { .Send(.Edit { op: .Save }) } else { .Pass }
         .Text { text } => if p.editing { .Send(.Edit { op: .Type { text: text.clone() } }) } else { .Pass }
+        .Composing { text, .. } => if p.editing { .Send(.Edit { op: .Compose { text: text.clone() } }) } else { .Pass }
         .Key { key, .. } => if p.editing { match key_op(s, key, e.mods) { .Some(op) => .Send(.Edit { op }), .None => .Pass } } else { .Pass }
         _ => .Pass
     }
@@ -127,6 +142,7 @@ priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 fn op_for(key: ui.KeyIn, m: ui.Mods, mac: bool) -> Option<Op> {
     // Elsewhere Alt belongs to the window: back and forward.
     if m.opt && (!mac || m.cmd) { return .None }
+    if mac && m.ctrl { return if m.opt || m.cmd { .None } else { control_op(key, m.shift) } }
     let word = if mac { m.opt } else { m.cmd }
     let line = mac && m.cmd
     if m.opt && !(key is .Left | .Right | .Up | .Down | .Backspace | .Delete) { return .None }
@@ -262,15 +278,15 @@ fn State.hear_disk(mut s: State) -> bool needs { vault.Files } {
 /// Brings the reader up to date with the draft. `always` also when the text is the same.
 fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     if sheet_of(s.drafts[i].path) is .Canvas { return s.show_board(s.drafts[i].path.clone(), s.drafts[i].doc.to_str()) }
-    let raw: Option<(u64, u64)> = if s.pane.editing { .Some(s.drafts[i].raw_range()) } else { .None }
-    let want = Shown { rev: .Some(s.drafts[i].doc.rev()), raw }
+    // Nothing opens or closes under a pointer that is held down.
+    if s.pane.press.held && s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && !always { return }
+    let (want, part, live) = s.view_of(i)
     if want == s.pane.shown && !always { return }
     // A place that was searched for is only known in the text it was found in.
     if want.rev != s.pane.shown.rev { s.pane.found = .None }
     let props = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front)
     s.pane.shown = want
-    let part: Option<RawPart> = match raw { .Some((from, to)) => .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None => .None }
-    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside)
+    let page = make_page(s.drafts[i].note, s.drafts[i].path, s.lib, part, mut s.inside, live)
     let view = s.note_view()
     if page.note.blocks.is_empty() {
         let path = s.drafts[i].path.clone()
@@ -281,6 +297,16 @@ fn State.show_draft(mut s: State, i: u64, always: bool) needs { vault.Files } {
     }
     s.pane.reader.props = move props
     s.pane.reader.change(move page, view, s.look)
+}
+
+/// How draft `i` is to be shown now.
+priv fn State.view_of(s: State, i: u64) -> (Shown, Option<RawPart>, Option<note.Live>) {
+    let rev = s.drafts[i].doc.rev()
+    if !s.pane.editing { return (Shown { rev: .Some(rev) }, .None, .None) }
+    match s.drafts[i].writing() {
+        .Live { live } => (Shown { rev: .Some(rev), live: .Some(Opened { block: live.block, open: live.open, kind: live.kind }) }, .None, .Some(live))
+        .Raw { from, to } => (Shown { rev: .Some(rev), raw: .Some((from, to)) }, .Some(RawPart { from, to, text: s.drafts[i].text()[from..to].clone() }), .None)
+    }
 }
 
 /// Does everything that was asked since the last frame, in order.
@@ -332,6 +358,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
     let i = s.open_draft() ?? return
     // Typed just before another note was opened: this one is left, so it is saved at once.
     if s.drafts[i].path != here { s.drafts[i].due_ns = 1 }
+    s.drafts[i].settle()
     s.lay_draft(i)
     if follow { s.follow_caret(i) }
 }
@@ -339,8 +366,7 @@ priv fn State.run_side(mut s: State, move ops: Vec<(str, Op)>) needs { vault.Fil
 /// Shows the draft as it is now, with its rows laid out. When only the cursor moved to another piece, it stays at
 /// its height on the screen, and the text around it moves instead.
 fn State.lay_draft(mut s: State, i: u64) needs { vault.Files, Ruler } {
-    let raw: Option<(u64, u64)> = if s.pane.editing { .Some(s.drafts[i].raw_range()) } else { .None }
-    let moved = s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && s.pane.shown.raw != raw
+    let moved = s.pane.shown.rev == .Some(s.drafts[i].doc.rev()) && s.pane.shown != s.view_of(i).0
     let hold: Option<f32> = if moved { s.caret_height(i) } else { .None }
     s.show_draft(i, false)
     s.open_at_caret(i)
@@ -407,21 +433,14 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         .Press { x, y, clicks, extend } => {
             s.lay_draft(i)
             let at = s.byte_under(i, x, y)
-            s.pane.press = Press { held: s.pane.press.held, x, y }
             let more = extend && s.pane.editing
             s.pane.editing = true
             s.pane.found = .None
             s.drafts[i].go(at, more)
             s.drafts[i].wish_x = .None
-            if clicks == 2 {
-                let (a, b) = s.drafts[i].word_at(s.drafts[i].sel.caret)
-                s.drafts[i].go(a, false)
-                s.drafts[i].go(b, true)
-            } else if clicks > 2 {
-                let (a, b) = note.line_around(s.drafts[i].text(), s.drafts[i].sel.caret)
-                s.drafts[i].go(a, false)
-                s.drafts[i].go(b, true)
-            }
+            let unit = s.drafts[i].unit_at(s.drafts[i].sel.caret, clicks)
+            if clicks > 1 { s.drafts[i].choose_from(unit, unit.0, clicks) }
+            s.pane.press = Press { held: s.pane.press.held, x, y, clicks, unit: .Some(unit) }
         }
         .Drag { x, y } => {
             if !s.pane.press.moved && std.f32.abs(x - s.pane.press.x) < STILL && std.f32.abs(y - s.pane.press.y) < STILL { return }
@@ -429,16 +448,23 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
             s.lay_draft(i)
             // Beyond the edge, the note scrolls along.
             let view = s.note_view()
+            s.pane.press.beyond = .None
             if y < 0.0 || y > view {
-                let _ = s.pane.reader.list.scroll_by(std.num.clamp(if y < 0.0 { y } else { y - view }, -60.0, 60.0))
+                s.pane.press.beyond = .Some((x, y))
+                let _ = s.pane.reader.list.scroll_by(std.num.clamp(if y < 0.0 { y } else { y - view }, -60.0, 60.0) * 0.4)
                 s.pane.reader.prepare(s.note_width(), view, s.pics, s.kind, s.look)
             }
             let at = s.byte_under(i, x, std.num.clamp(y, 0.0, view))
-            s.drafts[i].go(at, true)
+            if s.pane.press.clicks > 1 { s.drafts[i].choose_from(s.pane.press.unit ?? (at, at), at, s.pane.press.clicks) } else { s.drafts[i].go(at, true) }
         }
-        .Release => ()
+        .Release => { s.pane.press.beyond = .None }
+        .Compose { text } => { s.pane.composing = text.clone() }
+        .Kill => s.drafts[i].kill()
         .Go { way, extend, word } => s.go(i, way, extend, word)
-        .Type { text } => s.drafts[i].type_text(text)
+        .Type { text } => {
+            s.pane.composing = ""
+            s.drafts[i].type_text(text)
+        }
         .Enter => s.drafts[i].enter()
         .Erase { back, word } => s.drafts[i].erase(back, if word { .Word } else { .Letter })
         .Indent { back } => s.drafts[i].indent(back)
@@ -550,6 +576,10 @@ priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs
             s.drafts[i].go(to, extend)
             s.drafts[i].wish_x = .None
         }
+        .LineStart | .LineEnd => {
+            s.drafts[i].go(s.drafts[i].line_edge(way is .LineEnd), extend)
+            s.drafts[i].wish_x = .None
+        }
         _ => {
             s.lay_draft(i)
             let here = s.pane.reader.point_of(at, s.drafts[i].text(), s.pics, s.kind, s.look) ?? return
@@ -570,19 +600,6 @@ priv fn State.go(mut s: State, i: u64, way: Way, extend: bool, word: bool) needs
             }
             s.drafts[i].go(to, extend)
             s.drafts[i].wish_x = if way is .Start | .End { .None } else { .Some(x) }
-        }
-    }
-}
-
-/// The empty lines between two pieces are not on show, so the cursor passes over them.
-fn Draft.over_gap(d: Draft, at: u64, back: bool) -> u64 {
-    match d.note.piece_at(at) {
-        .Ok(_) => at
-        .Err(next) => {
-            // An empty line that was begun by hand is on show.
-            let raw = d.raw_range()
-            if at >= raw.0 && at <= raw.1 { return at }
-            if back { if next > 0 { d.note.pieces[next - 1].end } else { at } } else if next < d.note.pieces.len() { d.note.pieces[next].start } else { at }
         }
     }
 }

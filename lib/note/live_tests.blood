@@ -1,0 +1,121 @@
+namespace note
+
+/// What is on show with the cursor at `|`, with the cursor put into it. Hidden signs are not in it.
+priv fn seen(marked: str) -> str {
+    let at = marked.find("|") ?? marked.len()
+    let src = marked.replace("|", "")
+    let n = read(src)
+    let .Some(l) = n.live_at(src, at) else { return "raw" }
+    if !l.on { return "nowhere, next ${n.stop_near(src, at, false, at)}, before ${n.stop_near(src, at, true, at)}" }
+    let i = find_in_text(l.places, at)
+    "${l.text.plain[0..i]}|${l.text.plain[i..l.text.plain.len()]}"
+}
+
+test "only the signs that the cursor touches are on show" {
+    assert seen("a| **bold** and *more*") == "a| bold and more"
+    assert seen("a |**bold** and *more*") == "a |**bold** and more"
+    assert seen("a **bo|ld** and *more*") == "a **bo|ld** and more"
+    assert seen("a **bold**| and *more*") == "a **bold**| and more"
+    assert seen("a **bold** |and *more*") == "a bold |and more"
+    assert seen("**b *c|* d** `x` e") == "**b *c|* d** x e"
+    assert seen("see [[sea|]] now") == "see [[sea|]] now"
+    assert seen("see [the sea](http://a.b) n|ow") == "see the sea n|ow"
+    assert seen("see [the s|ea](http://a.b) now") == "see [the s|ea](http://a.b) now"
+    assert seen("a \\*b| c") == "a *b| c"
+    assert seen("a \\|*b c") == "a \\|*b c"
+    assert seen("x &amp; y|") == "x & y|"
+    assert seen("x &a|mp; y") == "x &a|mp; y"
+    assert seen("a ==b|== c") == "a ==b|== c"
+    assert seen("sum $$a^2$$ is|") == "sum a^2 is|"
+    assert seen("one\ntwo| **three**\n**four**") == "one\ntwo| three\nfour"
+    assert seen("one **two\nth|ree** four") == "one **two\nth|ree** four"
+}
+
+test "what was just typed is on show before it is read" {
+    assert seen("word |") == "word |"
+    assert seen("word  |") == "word  |"
+    assert seen("Things:\n|") == "Things:\n| "
+    assert seen("- one\n- |") == "|"
+    assert seen("- [ ] one\n- [ ] |") == "|"
+    assert seen("# |") == "# |"
+    assert seen("# Tit|le") == "Tit|le"
+    assert seen("# |Title") == "# |Title"
+    assert seen("Title|\n===") == "Title|\n==="
+    assert seen("# Head\n|") == "raw"
+    let n = read("Things:\n-")
+    let l = n.live_at("Things:\n-", 9) ?? Live { block: 9, kind: .Rule, marker: .None, text: Text {}, places: [] }
+    assert l.kind is .Para && l.text.plain == "Things:\n-"
+    let tag = read("#").live_at("#", 1) ?? l
+    assert tag.kind is .Para && tag.text.plain == "#"
+    assert read("- [ ] a\n- [ ] ").live_at("- [ ] a\n- [ ] ", 14) is .Some(Live { marker: .Task { done: false }, .. })
+}
+
+test "a list item shows its sign before it has a word" {
+    for (marked, above) in [("Things:\n- |", "Things:"), ("- a **b**\n    - |", "a b"), ("one\ntwo\n1. |\n\nmore", "one\ntwo"), ("> a\n> * |", "a")] {
+        let at = marked.find("|") ?? 0
+        let src = marked.replace("|", "")
+        let l = read(src).live_at(src, at) ?? Live { block: 9, kind: .Rule, marker: .None, text: Text {}, places: [] }
+        assert l.above is .Some(t) && t.plain == above && l.places == [at] && !(l.marker is .None) && l.on
+        // The signs in front of it are passed.
+        assert read(src).stop_near(src, at - 1, false, at) == at && read(src).stop_near(src, at - 1, true, at) < at - 2
+    }
+    assert seen("Things:\n-|") == "Things:\n-|" && seen("Things:\n- x|") == "x|"
+}
+
+test "the cursor never stands in the signs of a list or a quote" {
+    assert seen("- on|e\n- two") == "on|e"
+    assert seen("- one\n-| two") == "nowhere, next 8, before 5"
+    assert seen("- one\n|- two") == "nowhere, next 8, before 5"
+    assert seen("|- one") == "nowhere, next 2, before 2"
+    assert seen("- one\n    - [ ]| two") == "nowhere, next 16, before 5"
+    assert seen("> a\n>| b") == "nowhere, next 6, before 3"
+    assert seen("> a **b|** c") == "a **b|** c"
+    assert seen("- a\n  mo|re") == "a\nmo|re"
+    let src = "- a\n\n- b"
+    assert read(src).stop_near(src, 4, false, 3) == 7 && read(src).stop_near(src, 4, true, 7) == 3 && read(src).stop_near(src, 4, false, 4) == 4
+}
+
+test "code keeps its fences hidden, and a callout its box" {
+    assert seen("```go\na := |1\n```") == "a := |1"
+    assert seen("```go\na\n|\n```") == "a\n| "
+    assert seen("```go\n|\n```") == "|"
+    assert seen("```g|o\na\n```") == "raw"
+    assert seen("```go\na\n``|`") == "raw"
+    assert seen("```go\na|") == "raw"
+    assert seen("```go\n|```") == "raw"
+    assert read("| a |\n|---|\n| b |").live_at("| a |\n|---|\n| b |", 14) is .None
+    assert seen("> [!note]|\n> a") == "[!note]|"
+    assert seen("> [!note] T|i\n> a") == "T|i"
+    assert seen("> [!note] T\n> a|b") == "a|b"
+}
+
+test "whatever the text and the cursor, what is on show is what stands in the file" (seed: u64) {
+    let d = Dice { state: seed + 4000 }
+    for round in 0..400 {
+        let src = if round % 4 == 3 { random_noted(mut d, 20) } else { random_text(mut d, 3 + round / 12) }
+        let n = read(src)
+        for _ in 0..6 {
+            let at = boundary(src, d.below(src.len() + 1))
+            for back in [false, true] {
+                let to = n.stop_near(src, at, back, at)
+                assert to <= src.len() && src.is_char_boundary(to)
+            }
+            let .Some(l) = n.live_at(src, at) else { continue }
+            assert l.places.len() == l.text.plain.len() + 1
+            for i in 1..l.places.len() { assert l.places[i] >= l.places[i - 1] }
+            let end: u64 = 0
+            for m in l.text.marks {
+                assert m.start >= end && m.end > m.start && m.end <= l.text.plain.len()
+                end = m.end
+            }
+            assert l.block < n.blocks.len()
+            // Every byte of the opened part is there, but for the signs that lines start with.
+            if l.open is .Some((a, z)) {
+                assert a <= z && z <= src.len()
+                for i in 0..l.text.plain.len() {
+                    if l.places[i] >= a && l.places[i] < z { assert src.byte(l.places[i]) == l.text.plain.byte(i) || src.byte(l.places[i]) == '\t' }
+                }
+            } else if !(l.kind is .Code) && !(l.text.plain.is_empty()) { assert l.text == n.blocks[l.block].text }
+        }
+    }
+}

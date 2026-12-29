@@ -1,11 +1,11 @@
 /// New notes, renaming, deleting, conflicts and offered names, with the real way of saving on a vault in memory.
 namespace bloodsidian
 
-priv fn on_disk(path: str) -> Option<str> needs { std.sys.Fs } {
+fn on_disk(path: str) -> Option<str> needs { std.sys.Fs } {
     try { .Some(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
 }
 
-priv fn tell(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn tell(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
     for _ in 0..3 {
         turn(mut s)
@@ -18,7 +18,7 @@ priv fn tell(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, sav
     }
 }
 
-priv fn type_in(mut s: State, text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { tell(mut s, .Edit { op: .Type { text: text.clone() } }) }
+fn type_in(mut s: State, text: str) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { tell(mut s, .Edit { op: .Type { text: text.clone() } }) }
 
 test "a new note is made, written and saved" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
@@ -40,11 +40,18 @@ test "a new note is made, written and saved" {
             s.save_soon()
             tell(mut s, .Edit { op: .Release })
             assert on_disk("/e/Fresh idea.md") is .Some(t) && t == "Hello"
-            // A folder that does not exist is not made up.
+            // Folders in front that do not exist are made.
             tell(mut s, .Ask { question: .New })
-            tell(mut s, .AskType { text: "nowhere/x" })
+            tell(mut s, .AskType { text: "Logs/2026/Day one" })
             tell(mut s, .AskEnter)
-            assert s.notice.contains("folder does not exist") && s.path() == "Fresh idea.md"
+            assert s.notice.is_empty() && s.path() == "Logs/2026/Day one.md" && on_disk("/e/Logs/2026/Day one.md") is .Some(_)
+            for text in ["../out/x", "/etc/x", "a//b", ".git/x"] {
+                tell(mut s, .Ask { question: .New })
+                tell(mut s, .AskType { text: text.clone() })
+                tell(mut s, .AskEnter)
+                assert !s.ask.trouble.is_empty() && s.path() == "Logs/2026/Day one.md"
+                tell(mut s, .AskClose)
+            }
         }
     }
 }

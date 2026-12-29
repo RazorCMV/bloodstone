@@ -14,6 +14,16 @@ test "on a Mac, Option goes by words and Command by lines" {
     assert op_for(.Left, cmd, false) == .Some(.Go { way: .Left, extend: false, word: true })
 }
 
+test "on a Mac, the Control keys work as in every text field" {
+    let c = ui.Mods { ctrl: true }
+    let all: Vec<Option<Op>> = []
+    for ch in [0x61u32, 0x65, 0x6b, 0x64, 0x78] { all.push(op_for(.Char { ch }, c, true)) }
+    assert all[0] == .Some(.Go { way: .LineStart, extend: false, word: false }) && all[1] == .Some(.Go { way: .LineEnd, extend: false, word: false })
+    assert all[2] == .Some(.Kill) && all[3] == .Some(.Erase { back: false, word: false }) && all[4] is .None
+    // The key that goes to the next tab must not move a list item.
+    assert op_for(.Tab, c, true) is .None
+}
+
 priv fn vault_of_three() -> State needs { std.sys.Fs, vault.Files } {
     for n in ["a", "b", "c"] { put("/k/$n.md", "# $n") }
     let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }

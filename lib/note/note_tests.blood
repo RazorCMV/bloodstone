@@ -59,7 +59,7 @@ test "frontmatter is cut out only when it is closed" {
 
 test "Windows line endings and a byte order mark" {
     let n = read("\u{feff}---\r\na: 1\r\n---\r\nx\r\ny\r\n")
-    assert n.blocks[0].text.plain == "x y"
+    assert n.blocks[0].text.plain == "x\ny"
     assert read("\u{feff}# T").blocks[0].text.plain == "T"
 }
 
@@ -75,7 +75,7 @@ test "a callout has a type, a title and a fold, and holds its blocks" {
     let n = read("> [!tip]- **Bold** title\n> body\n> more\n>\n> - item\n\nafter")
     assert n.groups[0].kind == .Callout { style: "tip", folds: true, open: false }
     assert n.blocks[0].kind == .Title && n.blocks[0].text.plain == "Bold title"
-    assert n.blocks[1].text.plain == "body more" && n.blocks[1].group == .Some(0)
+    assert n.blocks[1].text.plain == "body\nmore" && n.blocks[1].group == .Some(0)
     assert n.blocks[2].marker == .Bullet && n.blocks[2].group == .Some(0)
     assert n.blocks[3].group == .None
     let made_up = read("> [!made-up-type]\n> x")

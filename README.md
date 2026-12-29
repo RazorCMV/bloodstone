@@ -73,6 +73,8 @@ On one Apple silicon laptop, with the 39 demo notes:
   What a query asks for beyond that is named in its place. No more than 1,000 results are shown, and a query that takes too long is stopped.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
+- While writing, tables, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
+  A line break in a note is always shown as one; Obsidian's setting for strict line breaks is not read.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
@@ -219,8 +221,10 @@ These are in the command palette (`Cmd+P`).
 
 ### Write without fighting the file
 
-- Click in a note and type: the block with the cursor shows its Markdown while the rest stays formatted. `Cmd+E` and
-  `Escape` start and stop keyboard writing.
+- Click in a note and type: nothing moves, and only the signs that the cursor touches, such as `**` or a link's brackets, are shown. `Cmd+E`
+  and `Escape` start and stop keyboard writing. Clicking twice or three times chooses a word or a line, and dragging goes on by words or lines.
+- Folders are made, renamed, moved and thrown away in the file tree: right-click one, use its three dots, or the plus above the tree.
+  A note or folder can be dragged onto a folder, and all links follow. A new note with `Logs/2026/` in front of its name gets those folders.
 - Undo and redo, bold and italic, list indentation, find and replace, property editing, `[[` note-name completion and
   pasted pictures.
 - Type `/` for a menu of blocks, dates and templates, and `#` for the vault's tags. Pasting a web address over chosen text makes a link.
@@ -289,6 +293,7 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |
 | `Cmd+Z`, `Cmd+Y` | Undo, redo (also takes back an agent's change) |
 | `Alt+arrows`, `Cmd+arrows` | While writing: by word; to the start or end of the line or note |
+| `Ctrl+A`, `Ctrl+E`, `Ctrl+K` | While writing: start and end of the line, delete to its end, and the Mac's other Ctrl keys (`B F P N H D`) |
 | `Cmd+B`, `Cmd+I`, `Cmd+K`, `Cmd+/` | Bold, italic, link, comment |
 | `Cmd+L`, `Cmd+D` | While writing: check or uncheck a task; delete the line |
 | `Cmd+S`, `Cmd+Alt+F` | Save now; find and replace in the open note |

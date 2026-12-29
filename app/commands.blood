@@ -46,6 +46,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     s.more_commands(mut out)
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
+    out.append_move(s.folder_commands())
     out.push(command("New canvas", "", .Ask { question: .NewCanvas }))
     out.push(command("New drawing", "", .Ask { question: .NewDrawing }))
     out.push(command("Today's note", "", .Diary { week: false }))

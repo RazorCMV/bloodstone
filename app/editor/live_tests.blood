@@ -1,0 +1,118 @@
+/// Writing leaves the note as it looks: nothing jumps when a line is clicked, and only the signs at the cursor are on show.
+namespace bloodsidian
+
+const PLAIN: str = "# Day\n\nThe *north* bed gets **tomatoes** and [[Beans]].\n\n- Seeds\n- A hose\n    - and a tap\n\n1. First\n\n- [ ] Call Ana\n\n> A quote.\n\n```go\nx := 1\n```\n\nLast line."
+
+/// How high each row is, and what stands in it.
+priv fn heights(s: State) -> Vec<i64> { [s.pane.reader.list.rows.top(i) for i in 0..s.pane.reader.rows.len()] }
+
+test "a click moves nothing: every row stays where it was" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk(PLAIN)
+        turn(mut s)
+        let was = heights(s)
+        for words in ["Day", "north", "tomatoes", "Beans", "Seeds", "hose", "and a tap", "First", "Call", "quote", "x := 1", "Last"] {
+            tap(mut s, words, 1)
+            assert ahead(s, words.len()) == words && s.pane.reader.caret is .Some(_)
+            assert heights(s) == was
+        }
+        act(mut s, .Leave)
+        assert heights(s) == was && draft_text(s) == PLAIN
+    }
+}
+
+test "the signs show when the cursor comes to them, and go when it leaves" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("a **b** c")
+        turn(mut s)
+        act(mut s, .Begin)
+        let seen: Vec<str> = []
+        for _ in 0..9 {
+            seen.push(s.pane.reader.page.note.blocks[0].text.plain.clone())
+            act(mut s, .Go { way: .Right, extend: false, word: false })
+        }
+        assert seen == ["a b c", "a b c", "a **b** c", "a **b** c", "a **b** c", "a **b** c", "a **b** c", "a **b** c", "a b c"]
+    }
+}
+
+test "arrows never stop at what cannot be seen" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("- a\n- b\n\n> c\n> d")
+        turn(mut s)
+        act(mut s, .Begin)
+        s.add_op(.Select { from: 2, to: 2 })
+        let stops: Vec<u64> = []
+        for _ in 0..8 {
+            act(mut s, .Go { way: .Right, extend: false, word: false })
+            stops.push(caret(s))
+        }
+        assert stops == [3, 6, 7, 11, 12, 15, 16, 16]
+        let back: Vec<u64> = []
+        for _ in 0..7 {
+            act(mut s, .Go { way: .Left, extend: false, word: false })
+            back.push(caret(s))
+        }
+        assert back == [15, 12, 11, 7, 6, 3, 2]
+    }
+}
+
+test "a new list item never makes the line above a heading" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("Things:")
+        turn(mut s)
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        act(mut s, .Enter)
+        for t in ["-", " ", "o"] {
+            act(mut s, .Type { text: t.clone() })
+            assert s.pane.reader.page.note.blocks[0].kind is .Para
+        }
+        assert s.pane.reader.page.note.blocks[1].marker is .Bullet && draft_text(s) == "Things:\n- o"
+        act(mut s, .Enter)
+        act(mut s, .Enter)
+        act(mut s, .Type { text: "x" })
+        // What comes after the list is not a part of its last item.
+        assert s.drafts[0].note.blocks[2].marker is .None && draft_text(s) == "Things:\n- o\n\nx"
+    }
+}
+
+test "nothing opens under a pointer that is held, and the note scrolls on beyond the edge" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let long = PLAIN
+        for i in 0..80 { long.push("\n\nLine $i") }
+        let s = desk(long)
+        turn(mut s)
+        let (x, y) = spot_of(mut s, "tomatoes")
+        let _ = update(mut s, .Edit { op: .Press { x: x + 1.0, y, clicks: 1, extend: false } }, ui.Cmds.new<Msg>())
+        turn(mut s)
+        assert s.pane.reader.page.note.blocks[1].text.plain == "The north bed gets tomatoes and Beans."
+        let _ = update(mut s, .Edit { op: .Drag { x, y: s.note_view() + 40.0 } }, ui.Cmds.new<Msg>())
+        turn(mut s)
+        let before = caret(s)
+        for i in 1u64..20 {
+            assert s.tick(s.now + 16_000_000)
+            turn(mut s)
+        }
+        assert caret(s) > before
+        act(mut s, .Release)
+        let end = caret(s)
+        let _ = s.tick(s.now + 16_000_000)
+        turn(mut s)
+        assert caret(s) == end
+    }
+}
+
+test "a letter that is not finished is not in the note" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = desk("caf")
+        turn(mut s)
+        act(mut s, .Begin)
+        act(mut s, .Go { way: .Bottom, extend: false, word: false })
+        act(mut s, .Compose { text: "´" })
+        assert s.pane.composing == "´" && draft_text(s) == "caf" && s.takes_letters() && s.caret_place() is .Some(_)
+        act(mut s, .Type { text: "é" })
+        assert s.pane.composing.is_empty() && draft_text(s) == "café"
+        s.ask(.New)
+        assert !s.takes_letters()
+    }
+}

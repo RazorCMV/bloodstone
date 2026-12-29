@@ -110,6 +110,7 @@ pub enum Msg {
     /// The box of the task at byte `start` was clicked.
     Tick { start: u64 }
     Ask { question: Question }
+    Folder { act: FolderAct }
     AskType { text: str }
     /// Another template for the new note.
     AskStep { down: bool }
@@ -152,7 +153,10 @@ pub struct State {
     /// The side that has the keyboard, and the other one if there are two. `right` tells which side `pane` is.
     pane: Pane
     other: Option<Pane> = .None
+    tidying: Folders = Folders {}
     right: bool = false
+    /// Where the Mac was told that the cursor is.
+    told_caret: Option<ui.Rect> = .None
     /// Changes of drawings that wait for the next frame.
     sketching: Vec<SketchWish> = []
     /// How much of the room the left side gets.
@@ -702,6 +706,8 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Row { row, tab } => {
             if row >= s.tree.rows.len() { return cmds }
             s.tree.cursor = row
+            s.tidying.held = .None
+            s.choose_folder()
             s.stop_writing()
             if s.tree.step(.Enter) is .Some(entry) {
                 let path = s.tree.entries[entry].path.clone()
@@ -712,6 +718,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.fit_tree()
         }
         .Tree { step } => {
+            defer { s.choose_folder() }
             if s.tree.step(step) is .Some(entry) {
                 let path = s.tree.entries[entry].path.clone()
                 s.open(path, "", false)
@@ -980,6 +987,13 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
                 cmds.focus(if typed { ask_field() } else { ui.Id.none() })
             }
         }
+        .Folder { act } => {
+            let was = s.tidying.menu is .Some(_)
+            let next = s.act_on_folder(act)
+            if s.tidying.menu is .Some(_) && !was { cmds.focus(ui.Id.none()) }
+            if next is .Some(m) { return take(mut s, m, move cmds) }
+            if was && s.tidying.menu is .None && s.pane.editing { cmds.focus(s.note_field()) }
+        }
         .AskType { text } => {
             s.ask.text = text
             s.ask.trouble = ""
@@ -1087,6 +1101,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .FindEnter)
         return
     }
+    if s.tidying.menu is .Some(_) { return folder_keys(mut v) }
     if s.bases.columns.on {
         column_keys(mut v)
         return
@@ -1268,10 +1283,10 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
         draw_vault_name(s, inside, mut v)
         draw_stars(s, inside, mut v)
         let here = s.path()
-        draw_tree(s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
+        draw_tree(s, s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
         draw_calendar(s, inside, mut v)
     }
-    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), _ => .Pass } }
+    v.on_input() { move e => match e.kind { .Wheel { dy, .. } => .Send(.ScrollTree { dy }), .Down { button: .Right, .. } => .Send(.Folder { act: .Open { path: "", x: e.rect.x + e.x, y: e.rect.y + e.y } }), _ => .Pass } }
 }
 
 /// The sidebar over the note, for windows without room beside it. A tap beside it closes it.
@@ -1322,6 +1337,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
         draw_count(s, mut v)
+        draw_composing(s, mut v)
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }
         if !s.has_panel() && s.peek.on { draw_peek(s, mut v) }
@@ -1331,6 +1347,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.bases.columns.on { draw_columns(s, s.bases.columns, mut v) }
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
+        draw_folders(s, mut v)
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }
         if s.large is .Some(d) { draw_large(s, d, mut v) }
     }

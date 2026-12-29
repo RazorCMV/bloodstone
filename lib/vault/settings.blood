@@ -10,6 +10,8 @@ pub struct Settings {
     /// Where notes go that a link makes. With `fresh_beside`, beside the note with the link.
     fresh: str = ""
     fresh_beside: bool = false
+    /// Obsidian was told to put new notes at the top of the vault.
+    fresh_top: bool = false
     /// The folder with the templates. Empty when there is none.
     templates: str = ""
     date: str = "YYYY-MM-DD"
@@ -64,6 +66,7 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     let app = words(root, "app.json", "", ["attachmentFolderPath", "newFileLocation", "newFileFolderPath"])
     let place = app[0].clone()
     s.fresh_beside = app[1] == "current"
+    s.fresh_top = app[1] == "root"
     if app[1] == "folder" { s.fresh = inside(app[2]) ?? "" }
     // `./` and what follows it start at the note's folder.
     s.beside = place == "." || place.starts_with("./")

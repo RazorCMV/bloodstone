@@ -16,6 +16,11 @@ static int64_t put(const void *from, size_t n, uint8_t *into, size_t cap) {
     return (int64_t)n;
 }
 
+// A key that is held down repeats. Blood cannot take back the letter that the Mac's list of accents would replace.
+__attribute__((constructor)) static void bloodstone_hold_repeats(void) {
+    @autoreleasepool { [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ApplePressAndHoldEnabled": @NO}]; }
+}
+
 int64_t bloodstone_program_path(uint8_t *into, size_t cap) {
     char raw[4096];
     uint32_t size = sizeof raw;

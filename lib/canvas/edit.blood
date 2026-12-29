@@ -179,12 +179,13 @@ priv fn Board.paint(b: Board, name: str, item: u64, color: Option<Color>) -> Vec
 pub fn Board.moved(b: Board, from: str, to: str) -> Vec<index.Edit> {
     let out: Vec<index.Edit> = []
     for n in b.nodes {
-        let name = match n.what {
-            .File { path, .. } => if path == from { "file" } else { continue }
-            .Group { picture, .. } => if picture == from { "background" } else { continue }
+        // A folder takes along what is in it.
+        let (name, was) = match n.what {
+            .File { path, .. } => if path == from || path.starts_with("$from/") { ("file", path.clone()) } else { continue }
+            .Group { picture, .. } => if picture == from || picture.starts_with("$from/") { ("background", picture.clone()) } else { continue }
             _ => continue
         }
-        set(b.src, b.item("nodes", n.item), name, .Some(quoted(to)), mut out)
+        set(b.src, b.item("nodes", n.item), name, .Some(quoted("$to${was[from.len()..]}")), mut out)
     }
     in_order(mut out)
     out

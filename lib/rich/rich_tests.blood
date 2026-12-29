@@ -106,6 +106,19 @@ test "a formula takes the room it needs, and the words after it stay in place" {
     assert raw.runs[i].face is .Code && lines_of(text, raw) == lines_of(text, p)
 }
 
+test "the cursor can stand on an empty line" {
+    let set = Setting { size: theme.TextSize { size: 10.0, line: 20.0 }, code: true }
+    let text = note.Text { plain: "\nab\n\n\n  c d" }
+    let p = place(text, set, 500.0, Advances.fixed(1.0))
+    let lines: Vec<u64> = []
+    for at in 0..=text.plain.len() {
+        let (x, line) = p.point_of(text.plain, at) { s, size, _ => std.text.char_count(s).to_f32() * size }
+        lines.push(line)
+        assert p.byte_near(text.plain, x, line) { s, size, _ => std.text.char_count(s).to_f32() * size } == at
+    }
+    assert lines == [0, 1, 1, 1, 2, 3, 4, 4, 4, 4, 4, 4]
+}
+
 test "a place inside a letter counts as in front of it" {
     let text = note.Text { plain: "a🔁b" }
     let p = place(text, Setting { size: theme.TextSize { size: 10.0, line: 20.0 } }, 500.0, Advances.fixed(1.0))
