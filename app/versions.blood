@@ -330,6 +330,7 @@ priv fn State.show_past_of(mut s: State, path: str, gone: bool) {
     s.more.past.listing = true
     let (root, turn) = (s.lib.root.clone(), s.more.past.turn)
     s.more.past.jobs.push(.List { backup: s.more.past.place.clone(), root: root.clone(), path: path.clone(), turn })
+    if !s.more.git_mine { return }
     s.more.past.git = true
     s.more.past.jobs.push(.Git { root, path: path.clone(), turn })
 }

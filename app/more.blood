@@ -40,6 +40,8 @@ pub struct More {
     /// The open note is to be exported before the next frame.
     exports: bool = false
     past: Past = Past {}
+    /// The user said that this vault's git repository is their own.
+    git_mine: bool = false
 }
 
 fn State.act_on_more(mut s: State, act: MoreAct, mut cmds: ui.Cmds<Msg>) {
@@ -121,6 +123,7 @@ fn State.more_commands(s: State, mut out: Vec<Command>) {
 fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
     saved.stars = [p.clone() for p in m.stars if exists.contains(p)]
     saved.uncounted = m.uncounted
+    saved.git_mine = m.git_mine
     for path in m.folds.keys() {
         if exists.contains(path) && m.folds.get_cloned(path) is .Some(shut) { saved.folds.push(state.Folds { path: path.clone(), shut }) }
     }
@@ -129,6 +132,7 @@ fn More.to_save(m: More, exists: std.Map<str, bool>, mut saved: state.Saved) {
 fn More.restore(mut m: More, saved: state.Saved) {
     m.stars = saved.stars.clone()
     m.uncounted = saved.uncounted
+    m.git_mine = saved.git_mine
     for f in saved.folds { m.folds.insert(f.path.clone(), f.shut.clone()) }
 }
 
