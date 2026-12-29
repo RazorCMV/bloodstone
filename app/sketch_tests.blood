@@ -314,3 +314,48 @@ test "a new drawing is made and drawn in, and a large or damaged one is not chan
         }
     }
 }
+
+test "a drawing that was only opened gets an older version back, and undo works" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for (path, end, old) in [("d.excalidraw", ".excalidraw", ART.replace("\"width\":400", "\"width\":90")), ("p.excalidraw.md", ".md", drawn_note(ART.replace("\"width\":400", "\"width\":90")))] {
+                let s = easel_desk("text")
+                s.more.past.place = "/b"
+                s.open(path, "", false)
+                load_all(mut s)
+                let was = on_disk("/e/$path") ?? ""
+                assert s.draft_at(path) is .None
+                s.more.past.wish = .Some(Return { path: path.clone(), text: old.clone(), label: "Today", gone: false })
+                // As the window does it: drawings are brought up to date before anything is saved.
+                let _ = s.run_jobs()
+                let _ = s.run_sketches()
+                assert keep_now_of(mut s, path) == old && save.versions("/b", path).any({ v => save.version_text("/b", path, v.name) == .Ok(was.clone()) })
+                assert s.pics.scene_at(path) is .Some(k) && s.pics.scenes[k].art.elements[0].at.w == 90.0
+                let said = compared(path, old, was, false)
+                assert said.change is .Some(c) && !c.steps[0].lines.any({ l => l.text.len() > 200 }) && said.added <= 1 && said.removed <= 1
+                // The keys that the notice names, without drawing mode.
+                assert !s.pane.easel.edit
+                let shell = ui.FakeShell {}
+                let w = ui.Scene.new<Msg>(1200.0, 800.0)
+                w.prefer(.Instant)
+                let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+                w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, draw, update)
+                load_all(mut s)
+                assert keep_now_of(mut s, path) == was
+                // Another program was faster: its text is what is kept, and what undo brings back.
+                put("/e/$path", was.replace("later", "other").replace("parsed", "raw"))
+                let theirs = on_disk("/e/$path") ?? ""
+                s.more.past.wish = .Some(Return { path: path.clone(), text: old.clone(), label: "Today", gone: false })
+                tell(mut s, .Noted)
+                assert keep_now_of(mut s, path) == old && s.open_clash() is .None
+                assert save.versions("/b", path).any({ v => save.version_text("/b", path, v.name) == .Ok(theirs.clone()) })
+            }
+        }
+    }
+}
+
+/// Saves the drawing, and says what its file says then.
+priv fn keep_now_of(mut s: State, path: str) -> str needs { std.sys.Fs, save.Notes } {
+    for _ in 0..3 { for job in s.take_saves(true) { s.save_done(job.clone(), save.Notes.write(job.path, job.base, job.text, job.keep)) } }
+    on_disk("/e/$path") ?? ""
+}

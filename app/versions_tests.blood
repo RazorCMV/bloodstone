@@ -408,3 +408,17 @@ test "after a restore the keyboard writes in the note again" {
         }
     } }
 }
+
+test "what another program took from a note is kept when a cell of a base hears of it first" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let long = "A long day in the garden, with everything that was sown, watered and eaten."
+            let s = desk(long)
+            turn(mut s)
+            put("/e/n.md", "A long day")
+            assert s.draft_for("n.md") is .Some(i) && s.drafts[i].text() == "A long day"
+            let _ = s.run_jobs()
+            assert kept("n.md") == [long]
+        }
+    }
+}

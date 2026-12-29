@@ -131,10 +131,10 @@ fn list_past(backup: str, path: str) -> Vec<PastRow> needs { std.sys.Fs, std.sys
         let text: Option<str> = .None
         if v.bytes <= room {
             room -= v.bytes
-            if save.version_text(backup, path, v.name) is .Ok(t) { text = .Some(t) }
+            if save.version_text(backup, path, v.name) is .Ok(t) { text = .Some(in_words(path, t)) }
         }
         if later is .Some(b) && text is .Some(a) {
-            if a == b { continue }
+            if a == b && sheet_of(path) is .Note { continue }
             out[out.len() - 1].words = .Some(changed_count(a, b))
         }
         out.push(PastRow { at: v.seconds, utc: v.utc, name: v.name.clone() })
@@ -143,6 +143,9 @@ fn list_past(backup: str, path: str) -> Vec<PastRow> needs { std.sys.Fs, std.sys
     if !out.is_empty() { out[out.len() - 1].oldest = true }
     out
 }
+
+/// What a person reads in a file: of a canvas or a drawing only its words and shapes.
+priv fn in_words(path: str, text: str) -> str { match sheet_of(path) { .Canvas => canvas_in_words(text), .Sketch => drawing_in_words(path, text), _ => text.clone() } }
 
 /// How many words `b` has that `a` has not, and the other way round. Words that only moved do not count.
 fn changed_count(a: str, b: str) -> (u64, u64) {
@@ -177,12 +180,12 @@ fn all_words(text: str) -> Vec<str> {
 fn compared(path: str, text: str, now: str, gone: bool) -> Compared {
     let out = Compared { text: .Some(text.clone()), same: !gone && text == now, undoes: gone || undo_holds(now, as_in(now, text)) }
     if text.len() > COMPARE_BYTES || now.len() > COMPARE_BYTES { return out }
+    let (a, b) = (in_words(path, text), in_words(path, now))
     if !gone {
-        let (more, less) = changed_count(text, now)
+        let (more, less) = changed_count(a, b)
         out.added = more
         out.removed = less
     }
-    let (a, b) = if sheet_of(path) is .Canvas { (canvas_in_words(text), canvas_in_words(now)) } else { (text.clone(), now.clone()) }
     // Line endings are no words, and would mark every line.
     a = a.replace("\r\n", "\n")
     b = if gone { a.clone() } else { b.replace("\r\n", "\n") }
@@ -348,8 +351,11 @@ priv fn State.choose_past(mut s: State, to: u64) {
     s.read_past()
 }
 
-/// What the note at `path` says now, as far as the app holds it.
-priv fn State.says_now(s: State, path: str) -> Option<str> { match s.draft_at(path) { .Some(i) => .Some(s.drafts[i].doc.to_str()), .None => .None } }
+/// What the note at `path` says now, as far as the app holds it. A drawing's draft may be behind its file.
+priv fn State.says_now(s: State, path: str) -> Option<str> {
+    let i = s.draft_at(path)?
+    if sheet_of(path) is .Sketch && !s.drafts[i].is_dirty() { .None } else { .Some(s.drafts[i].doc.to_str()) }
+}
 
 /// Asks for the chosen version, unless it is there or another one is still on its way.
 priv fn State.read_past(mut s: State) {
@@ -490,16 +496,15 @@ fn State.run_past(mut s: State) -> bool needs { save.Notes, vault.Files } {
         s.more.past.wish = .Some(move r)
         return false
     }
-    let i = match s.draft_at(r.path) {
-        .Some(i) => i
-        .None => {
-            s.notice = "The note is not open any more, so nothing was changed."
+    // A drawing has no draft until it is changed, and one from before may be behind its file.
+    let known = s.draft_at(r.path)
+    if known is .None || sheet_of(r.path) is .Sketch { known = s.fresh_draft(r.path) }
+    let i = match known {
+        .Some(i) if s.drafts[i].clash is .None => i
+        _ => {
+            s.notice = if s.draft_at(r.path) is .Some(_) { "Choose between the two versions of this note first." } else { "The file cannot be read any more, so nothing was changed." }
             return false
         }
-    }
-    if s.drafts[i].clash is .Some(_) {
-        s.notice = "Choose between the two versions of this note first."
-        return false
     }
     let was = s.drafts[i].doc.to_str()
     let text = as_in(was, r.text)
