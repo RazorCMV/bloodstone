@@ -1,0 +1,361 @@
+/// New tasks from the list of tasks, and the day and priority of the chosen one, with a small month to pick from.
+namespace bloodsidian
+
+/// What is done to a task in its note.
+@derive(Copy, Eq, Show)
+pub enum TaskChange { Turn, Due { day: Option<i64> }, Rank { rank: u64 } }
+
+/// The task that a day is picked for. `raw` is its line, so that never another one gets the day.
+pub struct DayPick { path: str, raw: str, start: u64, day: i64, first: i64, text: str = "" }
+
+@derive(Copy, Eq, Show)
+pub enum TaskEdit {
+    /// Asks for the words of a new task, or stops asking.
+    New
+    /// Opens the month for a row, or for the chosen one.
+    Pick { row: Option<u64> }
+    Move { by: i64 }
+    Month { by: i64 }
+    /// Sets this day, or takes the day away.
+    Set { day: Option<i64> }
+    Clear
+    Rank { rank: u64 }
+    /// To the next higher or lower priority.
+    Raise { up: bool }
+}
+
+const LAST_DAY: i64 = 2932896
+
+priv fn State.day_pick(s: State, one: Listed) -> DayPick {
+    let day = one.task.signs.due ?? s.days.today
+    DayPick { path: one.path.clone(), raw: one.task.raw.clone(), start: one.task.start, day, first: day - note.day_parts(day).2 + 1 }
+}
+
+priv fn DayPick.go(mut p: DayPick, day: i64) {
+    p.day = std.num.clamp(day, 0, LAST_DAY)
+    p.first = p.day - note.day_parts(p.day).2 + 1
+}
+
+/// The task that keys and clicks are for: the one whose day is picked, or the chosen row.
+priv fn State.edited_task(s: State) -> Option<u64> {
+    if s.tasks.pick is .Some(p) { return s.tasks.all.find_index() { l => l.path == p.path && l.task.raw == p.raw && l.task.start == p.start } }
+    match s.tasks.rows.get_view(s.tasks.chosen) { .Some(r) => if r is .One { at } { .Some(at) } else { .None }, .None => .None }
+}
+
+priv fn State.change_task(mut s: State, at: u64, what: TaskChange) {
+    let l = s.tasks.all[at].clone()
+    s.tasks.jobs.push(Turning { path: l.path, raw: l.task.raw, start: l.task.start, nth: l.nth, when: l.when, day: l.day, what })
+}
+
+/// True when the field should get the keyboard.
+fn State.edit_task(mut s: State, act: TaskEdit) -> bool {
+    if !s.may_edit {
+        s.notice = "This vault is open for reading only."
+        return false
+    }
+    if act is .New {
+        if !s.tasks.on { let _ = s.act_on_tasks(.Open) }
+        s.tasks.pick = .None
+        s.tasks.adding = !s.tasks.adding
+        s.tasks.words = ""
+        return true
+    }
+    if s.tasks.adding || !s.tasks.on { return false }
+    match act {
+        .Pick { row } => {
+            if s.tasks.pick is .Some(_) {
+                s.tasks.pick = .None
+                return true
+            }
+            if row is .Some(r) { s.tasks.chosen = r }
+            let at = s.edited_task() ?? return true
+            s.tasks.pick = .Some(s.day_pick(s.tasks.all[at]))
+        }
+        .Move { by } => { if s.tasks.pick is .Some(p) {
+            let q = p.clone()
+            q.go(q.day + by)
+            q.text = ""
+            s.tasks.pick = .Some(move q)
+        } }
+        .Month { by } => { if s.tasks.pick is .Some(p) {
+            let q = p.clone()
+            let first = note.month_beside(q.first, by)
+            let last = note.month_beside(first, 1) - 1
+            q.go(std.num.min(first + note.day_parts(q.day).2 - 1, last))
+            q.text = ""
+            s.tasks.pick = .Some(move q)
+        } }
+        .Set { day } => {
+            if s.edited_task() is .Some(at) { s.change_task(at, .Due { day }) }
+            s.tasks.pick = .None
+        }
+        .Clear => return s.edit_task(.Set { day: .None })
+        .Rank { rank } => { if s.edited_task() is .Some(at) { s.change_task(at, .Rank { rank }) } }
+        .Raise { up } => {
+            let at = s.edited_task() ?? return true
+            let rank = s.tasks.all[at].task.signs.rank
+            if up && rank > 1 { s.change_task(at, .Rank { rank: rank - 1 }) }
+            if !up && rank < 6 { s.change_task(at, .Rank { rank: rank + 1 }) }
+        }
+        .New => ()
+    }
+    true
+}
+
+/// What the keys of the list do while a day is picked or a new task is written. Nothing when neither is so.
+fn State.act_in_task_box(mut s: State, act: TasksAct) -> Option<bool> {
+    if s.tasks.adding {
+        match act {
+            .Type { text } => { s.tasks.words = text.clone() }
+            .Close => { s.tasks.adding = false }
+            .Enter => {
+                if s.tasks.words.trim_view().is_empty() { return .Some(true) }
+                s.jobs.push(.Vault { job: .Task { text: s.tasks.words.clone() } })
+                s.tasks.adding = false
+                s.tasks.words = ""
+            }
+            .Step { .. } | .TurnChosen => ()
+            _ => return .None
+        }
+        return .Some(true)
+    }
+    let .Some(p) = s.tasks.pick.clone() else { return .None }
+    match act {
+        .Type { text } => {
+            if note.typed_day(text, s.days.today) is .Some(d) { p.go(d) }
+            p.text = text.clone()
+            s.tasks.pick = .Some(move p)
+        }
+        .Close => { s.tasks.pick = .None }
+        .Enter => {
+            if !p.text.trim_view().is_empty() && note.typed_day(p.text, s.days.today) is .None { return .Some(true) }
+            return .Some(s.edit_task(.Set { day: .Some(p.day) }))
+        }
+        .Step { down } => return .Some(s.edit_task(.Move { by: if down { 7 } else { -7 } }))
+        .TurnChosen | .Scroll { .. } => ()
+        _ => return .None
+    }
+    .Some(true)
+}
+
+/// A changed task goes to another place in the list, and the choice goes along.
+fn State.follow_task(mut s: State) {
+    let (path, nth) = s.tasks.follow.clone() ?? return
+    s.tasks.follow = .None
+    for i in 0..s.tasks.rows.len() {
+        if s.tasks.rows[i] is .One { at } && s.tasks.all[at].path == path && s.tasks.all[at].nth == nth {
+            let shown = s.task_rows()
+            s.tasks.chosen = i
+            let first = if i > 0 && s.tasks.rows[i - 1] is .Head { .. } { i - 1 } else { i }
+            if first < s.tasks.top { s.tasks.top = first }
+            if i >= s.tasks.top + shown { s.tasks.top = i + 1 - shown }
+            return
+        }
+    }
+}
+
+/// After every new list: the task whose day is picked must still be there.
+fn State.check_day_pick(mut s: State) {
+    if s.tasks.pick is .Some(_) && s.edited_task() is .None {
+        s.tasks.pick = .None
+        s.notice = "This task changed in the meantime, so no day was set."
+    }
+}
+
+/// Adds a task at the end of today's note, which is made when there is none.
+fn State.add_task(mut s: State, text: str) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
+    let why = ""
+    match s.make_diary(false) {
+        .Ok((path, _)) => match s.fresh_draft(path) {
+            .Some(i) => {
+                let before = s.drafts[i].doc.to_str()
+                let edit = at_end(before, captured(text, 1, ""))
+                let nth = note.tasks_of(before).len()
+                if note.tasks_of(index.apply(before, [edit.clone()])).len() == nth + 1 {
+                    s.drafts[i].change([edit])
+                    s.tasks.turned.push((path.clone(), before, s.drafts[i].doc.to_str()))
+                    s.changed_draft(i)
+                    s.find.check = true
+                    s.tasks.follow = .Some((path.clone(), nth))
+                    if !s.tasks.on { s.notice = "Added to ${file_title(path)}." }
+                    return true
+                }
+                why = "${file_title(path)} ends inside a block of code, where a task would not count"
+            }
+            .None => { why = "${file_title(path)} cannot be changed now" }
+        }
+        .Err(e) => { why = e }
+    }
+    // The words must not be lost.
+    if s.tasks.on {
+        s.tasks.adding = true
+        s.tasks.words = text.clone()
+    }
+    s.notice = "The task was not added: $why."
+    false
+}
+
+/// The keys that only this panel has.
+fn task_keys(s: State, mut v: ui.View<Msg>) {
+    if !s.may_edit { return }
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'n' }, cmd, edits(.New))
+    v.key(.Char { ch: 'd' }, cmd, edits(.Pick { row: .None }))
+    v.key(.Up, cmd, edits(.Raise { up: true }))
+    v.key(.Down, cmd, edits(.Raise { up: false }))
+    if s.tasks.pick is .Some(p) {
+        v.key(.Left, plain, edits(.Move { by: -1 }))
+        v.key(.Right, plain, edits(.Move { by: 1 }))
+        v.key(.PageUp, plain, edits(.Month { by: -1 }))
+        v.key(.PageDown, plain, edits(.Month { by: 1 }))
+        if p.text.is_empty() {
+            v.key(.Backspace, plain, edits(.Clear))
+            v.key(.Delete, plain, edits(.Clear))
+        }
+    }
+}
+
+fn edits(act: TaskEdit) -> Msg { .Tasks { act: .Edit { act } } }
+
+/// The same keys for the field, which would keep them for its cursor.
+fn task_field_keys(s: State, mut v: ui.View<Msg>) {
+    if !s.may_edit { return }
+    let plain = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.on_key(.Up, cmd, edits(.Raise { up: true }))
+    v.on_key(.Down, cmd, edits(.Raise { up: false }))
+    if s.tasks.pick is .Some(p) {
+        v.on_key(.Left, plain, edits(.Move { by: -1 }))
+        v.on_key(.Right, plain, edits(.Move { by: 1 }))
+        v.on_key(.PageUp, plain, edits(.Month { by: -1 }))
+        v.on_key(.PageDown, plain, edits(.Month { by: 1 }))
+        if p.text.is_empty() {
+            v.on_key(.Backspace, plain, edits(.Clear))
+            v.on_key(.Delete, plain, edits(.Clear))
+        }
+    }
+}
+
+/// What the field holds, and what it says while it is empty.
+fn Tasks.field_words(t: Tasks) -> (str, str) {
+    if t.adding { return ("New task for today's note", t.words.clone()) }
+    if t.pick is .Some(p) { return ("Due: pick a day, or type one", p.text.clone()) }
+    ("Tasks: type to filter", t.text.clone())
+}
+
+/// What the line at the foot says while something is written or picked.
+fn State.task_edit_hint(s: State) -> Option<str> {
+    if s.is_slim() { return if s.tasks.adding || s.tasks.pick is .Some(_) { .Some("") } else { .None } }
+    if s.tasks.adding { return .Some("Enter adds the task to the end of today's note. Escape goes back to the list.") }
+    let p = s.tasks.pick ?? return .None
+    if !p.text.trim_view().is_empty() && note.typed_day(p.text, s.days.today) is .None { return .Some("Days are typed as 2026-12-31, tomorrow, friday or +3.") }
+    .Some("Enter sets the day, and Backspace takes it away. The arrows go to other days.")
+}
+
+priv fn rank_names() -> Vec<(u64, str)> { [(1, "Highest"), (2, "High"), (3, "Medium"), (4, "None"), (5, "Low"), (6, "Lowest")] }
+
+priv struct Chip { text: str, on: bool, act: TaskEdit }
+
+priv fn draw_choices(s: State, key: str, name: str, chips: Vec<Chip>, wide: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line: f32 = if s.is_slim() { 38.0 } else { 30.0 }
+    let small = theme.TextSize { size: look.text.small.size, line }
+    v.stack("${key}name", ui.Box { h: .Fixed(line) }) { mut v => let _ = v.paint_text(name, mark_at(8.0, wide - 16.0, small, rgb(c.muted), .Body)) }
+    let quiet = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+    let cell = wide / 3.0
+    let rows = (chips.len() + 2) / 3
+    for r in 0..rows {
+        v.row("$key$r", ui.Box { h: .Fixed(line) }) { mut v =>
+            for i in r * 3..std.num.min(r * 3 + 3, chips.len()) {
+                let chip = chips[i]
+                v.stack("c$i", ui.Box { w: .Fixed(cell), h: .Fixed(line), style: quiet }) { mut v =>
+                    if chip.on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 1.0, y: 1.0, w: cell - 2.0, h: line - 2.0 }, fill: rgb(c.chosen), radius: look.space.row_corner, border_w: 1.0, border_color: rgb(c.blue) }) }
+                    let _ = v.paint_text(chip.text, mark_to(0.0, cell, small, rgb(c.text), if chip.on { .Bold } else { .Body }, .Center))
+                    v.on_click(edits(chip.act))
+                }
+            }
+        }
+    }
+}
+
+/// The month and the priorities, in the place of the list.
+fn draw_day_pick(s: State, p: DayPick, inner: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let at = s.edited_task() ?? return
+    let g = s.tasks.all[at].task.signs
+    let slim = s.tasks_width() < 560.0
+    let wide = if slim { inner } else { 308.0 }
+    v.stack("words", ui.Box { h: .Fixed(38.0) }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 12.0, y: 0.0, w: inner - 24.0, h: look.space.rule }, fill: rgb(c.rule) })
+        let _ = v.paint_text(s.kind.kit.cut(g.text, look.text.hit.size, .Bold, inner - 24.0), mark_at(12.0, inner - 20.0, theme.TextSize { size: look.text.hit.size, line: 38.0 }, rgb(c.text), .Bold))
+    }
+    let today = s.days.today
+    let days: Vec<Chip> = [
+        Chip { text: "Today", on: g.due == .Some(today), act: .Set { day: .Some(today) } }
+        Chip { text: "Tomorrow", on: g.due == .Some(today + 1), act: .Set { day: .Some(today + 1) } }
+        Chip { text: "No day", on: g.due is .None, act: .Clear }
+    ]
+    let ranks = [Chip { text: name.clone(), on: g.rank == rank, act: .Rank { rank } } for (rank, name) in rank_names()]
+    if slim {
+        draw_pick_month(s, p, wide, mut v)
+        draw_choices(s, "day", "Due", days, wide, mut v)
+        draw_choices(s, "rank", "Priority", ranks, wide, mut v)
+        return
+    }
+    v.row("both", ui.Box {}) { mut v =>
+        v.col("left", ui.Box { w: .Fixed(wide), pad: ui.Insets { left: 12.0 } }) { mut v => draw_pick_month(s, p, wide - 12.0, mut v) }
+        v.col("right", ui.Box { w: .Fixed(inner - wide), pad: ui.Insets { left: 28.0, right: 12.0 } }) { mut v =>
+            draw_choices(s, "day", "Due", days, inner - wide - 40.0, mut v)
+            draw_choices(s, "rank", "Priority", ranks, inner - wide - 40.0, mut v)
+        }
+    }
+}
+
+priv fn draw_pick_month(s: State, p: DayPick, wide: f32, mut v: ui.View<Msg>) {
+    let look = s.look
+    let c = look.color
+    let line: f32 = if s.is_slim() { 38.0 } else { 30.0 }
+    let small = look.text.small
+    let cell = wide / 7.0
+    let iso = note.is_iso(s.vault.week.format)
+    let quiet = v.style(ui.Style { radius: look.space.row_corner, hover_bg: .Some(rgb(c.chosen)) })
+    v.row("head", ui.Box { h: .Fixed(line) }) { mut v =>
+        v.stack("name", ui.Box { w: .Fixed(wide - 2.0 * line), h: .Fixed(line) }) { mut v => let _ = v.paint_text(note.date_text(p.first * 86400, "MMMM YYYY"), mark_at(8.0, wide - 2.0 * line - 8.0, theme.TextSize { size: look.text.section.size, line }, rgb(c.text), .Bold)) }
+        for (key, sign, by) in [("before", "‹", -1i64), ("after", "›", 1i64)] {
+            v.stack(key, ui.Box { w: .Fixed(line), h: .Fixed(line), style: quiet }) { mut v =>
+                let _ = v.paint_text(sign, mark_to(0.0, line, theme.TextSize { size: 17.0, line }, rgb(c.muted), .Body, .Center))
+                v.on_click(edits(.Month { by }))
+            }
+        }
+    }
+    v.stack("days", ui.Box { h: .Fixed(20.0) }) { mut v =>
+        for d in 0u64..7 {
+            let letter = ["S", "M", "T", "W", "T", "F", "S"][(d + if iso { 1 } else { 0 }) % 7].clone()
+            let _ = v.paint_text(letter, mark_to(d.to_f32() * cell, cell, theme.TextSize { size: 11.0, line: 20.0 }, rgb(c.muted), .Body, .Center))
+        }
+    }
+    let weeks = note.weeks_of(p.first, iso)
+    for w in 0u64..6 {
+        // Always six weeks high, so that nothing jumps under the pointer.
+        v.row("w$w", ui.Box { h: .Fixed(line) }) { mut v =>
+            if w < weeks.len() {
+                for d in 0u64..7 {
+                    let day = weeks[w] + d.to_i64()
+                    let on = day == p.day
+                    v.stack("d$d", ui.Box { w: .Fixed(cell), h: .Fixed(line), style: quiet }) { mut v =>
+                        let round = line - 3.0
+                        let spot = ui.Rect { x: (cell - round) / 2.0, y: 1.5, w: round, h: round }
+                        if on { let _ = v.paint_rect(ui.PaintRect { at: spot, fill: rgb(c.blue), radius: round / 2.0 }) }
+                        else if day == s.days.today { let _ = v.paint_rect(ui.PaintRect { at: spot, fill: rgb(c.panel), radius: round / 2.0, border_w: 1.5, border_color: rgb(c.blue) }) }
+                        let inside = note.day_parts(day).1 == note.day_parts(p.first).1
+                        let _ = v.paint_text("${note.day_parts(day).2}", mark_to(0.0, cell, theme.TextSize { size: small.size, line }, rgb(if on { c.on_blue } else if inside { c.text } else { c.strong_rule }), if on { .Bold } else { .Body }, .Center))
+                        v.on_click(edits(.Set { day: .Some(day) }))
+                    }
+                }
+            }
+        }
+    }
+}

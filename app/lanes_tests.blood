@@ -1,0 +1,117 @@
+/// Lanes and the lines of cards, with the pointer and the keys.
+namespace bloodsidian
+
+const TWO: str = "---\nkanban-plugin: board\n---\n\n## To do\n\n- [ ] one\n\tunder\n- [ ] two\n\n\n## Done\n\n**Complete**\n\n\n%% kanban:settings\n```\n{\"list-collapse\":[false,true]}\n```\n%%\n"
+
+fn step_once(mut s: State, mut w: ui.Scene<Msg>, move input: ui.Input) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    w.input_with(mut s, input, draw, update)
+    for _ in 0..3 {
+        s.run_ops()
+        let _ = s.load()
+        let _ = s.run_jobs()
+        s.prepare()
+        let _ = s.run_days()
+        for job in s.take_saves(false) {
+            let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+            s.save_done(job, outcome)
+        }
+        s.now += 1_000_000_000
+    }
+    w.invalidate()
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+priv fn click_in(mut s: State, mut w: ui.Scene<Msg>, r: ui.Rect) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (x, y) = (s.pane_box(false).0 + r.x + r.w / 2.0, s.look.space.tabs + r.y + r.h / 2.0)
+    step_once(mut s, mut w, .Move { x, y })
+    step_once(mut s, mut w, .Down { x, y })
+    step_once(mut s, mut w, .Up { x, y })
+}
+
+/// Row `row` of the menu of a lane, which this opens.
+priv fn from_menu(mut s: State, mut w: ui.Scene<Msg>, lane: u64, row: u64) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let x = s.pane.board.lane_x(lane, s.board_side()) + s.pane.board.wide - 18.0
+    click_in(mut s, mut w, ui.Rect { x, y: 28.0, w: 0.0, h: 0.0 })
+    assert s.pane.board.menu == .Some(lane)
+    let r = s.menu_at(s.pane.board) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    click_in(mut s, mut w, ui.Rect { x: r.x + 60.0, y: r.y + MENU_PAD + MENU_LINE * (row.to_f32() + 0.5), w: 0.0, h: 0.0 })
+}
+
+test "lanes are added, renamed, moved and deleted on the board, each as one step" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(TWO)
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            click_in(mut s, mut w, s.new_lane_at(s.pane.board))
+            assert s.ask.on is .Some(_)
+            step_once(mut s, mut w, .Commit { text: "Later (2)" })
+            step_once(mut s, mut w, .Key { key: .Enter })
+            let more = TWO.replace("\n\n\n%% kanban", "\n\n\n## Later (2)\n\n\n\n%% kanban")
+            assert s.ask.on is .None && draft_text(s) == more && s.pane.board.now.lanes[2].most == .Some(2)
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert draft_text(s) == TWO
+            from_menu(mut s, mut w, 0, 0)
+            assert s.ask.text == "To do"
+            s.ask.text = "Doing"
+            step_once(mut s, mut w, .Key { key: .Enter })
+            assert draft_text(s) == TWO.replace("## To do", "## Doing")
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            from_menu(mut s, mut w, 0, 2)
+            assert [l.title.clone() for l in s.pane.board.now.lanes] == ["Done", "To do"] && draft_text(s).len() == TWO.len()
+            from_menu(mut s, mut w, 1, 1)
+            assert draft_text(s) == TWO
+            // An empty lane goes at once, and one with cards after a question.
+            from_menu(mut s, mut w, 1, 3)
+            assert s.ask.on is .None && draft_text(s) == TWO.replace("## Done\n\n**Complete**\n\n\n", "")
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            from_menu(mut s, mut w, 0, 3)
+            assert s.ask.on is .Some(_) && draft_text(s) == TWO
+            step_once(mut s, mut w, .Key { key: .Escape })
+            assert draft_text(s) == TWO
+            from_menu(mut s, mut w, 0, 3)
+            step_once(mut s, mut w, .Key { key: .Enter })
+            assert s.pane.board.now.lanes.len() == 1 && s.pane.board.now.archived == 2 && draft_text(s).contains("## Archive\n\n- [ ] one\n\tunder\n- [ ] two\n\n\n%% kanban:settings")
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert draft_text(s) == TWO
+            // Another lane has this place by now, so nothing happens to it.
+            s.late.push(LateJob { path: "n.md", job: .DropLane { lane: 0, was: "Other" } })
+            step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            assert draft_text(s) == TWO && s.notice.contains("lane changed")
+        }
+    }
+}
+
+test "all lines of a card are written with the keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk(TWO)
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            let w = ui.Scene.new<Msg>(1200.0, 800.0)
+            w.prefer(.Instant)
+            step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+            let r = s.card_at(s.pane.board, 0, 0)
+            click_in(mut s, mut w, r)
+            assert s.pane.board.field is .Some(f) && f.lines == ["one", "under"]
+            step_once(mut s, mut w, .Key { key: .Down })
+            step_once(mut s, mut w, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+            step_once(mut s, mut w, .Commit { text: "- [ ] third" })
+            assert s.pane.board.field is .Some(f) && f.lines == ["one", "under", "- [ ] third"] && f.line == 2
+            step_once(mut s, mut w, .Key { key: .Enter })
+            assert draft_text(s) == TWO.replace("\tunder\n", "\tunder\n\t- [ ] third\n") && !s.writes_card()
+            step_once(mut s, mut w, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+            assert draft_text(s) == TWO
+            // An empty line goes with one more key.
+            click_in(mut s, mut w, s.card_at(s.pane.board, 0, 1))
+            step_once(mut s, mut w, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+            step_once(mut s, mut w, .Key { key: .Backspace })
+            assert s.pane.board.field is .Some(f) && f.lines == ["two"]
+            step_once(mut s, mut w, .Commit { text: "!" })
+            step_once(mut s, mut w, .Key { key: .Enter })
+            assert draft_text(s).contains("two!") || draft_text(s).contains("!two")
+        }
+    }
+}

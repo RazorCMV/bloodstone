@@ -1,0 +1,54 @@
+/// All words of a canvas as one text, so that it can be searched like a note.
+namespace canvas
+
+/// Where the words of a node or a line begin in the text.
+@derive(Copy, Eq, Show)
+pub struct Place { from: u64, at: u64, edge: bool }
+
+/// Text cards as they are, files and pictures as links, and the names of groups and lines. A part ends with an empty line.
+pub fn Board.words(b: Board) -> (str, Vec<Place>) {
+    let out = ""
+    let places: Vec<Place> = []
+    for i in 0..b.nodes.len() {
+        let said = match b.nodes[i].what {
+            .Text { text } => closed(text)
+            .File { path, part } => if path.is_empty() { "" } else { "[[${path.strip_suffix(".md") ?? path}$part]]" }
+            .Link { url } => url.clone()
+            .Group { label, .. } => label.clone()
+            .Other { .. } => ""
+        }
+        if said.trim_view().is_empty() { continue }
+        places.push(Place { from: out.len(), at: i, edge: false })
+        out.push(said)
+        out.push("\n\n")
+    }
+    for i in 0..b.edges.len() {
+        if b.edges[i].label.trim_view().is_empty() { continue }
+        places.push(Place { from: out.len(), at: i, edge: true })
+        out.push(b.edges[i].label)
+        out.push("\n\n")
+    }
+    (out, places)
+}
+
+/// Code that a card leaves open must not reach into the next one.
+priv fn closed(text: str) -> str {
+    let open = ""
+    for l in text.split("\n") {
+        let t = l.trim()
+        let c: u8 = if t.is_empty() { 0 } else { t.byte(0) }
+        if c != '`' && c != '~' { continue }
+        let n: u64 = 0
+        while n < t.len() && t.byte(n) == c { n += 1 }
+        if n < 3 { continue }
+        if open.is_empty() { open = t[0..n].clone() } else if open.byte(0) == c && n >= open.len() { open = "" }
+    }
+    if open.is_empty() { text.clone() } else { "$text\n$open" }
+}
+
+/// The place that byte `at` of the words belongs to.
+pub fn place_at(places: Vec<Place>, at: u64) -> Option<Place> {
+    let found: Option<Place> = .None
+    for p in places { if p.from <= at { found = .Some(p) } }
+    found
+}

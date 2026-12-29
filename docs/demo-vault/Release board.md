@@ -8,6 +8,7 @@ kanban-plugin: board
 
 - [ ] Faster [[Search index]] 🔼
 - [ ] Dark charts in reports
+- [ ] Check last night's backup 🔁 every week 📅 2026-12-16
 - [ ] Shorter alerts for the night shift
 
 

@@ -175,6 +175,7 @@ pub struct State {
     large: Option<draw.Drawing> = .None
     /// The text of all notes, once something was searched.
     books: index.Books = index.Books {}
+    shelf: Shelf = Shelf {}
     /// Whether notes show their properties.
     props: bool = false
     sidebar: bool = true
@@ -444,6 +445,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
 /// Loads the wanted note. True when something changed.
 pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     s.tend_canvas()
+    s.tend_shelf()
     let taken: Option<Goal> = .None
     std.mem.swap(mut taken, mut s.pane.wanted)
     let .Some(goal) = move taken else { return false }
@@ -807,7 +809,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Calendar { act } => s.act_on_calendar(act)
         .Board { act } => {
             let was = s.pane.board.field is .Some(_)
-            if s.act_on_board(act) { cmds.focus(s.card_field()) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
+            if s.act_on_board(act) { cmds.focus(s.card_field()) } else if s.ask.on is .Some(q) { cmds.focus(if q.is_still() { ui.Id.none() } else { ask_field() }) } else if was && s.pane.board.field is .None { cmds.focus(ui.Id.none()) }
         }
         .Around { act } => { if s.act_around(act) { cmds.focus(find_field()) } }
         .FoldTag { row } => s.fold_tag(row)
@@ -1058,6 +1060,10 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .FindEnter)
         return
     }
+    if s.bases.columns.on {
+        column_keys(mut v)
+        return
+    }
     if s.tasks.on {
         v.key(.Escape, plain, .Tasks { act: .Close })
         v.key(.Up, plain, .Tasks { act: .Step { down: false } })
@@ -1065,6 +1071,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         v.key(.Enter, plain, .Tasks { act: .Enter })
         v.key(.Char { ch: 'l' }, ctrl, .Tasks { act: .TurnChosen })
         v.key(.Char { ch: 'z' }, ctrl, .Tasks { act: .Undo })
+        task_keys(s, mut v)
         return
     }
     if s.more.past.on { return draw_past_keys(s.more.past, mut v) }
@@ -1210,6 +1217,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.writes_card() { return }
+    if s.pane.board.menu is .Some(_) && s.on_board(s.pane) { v.key(.Escape, plain, .Board { act: .Lane { lane: .None, act: .Close } }) }
     v.key(.Up, plain, .Tree { step: .Up })
     v.key(.Down, plain, .Tree { step: .Down })
     v.key(.Left, plain, .Tree { step: .Left })
@@ -1298,6 +1306,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.quick.on { draw_quick(s, s.quick, mut v) }
         if s.find.on { draw_find(s, s.find, mut v) }
         if s.tasks.on { draw_tasks(s, s.tasks, mut v) }
+        if s.bases.columns.on { draw_columns(s, s.bases.columns, mut v) }
         if s.git.on { draw_git(s, s.git, mut v) }
         if s.more.past.on { draw_past(s, s.more.past, mut v) }
         if s.ask.on is .Some(q) { draw_ask(s, q, mut v) }

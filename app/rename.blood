@@ -21,6 +21,7 @@ fn State.sync_books(mut s: State) {
         let text = d.doc.to_str()
         if s.books.has(d.path, text) is .Some(same) && !same { s.books.put(d.path, text, note.tags_of(text, d.note.front)) }
     }
+    s.sync_shelf()
 }
 
 /// Counts the links that a new name would change, while it is typed. True when another frame is needed.

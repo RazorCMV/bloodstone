@@ -1,0 +1,87 @@
+/// Choosing the columns, the order and the sorting of a view.
+namespace bloodsidian
+
+priv const SHELF: str = "# mine\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      - done # yes or no\n      - size\n  - type: list\n    name: Names\n    order: [file.name]\n"
+
+priv fn shown_in(s: State) -> str { std.text.join([c.id.clone() for c in (s.bases.sheets[0].look() ?? base.View { name: "" }).order], " ") }
+
+priv fn act_in(mut s: State, act: ColumnsAct) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { do_base(mut s, columns_msg(act)) }
+
+priv fn row_named(s: State, id: str) -> Option<u64> { s.bases.columns.rows.find_index() { r => s.bases.columns.all[r].0 == id } }
+
+test "columns are chosen, moved and sorted in the file itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = base_shelf()
+            put("/v/Shelf.base", SHELF)
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            act_in(mut s, .Open)
+            assert s.bases.columns.on && s.bases.columns.shown == 3 && s.has_panel()
+            assert row_named(s, "note.due") is .Some(_) && row_named(s, "note.size") == .Some(2)
+            act_in(mut s, .Turn { row: row_named(s, "note.due") })
+            assert file_text("/v/Shelf.base") == SHELF.replace("      - size\n", "      - size\n      - due\n")
+            assert shown_in(s) == "file.name note.done note.size note.due"
+            // The choice stays at the property, so that it can be moved at once.
+            act_in(mut s, .Move { row: .None, up: true })
+            act_in(mut s, .Move { row: .None, up: true })
+            assert shown_in(s) == "file.name note.due note.done note.size"
+            act_in(mut s, .Turn { row: .Some(0) })
+            assert file_text("/v/Shelf.base") == SHELF.replace("      - file.name\n      - done", "      - due\n      - done")
+            act_in(mut s, .Sort { row: row_named(s, "note.size") })
+            act_in(mut s, .Sort { row: .None })
+            assert file_text("/v/Shelf.base").contains("    sort:\n      - property: size\n        direction: DESC\n") && names(s, 0) == "B A C Shelf Show"
+            // Each change is one step back.
+            for _ in 0..6 { do_base(mut s, .Base { block: .None, act: .Undo }) }
+            assert file_text("/v/Shelf.base") == SHELF && shown_in(s) == "file.name note.done note.size" && s.bases.columns.on
+            act_in(mut s, .Type { text: "MODI" })
+            assert s.bases.columns.rows.len() == 1 && s.bases.columns.chosen == 0
+            act_in(mut s, .Type { text: "nothing like it" })
+            act_in(mut s, .Turn { row: .None })
+            act_in(mut s, .Turn { row: .Some(99) })
+            act_in(mut s, .Step { down: true })
+            assert file_text("/v/Shelf.base") == SHELF
+            act_in(mut s, .Close)
+            assert !s.has_panel()
+        }
+    }
+}
+
+test "a base that changed elsewhere keeps what it says" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = base_shelf()
+            put("/v/Shelf.base", SHELF)
+            s.open("Shelf.base", "", false)
+            settle_base(mut s)
+            act_in(mut s, .Open)
+            // Before the list knows.
+            let theirs = SHELF.replace("# mine", "# theirs").replace("      - size\n", "")
+            put("/v/Shelf.base", theirs)
+            act_in(mut s, .Turn { row: .Some(1) })
+            assert file_text("/v/Shelf.base") == theirs && s.notice.contains("changed in the meantime") && shown_in(s) == "file.name note.done"
+            // Between the change and its saving.
+            let _ = update(mut s, columns_msg(.Turn { row: .Some(1) }), ui.Cmds.new<Msg>())
+            let _ = s.run_bases()
+            put("/v/Shelf.base", SHELF)
+            settle_base(mut s)
+            assert file_text("/v/Shelf.base") == SHELF && s.notice.contains("Another program") && shown_in(s) == "file.name note.done note.size"
+            // The last column stays, and a view that is not understood is left alone.
+            act_in(mut s, .Close)
+            do_base(mut s, .Base { block: .None, act: .View { at: 1 } })
+            act_in(mut s, .Open)
+            act_in(mut s, .Turn { row: .Some(0) })
+            assert s.notice.contains("at least one") && file_text("/v/Shelf.base") == SHELF
+            do_base(mut s, .Base { block: .None, act: .View { at: 0 } })
+            assert !s.bases.columns.on
+            put("/v/Shelf.base", "views:\n  - type: map\n")
+            s.bases.heard("Shelf.base")
+            settle_base(mut s)
+            act_in(mut s, .Open)
+            assert !s.bases.columns.on && s.notice.contains("cannot be changed here")
+            s.may_edit = false
+            act_in(mut s, .Open)
+            assert !s.bases.columns.on
+        }
+    }
+}

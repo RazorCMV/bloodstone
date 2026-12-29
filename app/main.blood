@@ -130,7 +130,7 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
             show_graph(mut s, name)
             return
         }
-        "tasks" | "tasksdone" => {
+        "tasks" | "tasksdone" | "pickday" | "newtask" => {
             let _ = s.act_on_tasks(.Open)
             s.tasks.done = name == "tasksdone"
             s.now += 1_000_000_000
@@ -303,6 +303,9 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         see_now(mut s, sight_place(args.root, .None))
         while ready(mut s, sh) {}
         load_pictures_now(mut s, mut sh)
+        // These need the list.
+        if show == "pickday" && s.tasks.pick is .None { let _ = s.edit_task(.Pick { row: .None }) }
+        if show == "newtask" && !s.tasks.adding { let _ = s.edit_task(.New) }
     }
     let kind = scene.step_host_with(s, mut sh, draw)
     let _ = sh.present_offscreen(mut scene, kind, false)

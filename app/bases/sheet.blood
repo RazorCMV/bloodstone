@@ -81,6 +81,9 @@ pub struct Bases {
     /// The notes that cells changed, and their text after it.
     undo: Vec<(str, str)> = []
     covers: Vec<str> = []
+    /// The open list of columns, and what it asked for.
+    columns: Columns = Columns {}
+    wishes: Vec<ColumnWish> = []
 }
 
 /// How many rows an embedded base shows at first.
@@ -186,6 +189,10 @@ priv fn State.take_drafts(mut s: State) {
         if s.bases.typed.get_cloned(path) == .Some(rev) { continue }
         let fresh = s.bases.typed.get_cloned(path) is .None && !s.drafts[i].is_dirty()
         s.bases.typed.insert(path.clone(), rev)
+        if sheet_of(path) is .Base {
+            if !fresh { s.reread_bases() }
+            continue
+        }
         let at = s.bases.at.get_cloned(path) ?? continue
         if fresh { continue }
         let f = base.read_note(path, s.drafts[i].doc.to_str(), at)
@@ -260,6 +267,7 @@ pub fn State.run_bases(mut s: State) -> bool needs { vault.Files, Ruler, Board }
         if s.run_sheet(i, n, more) { news = true }
         if n.high == 0.0 && s.pics.set_tall(n, s.bases.sheets[i].tall) { relay = true }
     }
+    s.list_columns()
     if s.find_covers(needs) { news = true }
     if relay {
         s.pane.reader.lay_bases()
@@ -296,6 +304,8 @@ priv fn Reader.lay_bases(mut r: Reader) {
 
 /// The text of a base that is a file.
 priv fn State.base_text(s: State, file: str) -> Result<str, str> needs { vault.Files } {
+    // A change of its columns counts before it is saved.
+    if s.draft_at(file) is .Some(i) && s.drafts[i].is_dirty() { return .Ok(s.drafts[i].doc.to_str()) }
     match vault.read_note(s.lib.root, file) {
         .Ok(t) => .Ok(t)
         .Err(.Missing { why }) => .Err("Cannot show this base: $why.")

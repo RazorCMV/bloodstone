@@ -142,6 +142,13 @@ priv fn draw_views(s: State, q: Sheet, block: Option<u64>, x: f32, y: f32, mut v
     let count = if q.trouble.is_empty() && q.look() is .Some(w) && w.trouble is .None { count_text(q) } else { "" }
     let wide = width_of(count, size.size, s) + 6.0
     put_text(count, ui.Rect { x: x + q.room - wide, y, w: wide, h: size.line }, size.size, c.muted, .Body, .Right, mut v)
+    if s.may_edit && block is .None && !count.is_empty() {
+        let label = width_of("Columns", size.size, s) + 18.0
+        let at = ui.Rect { x: x + q.room - wide - label - 6.0, y: y + 4.0, w: label, h: size.line - 8.0 }
+        put_text("Columns", at, size.size, c.link, .Body, .Center, mut v)
+        put_spot("columns", at, block, .Columns { act: .Open }, 0.16, s, mut v)
+        wide += label + 6.0
+    }
     let widths: Vec<f32> = [width_of(w.name, size.size, s) + 40.0 for w in views]
     // The sign for more views needs some room as well.
     let all: f32 = 0.0

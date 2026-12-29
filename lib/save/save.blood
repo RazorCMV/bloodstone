@@ -67,7 +67,7 @@ pub layer Notes.Disk(root: str, backup: str): Notes needs { std.sys.Fs, std.sys.
     }
     fn keep(path: str, text: str) -> Outcome {
         try {
-            if !is_plain(path) { fail std.sys.io(.Invalid, path) }
+            if !is_plain(path) && !is_plain_base(path) { fail std.sys.io(.Invalid, path) }
             keep_text(backup, path, text)?
             .Done
         } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
@@ -109,7 +109,7 @@ pub fn ending(path: str) -> Option<str> {
 }
 
 /// The ending that a file's old versions get in the backup folder.
-priv fn old_ending(path: str) -> str { std.text.lower(ending(path) ?? ".md") }
+priv fn old_ending(path: str) -> str { if is_plain_base(path) { ".base" } else { std.text.lower(ending(path) ?? ".md") } }
 
 /// Whether `path` names a note or a canvas inside the vault, outside hidden folders.
 pub fn is_plain(path: str) -> bool { stays_inside(path) && ending(path) is .Some(_) }
@@ -125,7 +125,7 @@ pub fn is_attachment(path: str) -> bool {
     for end in ATTACHMENTS { if low.ends_with(end) { return stays_inside(path) } }
     false
 }
-/// The same for a base. One may be made and thrown away, but never changed.
+/// The same for a base. One may be made, changed and thrown away, but gets no other name.
 pub fn is_plain_base(path: str) -> bool { stays_inside(path) && std.text.lower(path).ends_with(".base") }
 
 priv fn stays_inside(path: str) -> bool {
@@ -202,8 +202,8 @@ priv struct Swap { path: str, base: str, text: str, keep: bool }
 
 priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let Swap { path, base, text, keep } = swap.clone()
-    if !is_plain(path) { fail std.sys.io(.Invalid, path) }
-    let at = try { real(root, path)? } catch {
+    if !is_plain(path) && !is_plain_base(path) { fail std.sys.io(.Invalid, path) }
+    let at = try { real_file(root, path)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => return .Changed { theirs: .None }
         _ => ?
     }

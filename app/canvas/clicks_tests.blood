@@ -1,0 +1,86 @@
+namespace bloodsidian
+
+const DESK: str = "{\"nodes\":[\n{\"id\":\"a\",\"type\":\"text\",\"text\":\"- [ ] water 🔁 every day 📅 2026-12-16\\n- [ ] dig\\n\\nSee [[n]] and [[None yet]]\",\"x\":0,\"y\":0,\"width\":500,\"height\":300},\n{\"id\":\"b\",\"type\":\"file\",\"file\":\"n.md\",\"x\":600,\"y\":0,\"width\":400,\"height\":300}],\n\"edges\":[{\"id\":\"e\",\"fromNode\":\"a\",\"toNode\":\"b\",\"label\":\"a purple line\"}],\"own\":  true}"
+
+priv fn desk_with(src: str) -> State needs { std.sys.Fs, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    put("/e/b.canvas", src)
+    let s = desk("# One\n\n- [ ] plant\n- [x] seed\n")
+    s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+    s.open("b.canvas", "", false)
+    tell(mut s, .Noted)
+    s.pane.canvas.fit = false
+    s.pane.canvas.cam = Camera { x: 500.0, y: 150.0, scale: 0.8 }
+    tell(mut s, .Noted)
+    s
+}
+
+/// Clicks every few points over a card until `done` says so.
+priv fn click_until(mut s: State, n: u64, done: State -> bool) -> bool needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    let (w, h) = s.canvas_room(s.right)
+    let r = s.pane.canvas.cam.rect(s.pane.canvas.board.nodes[n].at, w, h)
+    let y: f32 = 30.0
+    while y < r.h - 20.0 {
+        let x: f32 = 16.0
+        while x < r.w - 20.0 {
+            s.pane.canvas.down = canvas.Spot { x: r.x + x, y: r.y + y }
+            let _ = s.click_in_card(n)
+            tell(mut s, .Noted)
+            if done(s) { return true }
+            x += 7.0
+        }
+        y += 6.0
+    }
+    false
+}
+
+test "tasks in cards are ticked, in the canvas or in the note that a card shows" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let s = desk_with(DESK)
+        assert click_until(mut s, 0, { t => draft_text(t) != DESK })
+        assert draft_text(s) == DESK.replace("- [ ] water 🔁 every day 📅 2026-12-16\\n", "- [ ] water 🔁 every day 📅 2026-12-17\\n- [x] water 🔁 every day 📅 2026-12-16 ✅ 2026-12-16\\n")
+        tell(mut s, .Edit { op: .Undo })
+        assert draft_text(s) == DESK
+        // A card with a note changes that note, and undo takes it back from here.
+        assert click_until(mut s, 1, { t => t.draft_at("n.md") is .Some(i) && t.drafts[i].doc.to_str().contains("[x] plant") })
+        assert s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == "# One\n\n- [x] plant\n- [x] seed\n" && draft_text(s) == DESK && s.notice.contains("takes it back")
+        tell(mut s, .Edit { op: .Undo })
+        for _ in 0..4 { tell(mut s, .Noted) }
+        assert s.draft_at("n.md") is .Some(k) && s.drafts[k].doc.to_str() == "# One\n\n- [ ] plant\n- [x] seed\n" && s.path() == "b.canvas"
+        // Nothing is ticked in a vault that is only read, but links lead on.
+        s.may_edit = false
+        assert click_until(mut s, 0, { t => t.path() == "n.md" })
+        assert s.drafts.len() < 3 && (on_disk("/e/b.canvas") ?? "") == DESK
+    }
+}
+
+test "the search and the links to a note know canvases, and lead to the card" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        let s = desk_with(DESK)
+        s.open("n.md", "", false)
+        tell(mut s, .Noted)
+        while s.read_books() {}
+        s.sync_books()
+        let hits = s.search_all(index.read_query("dig"))
+        assert hits.len() == 1 && hits[0].path == "b.canvas" && hits[0].lines[0].text == "- [ ] dig" && hits[0].lines[0].line == 0
+        let back = s.boards_to("n.md")
+        assert back.len() == 1 && [l.text.clone() for l in back[0].lines] == ["See [[n]] and [[None yet]]", "[[n]]"]
+        // Notes alone are renamed, counted and drawn, as before.
+        assert !s.books.docs.any({ d => d.path == "b.canvas" })
+        assert s.aim_at_card("b.canvas", back[0].lines[1].at)
+        s.open("b.canvas", "", false)
+        tell(mut s, .Noted)
+        assert s.path() == "b.canvas" && s.pane.canvas.chosen == [1] && s.shelf.goal is .None
+        let words = s.search_all(index.read_query("purple"))
+        assert s.aim_at_card("b.canvas", words[0].lines[0].at)
+        tell(mut s, .Noted)
+        assert s.pane.canvas.line == .Some(0)
+        assert !s.aim_at_card("n.md", 0)
+        // A damaged canvas is found by its name only, and what is typed counts at once.
+        put("/e/b.canvas", "{\"nodes\":[")
+        s.shelf.books.drop("")
+        s.drafts = []
+        s.find.check = true
+        while s.read_books() {}
+        assert s.search_all(index.read_query("dig")).is_empty()
+    }
+}

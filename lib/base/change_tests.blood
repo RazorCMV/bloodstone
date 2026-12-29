@@ -1,0 +1,65 @@
+/// Changing the columns and the sorting of a view.
+namespace base
+
+priv const SEEDS: str = "# Seeds\nfilters:\n  and:\n    - file.hasTag(\"seed\")\nviews:\n  - type: table\n    name: All\n    order:\n      - file.name\n      # the kind of plant\n      - kind # short\n      - note.sow\n    # by day\n    sort:\n      - property: sow\n        direction: ASC\n    unknown: 3\n\n  - type: cards\n    name: Two\n# end\n"
+
+priv fn order_to(src: str, view: u64, ids: Vec<str>) -> str { match with_order(src, view, ids) { .Ok(t) => t, .Err(why) => "no: $why" } }
+priv fn sort_to(src: str, view: u64, by: Vec<(str, bool)>) -> str { match with_sort(src, view, by) { .Ok(t) => t, .Err(why) => "no: $why" } }
+
+test "columns are shown, hidden and moved in their own lines" {
+    // The same order changes nothing.
+    assert order_to(SEEDS, 0, ["file.name", "note.kind", "note.sow"]) == SEEDS
+    // A line that moves takes its comments along.
+    assert order_to(SEEDS, 0, ["note.kind", "file.name", "note.sow"]) == SEEDS.replace("      - file.name\n      # the kind of plant\n      - kind # short\n", "      # the kind of plant\n      - kind # short\n      - file.name\n")
+    assert order_to(SEEDS, 0, ["file.name", "note.kind"]) == SEEDS.replace("      - note.sow\n", "")
+    // What stands above a line that goes stays.
+    assert order_to(SEEDS, 0, ["file.name", "note.sow"]) == SEEDS.replace("      - kind # short\n", "")
+    assert order_to(SEEDS, 0, ["file.name", "note.kind", "note.sow", "note.a: b", "file.size", "note.12", "note.file.x"]) == SEEDS.replace("- note.sow\n", "- note.sow\n      - \"a: b\"\n      - file.size\n      - \"12\"\n      - note.file.x\n")
+    // A view without a list gets one.
+    assert order_to(SEEDS, 1, ["file.name", "note.kind"]) == SEEDS.replace("    name: Two\n", "    name: Two\n    order:\n      - file.name\n      - kind\n")
+    assert order_to(SEEDS, 0, []).starts_with("no: ") && order_to(SEEDS, 2, ["file.name"]).starts_with("no: ") && order_to(SEEDS, 0, ["formula.none"]).starts_with("no: ")
+}
+
+test "the sorting of a view is changed in its own lines" {
+    assert sort_to(SEEDS, 0, [("note.sow", false)]) == SEEDS
+    assert sort_to(SEEDS, 0, [("note.sow", true)]) == SEEDS.replace("ASC", "DESC")
+    assert sort_to(SEEDS, 0, []) == SEEDS.replace("    sort:\n      - property: sow\n        direction: ASC\n", "")
+    assert sort_to(SEEDS, 0, [("note.sow", false), ("file.name", true)]) == SEEDS.replace("direction: ASC\n", "direction: ASC\n      - property: file.name\n        direction: DESC\n")
+    assert sort_to(SEEDS, 1, []) == SEEDS
+    assert sort_to(SEEDS, 1, [("file.name", false)]) == SEEDS.replace("    name: Two\n", "    name: Two\n    sort:\n      - property: file.name\n        direction: ASC\n")
+    // A comment inside the list outlives it.
+    let told = SEEDS.replace("      - property: sow\n", "      # first of all\n      - property: sow\n")
+    assert sort_to(told, 0, []) == told.replace("    sort:\n      # first of all\n      - property: sow\n        direction: ASC\n", "    sort: []\n      # first of all\n")
+    // Names alone, and lists that are moved in as little as their name.
+    let short = "views:\n- type: table\n  sort:\n  - sow\n  - kind\n  order:\n  - kind\n"
+    assert sort_to(short, 0, [("note.sow", true), ("note.kind", false)]) == "views:\n- type: table\n  sort:\n  - property: sow\n    direction: DESC\n  - kind\n  order:\n  - kind\n"
+    assert order_to(short, 0, ["note.sow", "note.kind"]) == "views:\n- type: table\n  sort:\n  - sow\n  - kind\n  order:\n  - sow\n  - kind\n"
+}
+
+test "bases in other shapes are changed rightly or left alone" {
+    let flow = "views:\n  - type: table\n    order: [file.name, kind] # two\n    sort: []"
+    assert order_to(flow, 0, ["note.kind", "note.a, b"]) == "views:\n  - type: table\n    order: [kind, \"a, b\"] # two\n    sort: []"
+    assert sort_to(flow, 0, [("note.kind", true)]) == "views:\n  - type: table\n    order: [file.name, kind] # two\n    sort: [{property: kind, direction: DESC}]"
+    let windows = "views:\r\n  - type: table\r\n    order:\r\n      - kind"
+    assert order_to(windows, 0, ["note.kind", "file.size"]) == "views:\r\n  - type: table\r\n    order:\r\n      - kind\r\n      - file.size"
+    // Whatever cannot be changed for certain is refused.
+    for odd in ["", "filters: x", "views:\n  - {type: table, order: [kind]}\n", "views: [{type: table}]", "views:\n  - type: map\n", "views:\n\t- type: table", "nonsense", "views:\r\n  - type: table\n    name: x\r\n", "views:\n  - order: kind\n    type: table\n"] {
+        assert order_to(odd, 0, ["note.a"]).starts_with("no: ")
+    }
+    // The dash alone in its line, and a list as the first setting.
+    assert order_to("views:\n  -\n    type: table\n", 0, ["note.a"]) == "views:\n  -\n    type: table\n    order:\n      - a\n"
+    assert sort_to("views:\n  - sort:\n      - a\n    type: table\n", 0, []).starts_with("no: ")
+    assert order_to("views:\n  - \"order\":\n      - a\n    type: table\n", 0, ["note.b"]) == "views:\n  - \"order\":\n      - b\n    type: table\n"
+    // Many columns do not take long.
+    let many = ["note.p$i" for i in 0..3000]
+    let big = order_to("views:\n  - type: table\n", 0, many)
+    many.sort()
+    assert order_to(big, 0, many).len() == big.len()
+}
+
+test "a view offers its columns first, and each property once" {
+    let b = match read_base("formulas:\n  worth: a * 2\nviews:\n  - type: table\n    order: [formula.worth, b]\n") { .Ok(b) => b, .Err(_) => Base {} }
+    let all = b.choices(b.views[0], ["a", "b", "c"])
+    assert [id.clone() for (id, _) in all[0..5]] == ["formula.worth", "note.b", "note.a", "note.c", "file.name"]
+    assert all.len() == 4 + 12
+}

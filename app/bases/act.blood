@@ -22,6 +22,8 @@ pub enum BaseAct {
     /// Shows all rows of an embedded base.
     More
     Undo
+    /// The list of what the view shows.
+    Columns { act: ColumnsAct }
     /// Makes a base for the folder of the open file.
     New
 }
@@ -46,6 +48,7 @@ fn State.act_on_base(mut s: State, block: Option<u64>, act: BaseAct) -> Option<u
             s.undo_cell()
             return .None
         }
+        .Columns { act: what } => return s.act_on_columns(what)
         .Go { path, part, tab } => {
             s.over = false
             s.open(path, part, tab)
@@ -152,7 +155,7 @@ priv fn State.click_cell(mut s: State, i: u64, row: u64, col: u64) -> Option<ui.
 }
 
 /// The draft of a note that a cell changes. It is made when there is none, and hears first what is on disk.
-priv fn State.draft_for(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
+fn State.draft_for(mut s: State, path: str) -> Option<u64> needs { vault.Files } {
     let src = match vault.read_note(s.lib.root, path) {
         .Ok(t) => t
         .Err(why) => {
@@ -203,7 +206,8 @@ fn State.run_cells(mut s: State) -> bool needs { vault.Files, Ruler, Board } {
         }
         return true
     }
-    if s.bases.edits.is_empty() { return false }
+    let more = s.run_columns()
+    if s.bases.edits.is_empty() { return more }
     let all: Vec<CellEdit> = []
     std.mem.swap(mut all, mut s.bases.edits)
     for e in all {

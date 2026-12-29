@@ -1,0 +1,89 @@
+/// New tasks from the list, and days and priorities, with the pointer and the keys.
+namespace bloodsidian
+
+const SOME: str = "- [ ] a\r\n- [ ] b ⏫ 📅 2026-12-18\r\n- [ ] c [due:: 2026-12-16]\r\n"
+
+priv fn key_once(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, cmd: bool = false) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } { step_once(mut s, mut w, .Key { key, mods: ui.Mods { cmd } }) }
+
+test "a day, a priority and a new task are set from the list, and each can be taken back" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        put("/e/n.md", SOME)
+        let s = desk(SOME)
+        s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+        let w = ui.Scene.new<Msg>(1200.0, 800.0)
+        w.prefer(.Instant)
+        step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        step_once(mut s, mut w, .Key { key: .Char { ch: 'x' }, mods: ui.Mods { cmd: true, shift: true } })
+        assert listed(s) == ["Today 1", "- c", "Next 1", "- b", "No date 1", "- a"]
+        // The arrows go through the month, and the form of the date stays.
+        key_once(mut s, mut w, .Char { ch: 'd' }, true)
+        assert s.tasks.pick is .Some(p) && p.day == 20803
+        key_once(mut s, mut w, .Down)
+        key_once(mut s, mut w, .Right)
+        key_once(mut s, mut w, .PageDown)
+        assert s.tasks.pick is .Some(p) && note.day_text(p.day) == "2027-01-24"
+        key_once(mut s, mut w, .Enter)
+        assert file("/e/n.md") == SOME.replace("due:: 2026-12-16", "due:: 2027-01-24") && s.tasks.pick is .None
+        // The choice goes along with the task.
+        assert listed(s) == ["Next 2", "- b", "- c", "No date 1", "- a"] && s.tasks.rows[s.tasks.chosen] is .One { at } && s.tasks.all[at].task.signs.text == "c"
+        key_once(mut s, mut w, .Char { ch: 'z' }, true)
+        assert file("/e/n.md") == SOME
+        // Typed, and one that is not a day does nothing.
+        key_once(mut s, mut w, .Char { ch: 'd' }, true)
+        step_once(mut s, mut w, .Commit { text: "frx" })
+        key_once(mut s, mut w, .Enter)
+        assert s.tasks.pick is .Some(_) && file("/e/n.md") == SOME
+        key_once(mut s, mut w, .Escape)
+        assert s.tasks.on && s.tasks.pick is .None && s.tasks.text.is_empty()
+        s.tasks.chosen = s.tasks.rows.len() - 1
+        key_once(mut s, mut w, .Char { ch: 'd' }, true)
+        step_once(mut s, mut w, .Commit { text: "tom" })
+        key_once(mut s, mut w, .Enter)
+        assert file("/e/n.md") == SOME.replace("- [ ] a", "- [ ] a 📅 2026-12-17")
+        key_once(mut s, mut w, .Up, true)
+        assert file("/e/n.md") == SOME.replace("- [ ] a", "- [ ] a 📅 2026-12-17 🔼")
+        key_once(mut s, mut w, .Down, true)
+        key_once(mut s, mut w, .Char { ch: 'd' }, true)
+        key_once(mut s, mut w, .Backspace)
+        assert file("/e/n.md") == SOME && s.tasks.pick is .None
+        // A task that changes in another program is not mistaken for another one.
+        key_once(mut s, mut w, .Char { ch: 'd' }, true)
+        s.tasks.jobs.push(Turning { path: "n.md", raw: "- [ ] gone", start: 0, nth: 0, when: .Someday, day: .None, what: .Due { day: .Some(1) } })
+        step_once(mut s, mut w, .Move { x: 1.0, y: 1.0 })
+        assert file("/e/n.md") == SOME && s.notice.contains("changed in the meantime")
+        key_once(mut s, mut w, .Escape)
+        // A new one goes to the end of today's note, which is made.
+        key_once(mut s, mut w, .Char { ch: 'n' }, true)
+        key_once(mut s, mut w, .Enter)
+        assert s.tasks.adding
+        step_once(mut s, mut w, .Commit { text: "Water the beans" })
+        key_once(mut s, mut w, .Enter)
+        let path = diary_path(s.vault.day, local_seconds() / 86400)
+        assert file("/e/$path").ends_with("- [ ] Water the beans\n") && !s.tasks.adding && s.tasks.on
+        assert s.tasks.rows[s.tasks.chosen] is .One { at } && s.tasks.all[at].task.signs.text == "Water the beans"
+        key_once(mut s, mut w, .Char { ch: 'z' }, true)
+        assert !file("/e/$path").contains("beans") && file("/e/n.md") == SOME
+    }
+}
+
+test "words of a new task are kept when they cannot be added" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard, save.Notes.Disk("/e", "/b") } {
+        put("/e/n.md", SOME)
+        let s = desk(SOME)
+        let path = diary_path(s.vault.day, local_seconds() / 86400)
+        put("/e/$path", "```\ncode\n")
+        s.refresh(vault.list_all(s.lib.root))
+        let _ = s.act_on_tasks(.Open)
+        let _ = s.edit_task(.New)
+        let _ = s.act_on_tasks(.Type { text: "mine" })
+        let _ = s.act_on_tasks(.Enter)
+        let _ = s.run_jobs()
+        assert file("/e/$path") == "```\ncode\n" && s.tasks.adding && s.tasks.words == "mine" && s.notice.contains("block of code")
+        // Nothing opens in a vault that is only read.
+        s.may_edit = false
+        s.tasks.adding = false
+        let _ = s.edit_task(.New)
+        let _ = s.edit_task(.Pick { row: .Some(1) })
+        assert !s.tasks.adding && s.tasks.pick is .None
+    }
+}

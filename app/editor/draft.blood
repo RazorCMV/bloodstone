@@ -324,6 +324,14 @@ pub fn Draft.enter(mut d: Draft) {
     d.put(at, at, "$end${sign.next}")
 }
 
+/// Whether the cursor's line is drawn as a task.
+fn Draft.on_task(d: Draft) -> bool {
+    if d.in_code() { return false }
+    let (from, to) = note.line_around(d.doc.text(), d.sel.caret)
+    for b in d.note.blocks { if b.task_mark(d.doc.text()) is .Some(at) && at >= from && at < to { return true } }
+    false
+}
+
 /// Checks or unchecks the task on the cursor's line. Another line becomes a task.
 pub fn Draft.check(mut d: Draft) {
     if d.in_code() { return }

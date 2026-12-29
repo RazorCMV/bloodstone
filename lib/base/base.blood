@@ -184,7 +184,7 @@ priv fn default_name(id: str) -> str {
 }
 
 /// The column for a property.
-priv fn Base.column(b: Base, id: str, line: u64) -> Result<Column, Trouble> {
+fn Base.column(b: Base, id: str, line: u64) -> Result<Column, Trouble> {
     let full = match full_id(id, b.formulas.names) { .Ok(f) => f, .Err(why) => return .Err(at_line(line, why)) }
     let rest = full[(full.find(".") ?? 0) + 1..].clone()
     let e = if full.starts_with("file.") { Expr { op: .Get { name: rest }, kids: [Expr { op: .File }] } } else if full.starts_with("formula.") { Expr { op: .Formula { name: rest } } } else { Expr { op: .Own { name: rest } } }

@@ -57,8 +57,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
-- Ticking a repeating task does not make the next one. Lanes of a board cannot be added or renamed on the board itself.
-- Bases have no map view and no `html()` or `icon()`. Links and tasks inside canvas cards cannot be clicked, and search and the graph do not see canvases or bases.
+- Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
+- Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread.
 - Spotlight follows changes only while Bloodstone runs. To take a vault out of Spotlight, do it in the app before deleting the app.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
@@ -83,9 +83,11 @@ On one Apple silicon laptop, with the 39 demo notes:
   and quoting stay. "Add a property" adds a row.
 - **Tasks** (`Cmd+Shift+X`): every `- [ ]` of the vault, as overdue, today, next and without a date. It reads the signs of the
   Tasks plugin (📅 ⏳ 🛫 ✅ 🔁 ⏫) and `[due:: 2026-12-31]`. Ticking changes one line, and `Cmd+Z` takes it back.
+  A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. `Cmd+N` in the list adds a task to today's note,
+  `Cmd+D` picks its day in a small month, and `Cmd+Up` and `Cmd+Down` change its priority.
 - **A calendar** under the tree: days with a note have a dot, a click opens or makes the day's note, and a week number the week's.
-- **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them;
-  the rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
+- **Boards**: a note with `kanban-plugin: board`, as the Kanban plugin writes it, is lanes with cards. Drag, tick, add and reword them, with
+  all their lines; add, rename, move and delete lanes. The rest of the file stays as it is. `Cmd+Shift+K` switches to Markdown and back.
 ![A board, with the calendar under the notes](docs/images/board.png)
 
 ![Tasks from every note](docs/images/tasks.png)
@@ -95,8 +97,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Renaming or moving a note updates every link that would break, across the vault, and `Cmd+Z` takes the rename and
   links back.
 - Obsidian Bases: `.base` files and `base` blocks show notes as a table, cards or a list, with filters, formulas, groups
-  and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. The app never changes
-  a `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
+  and sums. Click a head to sort, or a cell to change that property in its note; `Cmd+Z` takes it back. **Columns** chooses
+  what a view shows, in which order and how it is sorted, and writes only those lines of the `.base` file. What it does not know gets a message that names it. "New base for this folder" is in the command palette.
 
 ![A base as cards](docs/images/base.png)
 
@@ -190,6 +192,7 @@ These are in the command palette (`Cmd+P`).
   to see everything. From afar, cards show only their titles.
 - Double-click the ground for a new card and a card to write in it, with the same live Markdown as in notes. Drag from a dot on
   a card's side to another card to join them, or to nothing for a new card. A group takes its cards along.
+- Links in cards open, and tasks in them can be ticked. Search in all notes and the links to a note find canvases as well.
 - Only what you change is written: fields that Bloodstone does not know, and the order of the file, stay as they are.
 
 ![A canvas](docs/images/canvas.png)
@@ -252,8 +255,10 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+Shift+P` | Show or hide properties at the top of notes |
 | `Cmd+Shift+\`, `Alt+1`, `Alt+2` | Open a second side; go to the left or right side |
 | `Cmd+F`, `Cmd+Shift+F` | Find in the open note; search all notes |
-| `Cmd+Shift+X` | Tasks of all notes; there `Cmd+Enter` or `Cmd+L` ticks one, and `Cmd+Z` takes it back |
+| `Cmd+Shift+X` | Tasks of all notes; there `Cmd+Enter` or `Cmd+L` ticks one, `Cmd+N` adds one, `Cmd+D` sets the day, `Cmd+Up` and `Cmd+Down` the priority, and `Cmd+Z` takes it back |
 | `Cmd+Shift+K` | Switch between board and Markdown |
+| `Shift+Enter` | In a card of a board: another line |
+| `Enter`, `Cmd+Enter`, `Cmd+Up`, `Cmd+Down` | In the columns of a base: show or hide, sort, move |
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |

@@ -43,6 +43,7 @@ pub fn State.heard(mut s: State, paths: Vec<str>) {
     for p in paths {
         s.books.drop(p)
         s.bases.heard(p)
+        s.shelf.books.drop(p)
     }
     s.find.check = true
     s.sight.check = true
@@ -81,6 +82,7 @@ fn State.read_books(mut s: State) -> bool needs { vault.Files } {
     if s.find.check {
         s.find.check = false
         s.find.unread = s.books.keep(s.notes())
+        s.check_shelf()
         s.find.stale = true
     }
     let size: u64 = 0
@@ -93,7 +95,7 @@ fn State.read_books(mut s: State) -> bool needs { vault.Files } {
         s.books.add(path, text, note.tags_of(text, note.front_end(text)))
         s.find.stale = true
     }
-    !s.find.unread.is_empty()
+    if s.find.unread.is_empty() { s.read_shelf() } else { true }
 }
 
 /// Brings the results up to date before a frame. Of several letters typed since the last one, only the last counts.
@@ -109,7 +111,7 @@ pub fn State.run_find(mut s: State) -> bool needs { vault.Files, Ruler } {
         s.find.stale = false
         // What was typed and is not saved yet counts as well, and what was undone no longer does.
         s.sync_books()
-        s.find.hits = s.books.search(index.read_query(s.find.text))
+        s.find.hits = s.search_all(index.read_query(s.find.text))
         s.add_sight_hits(index.read_query(s.find.text))
         s.find.rows = []
         s.find.placed = []
@@ -153,6 +155,7 @@ fn State.pick_found(mut s: State, row: u64) {
     s.open(path, "", false)
     let .Some(l) = line else { return }
     let hit = s.find.hits[r.hit].lines[l].clone()
+    if s.aim_at_card(path, hit.at) { return }
     let long = if hit.marks.is_empty() { 0 } else { hit.marks[0].1 - hit.marks[0].0 }
     s.pane.wanted = .Some(Goal { path, found: .Some((hit.at, hit.at + long)) })
 }

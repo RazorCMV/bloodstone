@@ -25,7 +25,7 @@ priv fn window_on(r: ui.Rect, w: f32, h: f32) -> Window {
     Window { seen: ui.Rect { x, y, w: std.num.max(std.num.min(r.x + r.w, w) - x, 1.0), h: std.num.max(std.num.min(r.y + r.h, h) - y, 1.0) }, left: x - r.x, top: y - r.y }
 }
 
-/// Blood gives no node a negative place, but it keeps one in the middle of a smaller one, also when it sticks out on all sides.
+/// Blood gives no node a negative place, but a column keeps one in the middle of a smaller one, also when it sticks out on all sides.
 priv fn moved_in(at: Window) -> ui.Box { ui.Box { w: .Fixed(at.seen.w + 2.0 * at.left), h: .Fixed(at.seen.h + 2.0 * at.top) } }
 priv fn cut_to(at: Window, style: ui.StyleId) -> ui.Box { ui.Box { w: .Fixed(at.seen.w), h: .Fixed(at.seen.h), align: .Center, justify: .Center, style } }
 
@@ -189,7 +189,7 @@ priv fn draw_card(s: State, p: Pane, i: u64, full: ui.Rect, w: f32, h: f32, smal
     let win = window_on(at, w, h)
     let look_at = v.style(ui.Style { clip_children: true })
     v.stack("c$i", around(win.seen)) { mut v =>
-        v.stack("cut", cut_to(win, look_at)) { mut v =>
+        v.col("cut", cut_to(win, look_at)) { mut v =>
             v.stack("all", moved_in(win)) { mut v =>
                 let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, fill: rgb(paper), radius: corner })
                 if z < READABLE && !writing { draw_far_card(s, node, card, at, own, mut v) } else {
