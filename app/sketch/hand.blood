@@ -200,7 +200,12 @@ fn State.drop_sketch(mut s: State, moved: bool) {
 }
 
 /// The words for a place in the drawing were typed. False when they cannot stand there.
-fn State.take_drawn_words(mut s: State, x: i64, y: i64, text: str) -> bool {
+fn State.take_drawn_words(mut s: State, path: str, x: i64, y: i64, text: str) -> bool {
+    // An agent may have opened something else while the box was there.
+    if s.path() != path {
+        s.ask.trouble = "These words are for ${file_title(path)}, and something else is open now. Copy them, or they are gone."
+        return false
+    }
     let i = s.pics.scene_at(s.path()) ?? return true
     let words = text.trim()
     if s.pics.scenes[i].art.may_say(words) is .Err(why) {
@@ -217,8 +222,8 @@ fn State.take_drawn_words(mut s: State, x: i64, y: i64, text: str) -> bool {
 
 /// The box for words closes: what was typed is kept, as in Excalidraw. False when it cannot stand in the drawing, which is said once.
 fn State.keep_drawn_words(mut s: State) -> bool {
-    let .Some(.DrawWords { x, y }) = s.ask.on.clone() else { return true }
-    s.ask.text.trim_view().is_empty() || !s.ask.trouble.is_empty() || s.take_drawn_words(x, y, s.ask.text.clone())
+    let .Some(.DrawWords { path, x, y }) = s.ask.on.clone() else { return true }
+    s.ask.text.trim_view().is_empty() || !s.ask.trouble.is_empty() || s.take_drawn_words(path, x, y, s.ask.text.clone())
 }
 
 /// Chooses a colour or a width, for what is chosen and for what comes next.

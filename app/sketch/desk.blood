@@ -324,7 +324,7 @@ const SKETCH_TOOL_KEYS: [(u32, SketchTool); 6] = [('v', .Choose), ('p', .Pen), (
 fn State.ask_drawn_words(mut s: State) -> bool {
     let .Some((x, y)) = s.pane.easel.asks else { return false }
     s.pane.easel.asks = .None
-    s.ask(.DrawWords { x, y })
+    s.ask(.DrawWords { path: s.path(), x, y })
     true
 }
 

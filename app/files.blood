@@ -7,7 +7,7 @@ pub enum Question {
     NewCanvas
     NewDrawing
     /// Words for a place in the open drawing.
-    DrawWords { x: i64, y: i64 }
+    DrawWords { path: str, x: i64, y: i64 }
     /// The words on a line, the name of a group or the address of a link, on the open canvas.
     Label { path: str, id: str, line: bool }
     Rename { path: str }
@@ -201,7 +201,7 @@ fn State.answer(mut s: State) -> bool {
         s.ask.trouble = "This is not a number."
         return false
     }
-    if q is .DrawWords { x, y } { return s.take_drawn_words(x, y, s.ask.text.clone()) }
+    if q is .DrawWords { path, x, y } { return s.take_drawn_words(path, x, y, s.ask.text.clone()) }
     if q is .Label { path, id, line } {
         s.set_label(path, id, line, s.ask.text.clone())
         return true

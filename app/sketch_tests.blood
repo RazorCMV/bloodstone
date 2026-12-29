@@ -540,6 +540,31 @@ test "words are kept when their box is closed" {
     }
 }
 
+test "words for one drawing never go into another that was opened meanwhile" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            for enter in [false, true] {
+                let s = drawing_desk("p.excalidraw.md")
+                let was = (on_disk("/e/p.excalidraw.md"), on_disk("/e/d.excalidraw"))
+                tell(mut s, .Sketch { act: .Take { tool: .Text } })
+                drag(mut s, 450.0, 20.0, 450.0, 20.0)
+                tell(mut s, .AskType { text: "Peas" })
+                let q = s.ask.on.clone()
+                s.open("d.excalidraw", "", false)
+                load_all(mut s)
+                // The box may still be there after that, with what was typed.
+                s.ask.on = q
+                s.ask.text = "Peas"
+                tell(mut s, if enter { .AskEnter } else { .AskClose })
+                assert s.ask.on is .Some(_) && s.ask.text == "Peas" && s.ask.trouble.contains("something else is open")
+                tell(mut s, .AskClose)
+                drawn_now(mut s)
+                assert s.ask.on is .None && (on_disk("/e/p.excalidraw.md"), on_disk("/e/d.excalidraw")) == was
+            }
+        }
+    }
+}
+
 test "with real keys: every tool, words kept by Escape, and undo in an empty file" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
