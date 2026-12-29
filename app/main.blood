@@ -90,7 +90,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) || s.show_more(name) { return }
+    if s.show_base(name) || s.show_sketch(name) || s.show_more(name) { return }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
             show_sweep(mut s, name)

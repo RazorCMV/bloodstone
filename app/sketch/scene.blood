@@ -94,7 +94,7 @@ fn make_scene(path: str, src: str, fonts: str) -> Scene needs { vault.Files } {
         let lines = if faces.len() < 2 { Option<Vec<sketch.Tri>>.None } else { lean(art.elements[i], faces[if art.elements[i].hand is .Code { 1 } else { 0 }]) }
         match move lines { .Some(t) => { leaning.insert(i, move t) }, .None => upright += 1 }
     }
-    let lacks = if art.left_out > 0 { "This drawing has ${art.left_out} ${if art.left_out == 1 { "part" } else { "parts" }} of a kind that this version cannot show." } else if upright > 0 { "Some turned words are shown upright." } else { "" }
+    let lacks = if art.left_out > 0 { "${art.left_out} ${if art.left_out == 1 { "part" } else { "parts" }} of this drawing cannot be shown." } else if upright > 0 { "Some turned words are shown upright." } else { "" }
     Scene { path: path.clone(), print: print_all(src), art: move art, bounds, rooms: move rooms, order: move order, leaning: move leaning, lacks }
 }
 

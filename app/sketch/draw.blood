@@ -77,24 +77,29 @@ priv fn cut_by(c: Scene, n: u64) -> Option<sketch.Area> {
 priv fn cut_tris(c: Scene, cut: Cut, n: u64, l: Lens, dark: bool, ground: u32, mut out: Vec<ui.engine.TriInst>) {
     let e = c.art.elements.get_view(n) ?? return
     let frame = sketch.Ink { rgb: 0xbbbbbb }
+    // With all of it in sight, no triangle has to be looked at.
+    let on = l.rect(c.rooms[n])
+    let whole = on.x >= 0.0 && on.y >= 0.0 && on.x + on.w <= l.w && on.y + on.h <= l.h
     for m in cut.meshes {
         let ink = match m.tone {
             .Ink => shown_ink(if e.kind is .Frame { frame } else { e.ink }, dark && !(e.kind is .Frame), e.opacity * m.share)
             .Fill => shown_ink(e.fill, dark, e.opacity * m.share)
             .Ground => ui.Color.from_rgb(ground, e.opacity)
         }
-        put_tris(m.tris, l, ink, mut out)
+        put_tris(m.tris, l, ink, whole, mut out)
     }
-    if c.leaning.get_view(n) is .Some(tris) { put_tris(tris, l, shown_ink(e.ink, dark, e.opacity), mut out) }
+    if c.leaning.get_view(n) is .Some(tris) { put_tris(tris, l, shown_ink(e.ink, dark, e.opacity), whole, mut out) }
 }
 
-priv fn put_tris(tris: Vec<sketch.Tri>, l: Lens, ink: ui.Color, mut out: Vec<ui.engine.TriInst>) {
+priv fn put_tris(tris: Vec<sketch.Tri>, l: Lens, ink: ui.Color, whole: bool, mut out: Vec<ui.engine.TriInst>) {
+    // Getting a colour ready takes longer than the rest, so it is done once.
+    let like = ui.engine.tri_solid(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ink, 1.0, ui.engine.NO_CLIP, 0)
     for t in tris {
         let (ax, ay) = (l.x + t.a.x * l.z, l.y + t.a.y * l.z)
         let (bx, by) = (l.x + t.b.x * l.z, l.y + t.b.y * l.z)
         let (cx, cy) = (l.x + t.c.x * l.z, l.y + t.c.y * l.z)
-        if (ax < 0.0 && bx < 0.0 && cx < 0.0) || (ay < 0.0 && by < 0.0 && cy < 0.0) || (ax > l.w && bx > l.w && cx > l.w) || (ay > l.h && by > l.h && cy > l.h) { continue }
-        out.push(ui.engine.tri_solid(ax, ay, bx, by, cx, cy, ink, 1.0, ui.engine.NO_CLIP, t.inner * ui.engine.TRI_SHARP_AB))
+        if !whole && ((ax < 0.0 && bx < 0.0 && cx < 0.0) || (ay < 0.0 && by < 0.0 && cy < 0.0) || (ax > l.w && bx > l.w && cx > l.w) || (ay > l.h && by > l.h && cy > l.h)) { continue }
+        out.push(ui.engine.TriInst { a: std.simd.f32x2.from_array([ax, ay]), b: std.simd.f32x2.from_array([bx, by]), c: std.simd.f32x2.from_array([cx, cy]), meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, t.inner * ui.engine.TRI_SHARP_AB, 0, 0]), ..like })
     }
 }
 
