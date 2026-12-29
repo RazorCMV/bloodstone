@@ -528,6 +528,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.pics.asked = std.Map.new()
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
+    s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)
     if s.tree.find(at) is .Some(e) && s.tree.row_of(e) is .Some(row) { s.tree.cursor = row }
@@ -811,7 +812,8 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Tasks { act } => {
             let was = s.tasks.on
             if s.act_on_tasks(act) { cmds.focus(tasks_field()) }
-            if was && !s.tasks.on && s.pane.editing { cmds.focus(s.note_field()) }
+            // A click on a box in the note takes the keyboard away from it.
+            if (was || act is .TurnAt { .. }) && !s.tasks.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Calendar { act } => s.act_on_calendar(act)
         .Board { act } => {

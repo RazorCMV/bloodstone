@@ -1,0 +1,124 @@
+/// Ticks that go back, empty answers, settings of the plugins, and what a search leaves out.
+namespace bloodsidian
+
+priv fn press_undo(mut s: State) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    // As the keys are given out in `draw_keys`.
+    let act: Msg = if s.renamed is .Some(_) { .Unrename } else { .Edit { op: .Undo } }
+    let _ = update(mut s, act, ui.Cmds.new<Msg>())
+    for _ in 0..4 { let _ = s.run_sweep() }
+    settle_query(mut s)
+}
+
+priv fn tick_found(mut s: State, raw: str) needs { std.test.Asserts, vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+    for t in s.pane.reader.page.ticks {
+        if t.tick.raw != raw { continue }
+        let _ = s.act_on_tasks(.TurnAt { path: t.tick.path.clone(), raw: t.tick.raw.clone(), start: t.tick.start })
+        let _ = s.run_tasks()
+        settle_query(mut s)
+        return
+    }
+    std.test.fail_msg("There is no box for $raw.")
+}
+
+test "undo right after a tick in a result takes back that tick, and then goes on as before" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/a.md", "- [ ] Far\n- [ ] Often 🔁 every day 📅 2026-12-16\n")
+            put("/v/q.md", "Mine\n\n- [ ] Near\n\n```tasks\nnot done\nshort\n```\n")
+            let s = query_shelf()
+            s.days = Days { today: 20803, looked: 1_000_000_000_000_000 }
+            s.open("q.md", "", false)
+            settle_query(mut s)
+            // Something was typed in the open note first.
+            let i = s.fresh_draft("q.md") ?? 99
+            s.drafts[i].change([index.Edit { from: 0, to: 4, text: "Ours" }])
+            s.changed_draft(i)
+            settle_query(mut s)
+            let (far, mine) = (file_says("/v/a.md"), file_says("/v/q.md"))
+            assert mine.starts_with("Ours")
+            for raw in ["- [ ] Far", "- [ ] Often 🔁 every day 📅 2026-12-16"] {
+                tick_found(mut s, raw)
+                assert file_says("/v/a.md") != far && s.notice.contains("takes it back")
+                press_undo(mut s)
+                assert file_says("/v/a.md") == far && file_says("/v/q.md") == mine
+            }
+            // A tick in the open note is one step of its own.
+            tick_found(mut s, "- [ ] Near")
+            assert file_says("/v/q.md").contains("- [x] Near")
+            press_undo(mut s)
+            assert file_says("/v/q.md") == mine && file_says("/v/a.md") == far
+            // The next one takes back what was typed.
+            press_undo(mut s)
+            assert file_says("/v/q.md").starts_with("Mine") && file_says("/v/a.md") == far
+        }
+    }
+}
+
+test "a click on a found box leaves the keyboard in a note that is written in" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            let s = query_shelf()
+            s.open("Look.md", "", false)
+            settle_query(mut s)
+            let act: Msg = .Tasks { act: .TurnAt { path: "Beds.md", raw: "- [ ] Dig [due:: 2026-05-01]", start: 0 } }
+            assert update(mut s, act.clone(), ui.Cmds.new<Msg>()).is_empty()
+            s.pane.editing = true
+            assert update(mut s, act, ui.Cmds.new<Msg>()).len() == 1
+        }
+    }
+}
+
+test "an empty answer keeps its place in the text" {
+    let lib = Library {}
+    for (q, a) in [("this.e", ""), ("this.f", "full")] { lib.answers.insert(Asked { path: "a.md", kind: "=", src: q.clone() }.key(), dataview.Answer { blocks: [note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: a.clone() } }] }) }
+    for (src, words) in [("A `= this.e` this.", ["this."]), ("`= this.e` e", ["e"]), ("`= this.f`**`= this.e`** this", ["this"]), ("`= this.e`**`= this.f`** f", [" f"]), ("**`x`**`= this.f` is", ["is"]), ("A `= this.e`", ["A"]), ("`= this.f`**`= this.f`** end", ["end"])] {
+        let page = Page {}
+        let b = note.read(src).blocks[0].clone()
+        fill_inline(mut page, mut b.text, "a.md", lib)
+        let at = b.trace(src, 0)
+        for w in words {
+            // The last time the word stands there is the one outside the query.
+            let (want, got) = (src.rfind(w) ?? 999, at[b.text.plain.rfind(w) ?? 0])
+            if want != got { std.test.fail_msg("$src: $w is at $want, not at $got") }
+        }
+        assert at.len() == b.text.plain.len() + 1
+    }
+}
+
+test "the settings of the plugins count, and what is not clear in them is said" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/.obsidian/plugins/dataview/data.json", "{\"renderNullAs\": \"none\", \"inlineQueryPrefix\": \"dv:\", \"tableIdColumnName\": \"Note\"}")
+            put("/v/.obsidian/plugins/obsidian-tasks-plugin/data.json", "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"d\", \"name\": \"Shipped\", \"type\": \"DONE\"}]}}")
+            put("/v/a.md", "- [d] Finished\n- [ ] Open\n")
+            put("/v/q.md", "`dv: this.none` `= 1 + this.x`\n\n```dataview\nTABLE none FROM \"a\"\n```\n\n```tasks\ndone\npath includes a\nshort\n```\n")
+            let s = query_shelf()
+            s.refresh(vault.list_all("/v"))
+            s.open("q.md", "", false)
+            settle_query(mut s)
+            assert seen(s) == "none = 1 + this.x|Note (1) none a none|Finished|1 task"
+            put("/v/.obsidian/plugins/obsidian-tasks-plugin/data.json", "{\"statusSettings\": {\"customStatuses\": [{\"symbol\": \"d\", \"type\": \"LATER\"}]}}")
+            put("/v/.obsidian/plugins/dataview/data.json", "{{")
+            s.refresh(vault.list_all("/v"))
+            s.bases.heard("")
+            settle_query(mut s)
+            assert seen(s).contains("the type LATER for the box [d]") && seen(s).contains("The settings of Dataview could not be read")
+        }
+    }
+}
+
+test "a search says how much it leaves out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/v", "/b") } {
+            put("/v/a.md", "needle\n\nneedle\n\nneedle\n\nneedle\n\nneedle\n\nneedle\n")
+            put("/v/b.md", "needle\n")
+            put("/v/c.md", std.text.join(["needle" for _ in 0..200], "\n"))
+            put("/v/q.md", "```query\nneedle path:v\n```\n\n```query\nneedle\n```\n")
+            let s = query_shelf()
+            s.open("q.md", "", false)
+            settle_query(mut s)
+            let all = seen(s)
+            assert all.contains("|needle|needle|needle|needle|… and 2 more in this note|") && all.contains("|needle|… and more matches in this note|") && all.contains("|b|needle")
+        }
+    }
+}
