@@ -13,28 +13,16 @@ pub struct Commit { id: str, date: str, title: str }
 /// No answer may be longer.
 const MOST: u64 = 8388608
 
-priv fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } { git_without(root, [], args) }
-
-/// `off` are settings of the repository that this command must not follow.
-priv fn git_without(root: str, off: Vec<str>, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
-    match git_bytes_without(root, off, args) { .Ok(b) => .Ok(std.text.from_utf8_lossy(b.view_of())), .Err(why) => .Err(why) }
+priv fn git(root: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
+    match git_bytes(root, args) { .Ok(b) => .Ok(std.text.from_utf8_lossy(b.view_of())), .Err(why) => .Err(why) }
 }
 
-priv fn git_bytes(root: str, args: Vec<str>) -> Result<Vec<u8>, str> needs { std.sys.Process } { git_bytes_without(root, [], args) }
-
-priv fn git_bytes_without(root: str, off: Vec<str>, args: Vec<str>) -> Result<Vec<u8>, str> needs { std.sys.Process } {
+priv fn git_bytes(root: str, args: Vec<str>) -> Result<Vec<u8>, str> needs { std.sys.Process } {
     let c = std.sys.command("env")
-    // As variables, because `-c` would cut a name that contains `=`.
-    std.sys.arg(mut c, "GIT_CONFIG_COUNT=${off.len()}")
-    for i in 0..off.len() {
-        let value = if off[i].ends_with(".required") { "false" } else { "" }
-        std.sys.arg(mut c, "GIT_CONFIG_KEY_$i=${off[i]}")
-        std.sys.arg(mut c, "GIT_CONFIG_VALUE_$i=$value")
-    }
     // A repository can ask for missing objects from elsewhere, with a program of its choice. Looking never does that.
     if args[0] != "commit" { for a in ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"] { std.sys.arg(mut c, a) } }
     // `--literal-pathspecs`: a file called `*` means only itself. The two settings after it would let a repository start a program.
-    for a in ["git", "-c", "core.fsmonitor=false", "-c", "diff.ignoreSubmodules=all", "-c", "log.showSignature=false", "--no-optional-locks", "--literal-pathspecs", "--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
+    for a in ["git", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "--no-optional-locks", "--literal-pathspecs", "--no-pager", "-c", "core.quotepath=false", "-c", "color.ui=false"] { std.sys.arg(mut c, a) }
     for a in args { std.sys.arg(mut c, a) }
     std.sys.in_dir(mut c, root)
     std.sys.timeout(mut c, 20_000_000_000)
@@ -48,62 +36,9 @@ priv fn git_bytes_without(root: str, off: Vec<str>, args: Vec<str>) -> Result<Ve
     .Err(if why.is_empty() { "git did not work" } else { why.split("\n")[0].clone() })
 }
 
-/// The name of a setting, and whether the repository itself brings it.
-struct Setting { key: str, own: bool }
-
-priv fn settings(root: str) -> Result<Vec<Setting>, str> needs { std.sys.Process } {
-    let text = match git(root, ["config", "--list", "--show-scope", "--name-only", "-z"]) { .Ok(t) => t, .Err(why) => return .Err(why) }
-    let p = text.split("\u{0}")
-    let out: Vec<Setting> = []
-    let i: u64 = 0
-    while i + 1 < p.len() {
-        out.push(Setting { key: p[i + 1].clone(), own: p[i] == "local" || p[i] == "worktree" })
-        i += 2
-    }
-    .Ok(out)
-}
-
-/// The programs of its own that this repository starts on a commit, by names a person can look up. The user's own settings do not count.
-pub fn programs(root: str) -> Result<Vec<str>, str> needs { std.sys.Process, std.sys.Fs } {
-    let all = match settings(root) { .Ok(a) => a, .Err(why) => return .Err(why) }
-    let out: Vec<str> = []
-    let own_hooks = true
-    for one in all {
-        let k = one.key
-        if k == "core.hookspath" { own_hooks = one.own }
-        let filter = k.starts_with("filter.") && (k.ends_with(".clean") || k.ends_with(".process"))
-        let signs = k.starts_with("gpg.") && (k.ends_with("program") || k.ends_with("command"))
-        let hook = k.starts_with("hook.") && k.ends_with(".command")
-        if one.own && (filter || signs || hook) && !out.contains(k) { out.push(k.clone()) }
-    }
-    if own_hooks {
-        let dir = match git(root, ["rev-parse", "--git-path", "hooks"]) { .Ok(t) => t.trim(), .Err(why) => return .Err(why) }
-        let full = if dir.starts_with("/") { dir } else { "$root/$dir" }
-        for h in ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-index-change", "reference-transaction", "pre-auto-gc"] {
-            let there = try { std.sys.Fs.exists("$full/$h")? } catch { std.sys.IoError { .. } => true }
-            if there { out.push(h.clone()) }
-        }
-    }
-    .Ok(out)
-}
-
 /// The files under `root` that differ from the last commit. `root` may be a folder inside a repository.
 pub fn status(root: str) -> Result<Vec<Item>, str> needs { std.sys.Process } {
-    let off: Vec<str> = []
-    match settings(root) {
-        .Ok(all) => {
-            for one in all {
-                if !one.own || !one.key.starts_with("filter.") { continue }
-                let dot = try { one.key.rfind(".")? } catch { std.NotFound { .. } => continue }
-                for end in [".clean", ".process", ".required"] {
-                    let key = "${one.key[0..dot]}$end"
-                    if !off.contains(key) { off.push(key) }
-                }
-            }
-        }
-        .Err(why) => return .Err(why)
-    }
-    let text = match git_without(root, off, ["status", "--ignore-submodules=all", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]) { .Ok(t) => t, .Err(why) => return .Err(why) }
+    let text = match git(root, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", "."]) { .Ok(t) => t, .Err(why) => return .Err(why) }
     let lead = match git(root, ["rev-parse", "--show-prefix"]) { .Ok(t) => t.trim(), .Err(why) => return .Err(why) }
     let out: Vec<Item> = []
     for one in text.split("\u{0}") {

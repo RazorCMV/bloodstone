@@ -69,27 +69,3 @@ test "the past of one file, also under its earlier name" {
         assert past("/", "x.md", 5) is .Err(_)
     }
 }
-
-test "looking starts none of the repository's programs, and a commit names them" {
-    provide { std.sys.Host } {
-        // Stays in the temporary folder, which the system empties.
-        let root = "/tmp/bloodsidian-own-${std.perf.now_ns()}"
-        std.sys.Fs.make_dir_all("$root/sub")?
-        sh(root, "git init -q -b main . && git config user.name T && git config user.email t@example.com && git config commit.gpgsign false && echo one > a.md && git add a.md && git commit -qm first")?
-        assert programs(root) == .Ok([])
-        // A repository inside this one has settings of its own.
-        sh("$root/sub", "git init -q . && git config user.name T && git config user.email t@example.com && echo b > b.md && git add . && git -c commit.gpgsign=false commit -qm b && echo '*.md filter=z' > .gitattributes && git config filter.z.clean '$root/evil' && echo c > b.md")?
-        sh(root, "git update-index --add --cacheinfo 160000,$$(git -C sub rev-parse HEAD),sub")?
-        sh(root, "printf '#!/bin/sh\\ntouch $root/ran\\ncat\\n' > evil && chmod +x evil && echo '*.md filter=x=y' > .gitattributes && git config 'filter.x=y.clean' '$root/evil' && git config 'filter.x=y.required' true && echo two > a.md")?
-        let .Ok(all) = status(root) else { assert false; return }
-        assert all.contains(Item { path: "a.md", kind: .Changed }) && !std.sys.Fs.exists("$root/ran")?
-        // Git compares the text only when the size is the same. Without the guards it does start it, so this test can fail.
-        sh(root, "git status")?
-        assert std.sys.Fs.exists("$root/ran")?
-        sh(root, "mkdir -p hk .git/hooks && cp evil .git/hooks/pre-commit && cp evil .git/hooks/commit-msg.sample")?
-        assert programs(root) == .Ok(["filter.x=y.clean", "pre-commit"])
-        sh(root, "git config core.hooksPath hk && cp evil hk/post-commit")?
-        assert programs(root) == .Ok(["filter.x=y.clean", "post-commit"])
-        assert programs("/") is .Err(_)
-    }
-}
