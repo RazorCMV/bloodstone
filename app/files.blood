@@ -327,6 +327,7 @@ pub fn State.run_jobs(mut s: State) -> bool needs { save.Notes, vault.Files, std
     let changed = s.run_late()
     if s.run_past() { changed = true }
     if s.jobs.is_empty() { return changed }
+    s.do_waiting()
     let jobs: Vec<FileJob> = []
     std.mem.swap(mut jobs, mut s.jobs)
     for job in move jobs {
@@ -452,6 +453,7 @@ fn State.moved(mut s: State, from: str, to: str) {
     if s.draft_at(from) is .Some(i) { s.drafts[i].path = to.clone() }
     s.sweep.moved(from, to)
     for w in mut s.ops { if w.path == from { w.path = to.clone() } }
+    for e in mut s.bases.edits { if e.path == from { e.path = to.clone() } }
     s.touched = true
 }
 

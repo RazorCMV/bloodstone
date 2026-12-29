@@ -238,7 +238,7 @@ fn State.turn_repeating(mut s: State, i: u64, start: u64) -> bool needs { vault.
 }
 
 /// Ticks what was clicked, and takes back what should be. True when something changed.
-priv fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
+fn State.turn_tasks(mut s: State) -> bool needs { vault.Files } {
     if s.tasks.undo {
         s.tasks.undo = false
         if s.tasks.turned.is_empty() { return false }

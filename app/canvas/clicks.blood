@@ -155,6 +155,15 @@ priv fn place_in(edits: Vec<index.Edit>, at: u64) -> u64 {
     at - gone + come
 }
 
+/// Does what was asked for in files and still waits for a frame. Before a file moves, or it would not be found any more.
+fn State.do_waiting(mut s: State) needs { vault.Files } {
+    s.tick_cards()
+    s.tick_shown()
+    let _ = s.turn_tasks()
+    let _ = s.run_columns()
+    let _ = s.run_sketch_wishes()
+}
+
 /// Ticks in the notes what was ticked in cards, and shows the card that a search led to.
 fn State.tend_shelf(mut s: State) needs { vault.Files } {
     s.tick_cards()
