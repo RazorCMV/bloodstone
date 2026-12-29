@@ -40,6 +40,7 @@ pub fn State.commands(s: State) -> Vec<Command> {
     if !s.in_page { out.push(command("Git: commit changes", "Ctrl+Shift+G", .Git { act: .Open })) }
     out.append_move(s.vault_commands())
     if s.pane.sheet() is .Base { out.push(command("Next view of this base", "Ctrl+Shift+V", .Base { block: .None, act: .NextView })) }
+    s.more_commands(mut out)
     if !s.may_edit { return out }
     out.push(command("New note", "Ctrl+N", .Ask { question: .New }))
     out.push(command("New canvas", "", .Ask { question: .NewCanvas }))

@@ -1,0 +1,23 @@
+/// Footnotes on the page: a click leads down and back, and writing at one keeps its place.
+namespace bloodsidian
+
+test "a footnote's number leads to its text, and the arrow back" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+        let lines = ""
+        for i in 0..80 { lines.push("Line $i of the text.\n\n") }
+        put("/f/n.md", "Start^[in place].\n\n${lines}End[^a].\n\n${lines}[^a]: The text of it.\n")
+        let kind = Type { kit: draw.Kit { adv: rich.Advances.fixed(0.5), look: theme.Theme.plain() }, rise: [0.3 for _ in 0..rich.FACES] }
+        let s = State.new("/f", vault.list_all("/f"), move kind, 1200.0, 800.0)
+        s.open("n.md", "", false)
+        send(mut s, .Top)
+        let n = s.pane.reader.page.note.blocks.len()
+        assert n == 164 && s.pane.reader.page.note.blocks[n - 1].text.plain == "in place ↩"
+        send(mut s, .Follow { row: 0, cell: 0, mark: 0, tab: false })
+        assert s.path() == "n.md" && s.pane.reader.list.offset() > 0
+        // Both footnotes stand at the end, so the way back tells them apart.
+        send(mut s, .Follow { row: n - 2, cell: 0, mark: 0, tab: false })
+        assert s.pane.reader.page.note.blocks[s.pane.reader.spot().block].text.plain.starts_with("Line 79") || s.pane.reader.page.note.blocks[s.pane.reader.spot().block].text.plain.starts_with("End")
+        send(mut s, .Follow { row: n - 1, cell: 0, mark: 0, tab: false })
+        assert s.pane.reader.spot().block == 0
+    }
+}

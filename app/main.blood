@@ -45,6 +45,8 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         }
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
+        s.count_note()
+        if s.run_offers() { loaded = true }
         if s.run_find() { loaded = true }
         if s.run_graph() { loaded = true }
         if s.run_around() { loaded = true }
@@ -86,7 +88,7 @@ fn sized(args: Args, saved: state.Saved) -> state.Saved {
 
 /// Brings up a box for a picture.
 priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Env, vault.Files } {
-    if s.show_base(name) { return }
+    if s.show_base(name) || s.show_more(name) { return }
     match name {
         "replace" | "tag" | "tagnames" | "key" => {
             show_sweep(mut s, name)
@@ -289,6 +291,7 @@ priv fn take_shot(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, st
         break
     }
     if show == "commands" { s.search_commands("") } else { show_box(mut s, show) }
+    provide { export.Outbox.Disk(export_folder()) } { let _ = s.run_export() }
     for _ in 0..3 {
         while ready(mut s, sh) {}
         load_pictures_now(mut s, mut sh)
@@ -358,7 +361,7 @@ priv fn run_window(args: Args) -> bool needs { ui.WindowHost, std.sys.Process, s
         let clerk = fork { serve_git(line.gits, line.said) }
         let paster = fork { provide { Clip.WlPaste } { serve_clip(line.clips, line.clipped) } }
         let ear = fork { hear_agents(socket, calls, replies) }
-        run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line)
+        provide { export.Outbox.Disk(export_folder()) } { run_loop(mut s, mut sh, args, name, from, jobs, done, changes, saves, saved_ones, scripts, shown, calls, replies, line) }
         line.stops.close()
         line.runs.close()
         line.gits.close()
@@ -424,7 +427,7 @@ priv struct Workers {
     said: std.sync.Channel<GitSaid>
 }
 
-priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, Browser, Heap, Native } {
+priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u64, jobs: std.sync.Channel<str>, done: std.sync.Channel<Decoded>, changes: std.sync.Channel<str>, saves: std.sync.Channel<SaveJob>, saved_ones: std.sync.Channel<SaveAnswer>, scripts: std.sync.Channel<ScriptJob>, script_ends: std.sync.Channel<ScriptDone>, calls: std.sync.Channel<bridge.Call>, replies: std.sync.Channel<bridge.Reply>, line: Workers) needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, vault.Files, state.Shelf, state.LookFile, save.Notes, export.Outbox, Browser, Heap, Native } {
     let _ = s.tend_look(std.sys.Clock.now())
     s.notice = if s.looks.trouble.is_empty() { "" } else { s.notice.clone() }
     let w = ui.Scene.new<Msg>(s.width, s.height)
@@ -499,6 +502,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         }
         if s.run_jobs() { w.invalidate() }
         if s.tend_look(now) { w.invalidate() }
+        if s.run_export() { w.invalidate() }
         if ready(mut s, sh) {
             w.invalidate()
             let keep = s.pictures()

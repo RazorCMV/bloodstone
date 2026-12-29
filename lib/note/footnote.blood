@@ -1,0 +1,189 @@
+/// Footnotes: `[^name]` with `[^name]: text` somewhere below, and `^[text]` written in place.
+namespace note
+
+/// Stands in for the colon after a definition's name, and for the indent of its later paragraphs, while Markdown is read. Without it
+/// `[^1]: word` would be the address of a link. It is as long as what it replaces, so all places stay right.
+const HELD: u8 = 1
+
+/// What a footnote's own block is called, so that links find it.
+const FOOT: str = "fn:"
+const CALL: str = "ref:"
+
+/// The text of a note written in place, `^[text]`. `at` is where the block with it starts.
+@derive(Eq, Show)
+pub struct Foot { label: str, number: u64, text: Text, at: u64 }
+
+/// Whether a block is a footnote's own text, and not a place that calls it.
+pub fn Block.is_foot(b: Block) -> bool { b.id.starts_with(FOOT) }
+
+/// Whether the text may hold footnotes, whose numbers depend on the whole note.
+fn may_have_feet(src: view str) -> bool { src.contains("^[") || src.contains("[^") }
+
+/// Where the name of the definition that starts at `at` ends: the place of its colon.
+priv fn colon_of(s: view str, at: u64) -> Option<u64> {
+    if at + 4 > s.len() || s.byte(at) != '[' || s.byte(at + 1) != '^' { return .None }
+    let i = at + 2
+    while i < s.len() && s.byte(i) > 32 && s.byte(i) != ']' && s.byte(i) != '[' { i += 1 }
+    if i > at + 2 && i + 1 < s.len() && s.byte(i) == ']' && (s.byte(i + 1) == ':' || s.byte(i + 1) == HELD) { .Some(i + 1) } else { .None }
+}
+
+/// The same text with definitions made into plain paragraphs. Code keeps what it says.
+fn hold_definitions(src: view str) -> str {
+    let bytes: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    bytes.push_str_range(src, 0, src.len())
+    let (at, fence, inside) = (0u64, 0u64, false)
+    let mark: u8 = 0
+    while at < src.len() {
+        let next = src.find_byte_from(at, |c: u8| c == '\n') ?? src.len()
+        let i = at
+        while i < next && (src.byte(i) == ' ' || src.byte(i) == '>') { i += 1 }
+        let n: u64 = 0
+        while i + n < next && (src.byte(i) == '`' || src.byte(i) == '~') && src.byte(i + n) == src.byte(i) { n += 1 }
+        if fence > 0 {
+            if n >= fence && src.byte(i) == mark { fence = 0 }
+        } else if n >= 3 {
+            fence = n
+            mark = src.byte(i)
+            inside = false
+        } else if colon_of(src, i) is .Some(c) && i < at + 4 + (if src.byte(at) == '>' { 4 } else { 0 }) {
+            bytes[c] = HELD
+            inside = true
+        } else if inside && at < next && src.byte(at) == '\t' { bytes[at] = HELD }
+        else if inside && at + 4 < next && has(src, at, "    ") { bytes[at + 3] = HELD }
+        else if i < next { inside = inside && at > 0 && !is_gap_before(src, at) }
+        at = next + 1
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Whether the line before the one at `at` is empty.
+priv fn is_gap_before(src: view str, at: u64) -> bool {
+    let (from, to) = line_around(src, at - 1)
+    src[from..to].trim_view().is_empty()
+}
+
+/// The definitions in a paragraph's source, as `(name, from, to)`. The part in front of the first one has no name.
+fn definitions_in(whole: view str) -> Vec<(str, u64, u64)> {
+    let out: Vec<(str, u64, u64)> = []
+    let at: u64 = 0
+    let (name, from) = ("", 0u64)
+    while at < whole.len() {
+        let next = whole.find_byte_from(at, |c: u8| c == '\n') ?? whole.len()
+        if colon_of(whole, at) is .Some(c) && whole.byte(c) == HELD {
+            if at > from { out.push((name, from, at - 1)) }
+            name = whole[at + 2..c - 1].clone()
+            from = c + 1
+        }
+        at = next + 1
+    }
+    out.push((name, from, whole.len()))
+    out
+}
+
+/// Where the bracket that opens just before `from` closes.
+fn closing(s: view str, from: u64) -> Option<u64> {
+    let deep: u64 = 1
+    for i in from..s.len() {
+        if s.byte(i) == '[' { deep += 1 }
+        if s.byte(i) == ']' {
+            deep -= 1
+            if deep == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv struct Numbers { known: std.Map<str, bool>, of: std.Map<str, u64> = std.Map.new(), last: u64 = 0, feet: Vec<Foot> = [] }
+
+priv fn Numbers.of_label(mut all: Numbers, label: str) -> u64 {
+    if all.of.get_cloned(label) is .Some(n) { return n }
+    all.last += 1
+    all.of.insert(label.clone(), all.last)
+    all.last
+}
+
+/// Puts small numbers where footnotes are called.
+priv fn Numbers.put_in(mut all: Numbers, mut t: Text, at_block: u64) {
+    if !may_have_feet(t.plain) { return }
+    let b = Builder {}
+    let (at, i, touching) = (0u64, 0u64, false)
+    while i + 2 < t.plain.len() {
+        let c = t.plain.byte(i)
+        let inline = c == '^' && t.plain.byte(i + 1) == '['
+        let called = c == '[' && t.plain.byte(i + 1) == '^'
+        if !(inline || called) || is_special(t, i) { i += 1; continue }
+        let .Some(end) = closing(t.plain, i + (if inline { 2 } else { 1 })) else { i += 1; continue }
+        let label = t.plain[i + 2..end].clone()
+        if label.trim_view().is_empty() || (called && !all.known.contains(label)) { i += 1; continue }
+        if inline { label = "^${all.last + 1}" }
+        let n = all.of_label(label)
+        if inline {
+            let own = Builder {}
+            copy_part(mut own, t, i + 2, end)
+            all.feet.push(Foot { label: label.clone(), number: n, text: Text { plain: std.text.from_utf8_lossy(own.out.view_of()), marks: move own.marks }, at: at_block })
+        }
+        copy_part(mut b, t, at, i)
+        // Two numbers side by side would read as one.
+        let gap = if touching && at == i { "\u{2009}" } else { "" }
+        b.add_as("$gap$n", Style { sup: true }, .Note { target: "#^$FOOT$label" })
+        i = end + 1
+        at = i
+        touching = true
+    }
+    if at == 0 { return }
+    copy_part(mut b, t, at, t.plain.len())
+    t = Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: move b.marks }
+}
+
+/// Code, formulas and links keep their own meaning.
+priv fn is_special(t: Text, at: u64) -> bool {
+    for m in t.marks { if m.start <= at && at < m.end { return m.style.code || m.style.math || !(m.link is .None) } }
+    false
+}
+
+/// The way back from a footnote to where it was called.
+fn way_back(mut t: Text, label: str) {
+    let from = t.plain.len() + 1
+    t.plain.push(" ↩")
+    t.marks.push(Inline { start: from, end: t.plain.len(), style: Style { back: true }, link: .Note { target: "#^$CALL$label" } })
+}
+
+/// Numbers all footnotes in the order they are called. Those that nothing calls come last.
+fn Note.number_feet(mut n: Note) {
+    let all = Numbers { known: std.Map.new() }
+    for b in n.blocks { if b.is_foot() { all.known.insert(b.id[FOOT.len()..].clone(), true) } }
+    for b in mut n.blocks {
+        if b.kind is .Code | .Html { continue }
+        let at = b.start
+        all.put_in(mut b.text, at)
+        for c in mut b.cells { all.put_in(mut c, at) }
+    }
+    for b in mut n.blocks {
+        if !b.is_foot() || b.marker is .None { continue }
+        let label = b.id[FOOT.len()..].clone()
+        let called = all.of.contains(label)
+        b.marker = .Number { n: all.of_label(label) }
+        if called { way_back(mut b.text, label) }
+    }
+    n.feet = move all.feet
+}
+
+/// The footnotes written in place as blocks, for the end of the page.
+pub fn Foot.block(f: Foot, group: u64) -> Block {
+    let t = f.text.clone()
+    way_back(mut t, f.label)
+    Block { kind: .Para, start: f.at, end: f.at, text: move t, marker: .Number { n: f.number }, depth: 1, tight: true, id: "$FOOT${f.label}", group: .Some(group) }
+}
+
+/// The block that `part`, such as `^fn:1` or `^ref:1`, leads to.
+fn Note.find_foot(n: Note, part: str) -> Option<u64> {
+    if part.starts_with("^$FOOT") {
+        let id = part[1..].clone()
+        return n.blocks.find_index() { b => b.id == id && (b.group is .None || !n.is_in_embed(b)) }
+    }
+    if !part.starts_with("^$CALL") { return .None }
+    let link: Link = .Note { target: "#^$FOOT${part[1 + CALL.len()..]}" }
+    n.blocks.find_index() { b =>
+        !n.is_embedded(b) && (b.text.marks.any({ m => m.link == link }) || b.cells.any({ c => c.marks.any({ m => m.link == link }) }))
+    }
+}

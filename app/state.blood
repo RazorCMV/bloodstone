@@ -128,6 +128,8 @@ pub enum Msg {
     Split
     /// Gives the keyboard to one side.
     Side { right: bool }
+    /// Folding, stars and the other helpers in `more.blood`.
+    More { act: MoreAct }
     /// The line between the sides was dragged to `x`.
     Divide { x: f32 }
 }
@@ -199,6 +201,7 @@ pub struct State {
     jobs: Vec<FileJob> = []
     /// The names on offer while a link is typed.
     names: Names = Names {}
+    more: More = More {}
     git: Git = Git {}
     looks: Looks = Looks {}
     graph: Graph = Graph {}
@@ -245,7 +248,7 @@ pub fn State.new(root: str, move all: vault.Listing, move kind: Type, width: f32
 pub fn State.path(s: State) -> str { if s.pane.active < s.pane.tabs.len() { s.pane.tabs[s.pane.active].path.clone() } else { "" } }
 
 pub fn State.side_width(s: State) -> f32 {
-    if !s.sidebar || s.is_slim() { return 0.0 }
+    if !s.sidebar || s.is_slim() || s.more.focus { return 0.0 }
     let sp = s.look.space
     s.side ?? (if s.width < sp.narrow { sp.sidebar_narrow } else { sp.sidebar })
 }
@@ -257,14 +260,14 @@ pub fn State.is_slim(s: State) -> bool { s.width < s.look.space.slim }
 pub fn State.shows_sidebar(s: State) -> bool { if s.is_slim() { s.drawer } else { s.sidebar } }
 
 /// How high a row of the tree is.
-priv fn State.tree_row(s: State) -> f32 { if s.is_slim() { s.look.space.slim_row } else { s.look.text.sidebar.line } }
+fn State.tree_row(s: State) -> f32 { if s.is_slim() { s.look.space.slim_row } else { s.look.text.sidebar.line } }
 
 /// Whether a button is shown. Its key works in any case.
 fn State.shows(s: State, button: str) -> bool { !s.look.layout.hidden.contains(button) }
 
 pub fn State.may_show_sections(s: State) -> bool { s.width >= s.look.space.narrow && s.other is .None }
 
-fn State.shows_sections(s: State) -> bool { s.sections && s.may_show_sections() && s.pane.sheet() is .Note && s.pane.reader.message.is_empty() }
+fn State.shows_sections(s: State) -> bool { s.sections && !s.more.focus && s.may_show_sections() && s.pane.sheet() is .Note && s.pane.reader.message.is_empty() }
 
 fn State.note_side(s: State, right: bool) -> f32 {
     let sp = s.look.space
@@ -299,14 +302,14 @@ pub fn State.note_view(s: State) -> f32 {
 /// Roughly how wide a tab's title is.
 pub fn State.title_width(s: State, title: str) -> f32 { rich.plain_width(title, .Body, s.kind.kit.adv) * s.look.text.tab.size }
 
-priv fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high(), 0.0) }
+fn State.tree_view(s: State) -> f32 { std.num.max(s.height - 2.0 * s.look.space.sidebar_pad - s.look.text.vault.line - s.look.space.vault_gap - s.calendar_high() - s.stars_height(), 0.0) }
 
 fn State.fit_tree(mut s: State) {
     let view = s.tree_view()
     s.tree.fit(s.tree_row(), view)
 }
 
-priv fn State.follow_tree(mut s: State) {
+fn State.follow_tree(mut s: State) {
     s.fit_tree()
     let view = s.tree_view()
     s.tree.follow(s.tree_row(), view)
@@ -446,8 +449,10 @@ pub fn State.load(mut s: State) -> bool needs { vault.Files } {
     if s.pane.reader.page.path != goal.path || !s.pane.reader.message.is_empty() { s.read_into_reader(goal.path, view) }
     if !s.pane.reader.message.is_empty() { return true }
     if goal.found is .Some((from, to)) { s.show_found(from, to) } else if !goal.part.is_empty() {
-        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) { s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look)) }
-        else { let _ = s.pane.reader.list.scroll_to(0) }
+        if s.pane.reader.page.note.find_part(goal.part) is .Some((block, _)) {
+            s.open_fold(block)
+            s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
+        } else { let _ = s.pane.reader.list.scroll_to(0) }
         if sheet_of(goal.path) is .Base { s.choose_view(goal.path, goal.part) }
     } else if goal.spot is .Some(spot) {
         s.pane.reader.goal = .Some(spot.find_in(s.pane.reader.prints))
@@ -484,6 +489,7 @@ priv fn State.read_into_reader(mut s: State, path: str, view: f32) needs { vault
     s.pane.reader.page.path = path.clone()
     s.pane.board.stale = true
     s.tend_canvas()
+    s.fold_again(path, view)
 }
 
 fn cannot_show(why: vault.ReadError) -> str {
@@ -573,12 +579,14 @@ pub fn State.to_save(mut s: State) -> state.Saved {
     for path in s.readings.keys() {
         if exists.contains(path) && s.readings.get_cloned(path) is .Some(spot) { readings.push(state.Reading { path: path.clone(), spot }) }
     }
-    state.Saved {
+    let saved = state.Saved {
         calendar: match s.calendar.wish { .Some(w) => if w { 1 } else { 2 }, .None => 0 }
         width: s.width, height: s.height, side: s.side ?? 0.0, sidebar: s.sidebar, sections: s.sections, beside: (match s.around.tab { .Links => "links", .Tags => "tags", .Sections => "" }), props: s.props, still: s.pics.still, order: s.tools.order.word()
         tabs: [t.path.clone() for t in s.pane.tabs], active: s.pane.active, second, second_active, right: s.right, share: s.share, folders: s.tree.open_folders()
         recent: [p.clone() for p in s.recent if exists.contains(p)], readings
     }
+    s.more.to_save(exists, mut saved)
+    saved
 }
 
 /// Opens the tabs whose notes still exist.
@@ -604,6 +612,7 @@ pub fn State.restore(mut s: State, saved: state.Saved) {
     s.side = if saved.side > 0.0 { .Some(s.side_within(saved.side)) } else { .None }
     s.recent = saved.recent.clone()
     for r in saved.readings { s.readings.insert(r.path.clone(), r.spot) }
+    s.more.restore(saved)
     s.pane.restore(saved.tabs, saved.active, s.tree)
     if !s.pane.tabs.is_empty() { s.want_active() }
     s.share = std.num.clamp(saved.share, 0.1, 0.9)
@@ -834,6 +843,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             .Ok(what) => { if !what.is_empty() { s.notice = keys("Ctrl+Alt+Z brings back the colours from before.") } }
             .Err(why) => { s.notice = why }
         }
+        .Sidebar | .Sections if s.more.focus => s.turn_focus(false, mut cmds)
         .Sidebar => {
             if s.is_slim() {
                 s.drawer = !s.drawer
@@ -847,6 +857,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
             s.show_side(.Sections)
         }
         .Section { block } => {
+            s.open_fold(block)
             s.pane.reader.goal = .Some(s.pane.reader.spot_at(block, s.look))
             s.touched = true
         }
@@ -975,6 +986,7 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .Split => s.split()
         .Side { right } => s.turn_to(right)
         .Divide { x } => s.divide(x)
+        .More { act } => s.act_on_more(act, mut cmds)
     }
     cmds
 }
@@ -1181,6 +1193,7 @@ fn draw_keys(s: State, mut v: ui.View<Msg>) {
     }
     v.key(.Left, if mac { ctrl_alt } else { alt }, .Travel { back: true })
     v.key(.Right, if mac { ctrl_alt } else { alt }, .Travel { back: false })
+    draw_more_keys(s, mut v)
     if s.here.on {
         // The bar has the keyboard, and what is typed there must not move the note.
         if !s.pane.editing { v.key(.Escape, plain, .Here { act: .Close }) }
@@ -1213,6 +1226,7 @@ priv fn draw_sidebar(s: State, side: f32, mut v: ui.View<Msg>) {
     v.col("side", ui.Box { w: .Fixed(side - sp.grip), h: .Fill, pad: ui.Insets.all(sp.sidebar_pad), style: appears }) { mut v =>
         if s.buttons && !s.look.layout.sidebar_right { v.stack("buttons", ui.Box { h: .Fixed(BUTTONS_HIGH) }) { mut _v => () } }
         draw_vault_name(s, inside, mut v)
+        draw_stars(s, inside, mut v)
         let here = s.path()
         draw_tree(s.tree, if here.is_empty() { .None } else { s.tree.find(here) }, inside, s.tree_row(), s.look, mut v)
         draw_calendar(s, inside, mut v)
@@ -1250,7 +1264,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill, style: ground }) { mut v =>
         v.row("app", ui.Box { h: .Fill }) { mut v =>
             let right = s.look.layout.sidebar_right
-            let beside = s.sidebar && !s.is_slim()
+            let beside = s.sidebar && !s.is_slim() && !s.more.focus
             if beside && !right {
                 draw_sidebar(s, s.side_width(), mut v)
                 draw_edge(s, mut v)
@@ -1267,6 +1281,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         if s.looks.on { draw_look(s, s.looks, mut v) }
         if s.drawer { draw_drawer(s, mut v) }
         if s.around.over { draw_around_over(s, mut v) }
+        draw_count(s, mut v)
         let said = s.message()
         if !said.is_empty() { draw_notice(s, said, mut v) }
         if !s.has_panel() && s.peek.on { draw_peek(s, mut v) }

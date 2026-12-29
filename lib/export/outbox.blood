@@ -1,0 +1,62 @@
+/// The one place where an exported page is written.
+namespace export
+
+pub shareable service Outbox {
+    /// Puts a page called `name` there, and says how the file is called. A file that exists is never touched: the new one gets a number.
+    fn put(name: str, page: str) -> Result<str, str>
+}
+
+pub layer Outbox.Disk(folder: str): Outbox needs { std.sys.Fs } {
+    fn put(name: str, page: str) -> Result<str, str> {
+        let stem = safe_name(name)
+        for n in 1..1000 {
+            let file = if n == 1 { "$stem.html" } else { "$stem $n.html" }
+            match put_new("$folder/$file", page) {
+                .Ok(_) => return .Ok("$folder/$file")
+                .Err(.Exists) => continue
+                .Err(.NotFound) => return .Err("there is no folder $folder")
+                .Err(.Denied) => return .Err("$folder may not be written to")
+                .Err(_) => return .Err("the disk reported an error")
+            }
+        }
+        .Err("there are too many pages with this name")
+    }
+}
+
+/// Writes nothing.
+pub layer Outbox.None: Outbox {
+    fn put(_name: str, _page: str) -> Result<str, str> { .Err("there is no folder for downloads") }
+}
+
+/// Letters that no system refuses in a file's name.
+priv fn safe_name(name: str) -> str {
+    let out = name.clone()
+    for c in ["/", "\\", ":", "\u{0}", "\n"] { out = out.replace(c, "-") }
+    out = out.trim()
+    while out.starts_with(".") { out = out[1..].clone() }
+    if out.is_empty() { "Note" } else { out }
+}
+
+/// Makes the file, and fails when there is one. A page that could not be written in full is taken away again.
+priv fn put_new(at: str, page: str) -> Result<bool, std.sys.IoKind> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(at, .CreateNew)? } catch { std.sys.IoError { kind, .. } => return .Err(kind) }
+    defer std.sys.Fs.close_quiet(move fd)
+    try { std.sys.Fs.write_all(fd, std.bytes.of_str(page).view_of())? } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = try { std.sys.Fs.remove(at)? } catch { std.sys.IoError { .. } => () }
+            return .Err(kind)
+        }
+    }
+    .Ok(true)
+}
+
+test "a page never replaces a file" {
+    provide { std.sys.MemFs, Outbox.Disk("/d") } {
+        assert Outbox.put("a", "x") is .Err(_)
+        std.sys.Fs.make_dir_all("/d")?
+        assert Outbox.put("a/b", "one") == .Ok("/d/a-b.html")
+        assert Outbox.put("a/b", "two") == .Ok("/d/a-b 2.html")
+        assert std.sys.Fs.read_text("/d/a-b.html")? == "one" && std.sys.Fs.read_text("/d/a-b 2.html")? == "two"
+        assert Outbox.put("../../x", "y") is .Ok(p) && p.starts_with("/d/-")
+    }
+}

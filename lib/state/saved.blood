@@ -5,6 +5,10 @@ namespace state
 @derive(Eq, Show, std.Json)
 pub struct Reading { path: str, spot: Spot }
 
+/// What is folded in one note: a number for each heading or list item, from its words.
+@derive(Eq, Show, std.Json)
+pub struct Folds { path: str, shut: Vec<u32> }
+
 @derive(Eq, Show, std.Json)
 pub struct Saved {
     version: u64 = 1
@@ -35,6 +39,10 @@ pub struct Saved {
     /// Notes in the order they were last open, newest first.
     recent: Vec<str> = []
     readings: Vec<Reading> = []
+    folds: Vec<Folds> = []
+    /// Notes with a star, and whether the count of words is hidden.
+    stars: Vec<str> = []
+    uncounted: bool = false
 }
 
 /// The only code in the app that writes. It takes a name, not a path, so it cannot reach another folder.

@@ -176,7 +176,7 @@ fn State.show_found(mut s: State, from: u64, to: u64) {
         if b.start <= from && !s.pane.reader.page.note.is_embedded(b) { found = .Some(i) }
     }
     let block = found ?? return
-    s.pane.reader.unfold_to(block, view, s.look)
+    s.open_fold(block)
     let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
     let at = if b.kind is .Table { .. } {
         // The line of signs under the head is no row.

@@ -17,6 +17,7 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `Embeds.md` | embedded notes, sections, images, sizes |
 | `Embeds itself.md` | must stop at one level |
 | `Embed loop A.md` | two notes that embed each other, with B |
+| `Footnotes.md` | footnotes named and in place, called twice, in a table, one that is missing |
 | `Code.md` | Go, PHP, Blood, unknown language, diff, nested and unclosed fences |
 | `Diagrams.md` | flowcharts, pie, bars and lines, a quadrant chart, and two diagrams that cannot be drawn |
 | `Charts.md` | charts from the table above them, a missing value, a column that does not exist |

@@ -241,5 +241,14 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             }
         }
     }
+    if !n.feet.is_empty() {
+        let group = page.note.groups.len()
+        page.note.groups.push(note.Group { kind: .Feet })
+        for f in n.feet {
+            let b = f.block(group)
+            check_links(mut b.text, path, lib)
+            page.note.blocks.push(move b)
+        }
+    }
     page
 }

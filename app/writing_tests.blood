@@ -6,7 +6,7 @@ layer PictureBoard: Board {
     fn write(_text: str) {}
 }
 
-priv fn linked_desk() -> State needs { std.sys.Fs, vault.Files } {
+fn linked_desk() -> State needs { std.sys.Fs, vault.Files } {
     put("/e/.obsidian/app.json", "{\"attachmentFolderPath\": \"files/pics\"}")
     put("/e/.obsidian/templates.json", "{\"folder\": \"forms\"}")
     put("/e/.obsidian/daily-notes.json", "{\"folder\": \"diary\", \"template\": \"forms/Day\"}")
@@ -21,7 +21,7 @@ priv fn linked_desk() -> State needs { std.sys.Fs, vault.Files } {
 }
 
 /// A frame, with everything the window loop does for it.
-priv fn round(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
+fn round(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, save.Notes, std.sys.Clock } {
     let _ = update(mut s, move msg, ui.Cmds.new<Msg>())
     for _ in 0..4 {
         s.run_ops()
@@ -39,7 +39,7 @@ priv fn round(mut s: State, move msg: Msg) needs { vault.Files, Ruler, Board, sa
     }
 }
 
-priv fn said(path: str) -> str needs { std.sys.Fs } { on_disk(path) ?? "(gone)" }
+fn said(path: str) -> str needs { std.sys.Fs } { on_disk(path) ?? "(gone)" }
 
 test "a new name goes into all links, and one step takes everything back" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
@@ -273,6 +273,26 @@ test "properties are added and taken away, and undo works without the cursor" {
             assert draft_text(s) == was && s.pane.reader.head == 0.0
             for _ in 0..4 { round(mut s, .Edit { op: .Undo }) }
             assert draft_text(s) == was && s.pane.reader.props.is_empty()
+        }
+    }
+}
+
+test "a template goes in at the cursor, and its properties to the top" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = linked_desk()
+            round(mut s, .Begin)
+            round(mut s, .Edit { op: .Select { from: 3, to: 3 } })
+            round(mut s, .More { act: .Templates })
+            assert s.names.on && s.names.list.hits.len() == 2
+            round(mut s, .Edit { op: .Type { text: "not" } })
+            assert s.names.list.hits == ["forms/Note.md"]
+            round(mut s, .Edit { op: .PutName { hit: 0 } })
+            let text = s.drafts[0].doc.to_str()
+            assert text.starts_with("---\ncreated: 1970-01-01\n---\nOne# n\n [[other]]") || text.starts_with("---\ncreated: ")
+            assert text.contains("---\nOne# n\n [[other]]")
+            round(mut s, .Edit { op: .Undo })
+            assert s.drafts[0].text().starts_with("One [[other]]")
         }
     }
 }

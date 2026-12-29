@@ -1,0 +1,56 @@
+/// Moves the chosen text into a note of its own, and leaves a link to it.
+namespace bloodsidian
+
+/// A name for the new note: the first heading or the first words of the text.
+fn name_from(text: str) -> str {
+    let line = ""
+    for l in text.lines() {
+        if l.trim_view().is_empty() { continue }
+        let n = note.read(l)
+        line = if n.blocks.is_empty() { "" } else if n.blocks[0].cells.is_empty() { n.blocks[0].text.plain.clone() } else { "" }
+        break
+    }
+    let out = ""
+    for word in line.split(" ") {
+        if out.len() + word.len() > 50 { break }
+        let plain = word.clone()
+        for c in ["\\", "/", ":", "*", "?", "\"", "<", ">", "|", "#", "^", "[", "]", "\n"] { plain = plain.replace(c, "") }
+        if !plain.is_empty() { out.push(if out.is_empty() { plain } else { " $plain" }) }
+    }
+    while out.ends_with(".") || out.ends_with(",") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+/// The chosen text of the open note.
+fn State.chosen_text(s: State) -> Option<str> {
+    let i = s.open_draft() ?? return .None
+    if s.pane.editing && s.drafts[i].has_selection() && !s.drafts[i].selected().trim_view().is_empty() { .Some(s.drafts[i].selected()) } else { .None }
+}
+
+/// What the box starts with: the open note's folder and a name.
+fn State.extract_name(s: State) -> str {
+    let folder = std.path.parent(s.path()) ?? ""
+    let name = name_from(s.chosen_text() ?? "")
+    if folder.is_empty() { name } else { "$folder/$name" }
+}
+
+/// Makes the new note first and changes the open one only when that worked, so that the text is never gone. True when it was made.
+fn State.extract(mut s: State, path: str, to: str, embed: bool) -> bool needs { save.Notes, vault.Files } {
+    let text = s.chosen_text() ?? return false
+    if s.path() != path || s.pane.reader.page.path != path { return false }
+    let i = s.open_draft() ?? return false
+    let end = s.drafts[i].line_break()
+    let outcome = save.Notes.create(to, "${text.trim()}$end")
+    if !(outcome is .Done) {
+        s.say_failed("Cannot make this note", outcome)
+        return false
+    }
+    s.refresh(vault.list_all(s.lib.root))
+    let title = file_title(to)
+    let name = if s.lib.path_for(title, path) is .Some(p) && p == to { title } else { to[0..to.len() - 3].clone() }
+    // Empty lines and spaces around the text stay where they are.
+    let lead = text[0..text.len() - text.trim_start().len()].clone()
+    let tail = text[text.trim_end().len()..].clone()
+    s.add_op(.Put { text: "$lead${if embed { "!" } else { "" }}[[$name]]$tail" })
+    true
+}

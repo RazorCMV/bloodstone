@@ -1,0 +1,109 @@
+/// How many words the note or the chosen text has, and the view with nothing but the note.
+namespace bloodsidian
+
+/// The last count, and what it was made for.
+pub struct Count { path: str = "", rev: Option<u64> = .None, size: u64 = 0, from: u64 = 0, to: u64 = 0, words: u64 = 0 }
+
+/// How many words most people read in a minute.
+const WORDS_A_MINUTE: u64 = 230
+
+/// Words of letters or digits. Scripts without spaces count each sign.
+pub fn count_words(text: str) -> u64 {
+    let (n, inside) = (0u64, false)
+    for c in text.chars() {
+        if c >= 0x3040 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0x20000 && c <= 0x3ffff {
+            n += 1
+            inside = false
+            continue
+        }
+        // An apostrophe or a hyphen goes on with a word, but starts none.
+        let joins = c == '\'' || c == 0x2019 || c == '-' || c == '_'
+        let letter = c < 128 && std.text.is_ascii_alnum(c.to_u8()) || c >= 0xaa && !(c >= 0x2000 && c <= 0x2bff) && !(c >= 0x3000 && c <= 0x303f) && c != 0xab && c != 0xbb && c != 0xb7 && c != 0xd7 && c != 0xf7
+        if letter && !inside { n += 1 }
+        inside = letter || (joins && inside)
+    }
+    n
+}
+
+/// The words a reader sees in the note, without those of other notes shown in it.
+priv fn note_words(n: note.Note) -> u64 {
+    let sum: u64 = 0
+    for b in n.blocks {
+        if n.is_embedded(b) { continue }
+        sum += count_words(b.text.plain)
+        for c in b.cells { sum += count_words(c.plain) }
+    }
+    sum
+}
+
+/// Counts again when the note or the choice changed.
+fn State.count_note(mut s: State) {
+    if s.more.uncounted { return }
+    let r = s.pane.reader
+    let blocks = r.page.note.blocks.len()
+    let now = Count { path: r.page.path.clone(), size: if blocks == 0 { 0 } else { r.page.note.blocks[blocks - 1].end } }
+    let draft = s.open_draft()
+    if draft is .Some(i) {
+        now.rev = .Some(s.drafts[i].doc.rev())
+        if s.pane.editing && s.drafts[i].has_selection() {
+            now.from = s.drafts[i].low()
+            now.to = s.drafts[i].high()
+        }
+    }
+    let was = s.more.count
+    if was.path == now.path && was.rev == now.rev && was.size == now.size && was.from == now.from && was.to == now.to { return }
+    now.words = if draft is .Some(i) && now.to > now.from { count_words(s.drafts[i].selected()) } else if draft is .Some(i) { note_words(s.drafts[i].note) } else { note_words(r.page.note) }
+    s.more.count = move now
+}
+
+/// A number with commas between the thousands.
+priv fn grouped(n: u64) -> str {
+    let plain = "$n"
+    let out = ""
+    for i in 0..plain.len() {
+        if i > 0 && (plain.len() - i) % 3 == 0 { out.push(",") }
+        out.push(plain[i..i + 1].clone())
+    }
+    out
+}
+
+fn Count.text(c: Count) -> str {
+    let words = "${grouped(c.words)} ${if c.words == 1 { "word" } else { "words" }}"
+    if c.to > c.from { return "$words chosen" }
+    if c.words == 0 { return words }
+    "$words · ${std.num.max((c.words + WORDS_A_MINUTE / 2) / WORDS_A_MINUTE, 1)} min"
+}
+
+/// The count, small in the corner under the note.
+fn draw_count(s: State, mut v: ui.View<Msg>) {
+    if s.more.uncounted || s.more.focus || s.is_slim() || !s.pane.reader.message.is_empty() || !s.message().is_empty() || s.path().is_empty() || !(s.pane.sheet() is .Note) || s.on_board(s.pane) { return }
+    let look = s.look
+    let size = look.text.small
+    let text = s.more.count.text()
+    let w = rich.plain_width(text, .Body, s.kind.kit.adv) * size.size + 20.0
+    let (left, room) = s.pane_box(s.right)
+    let line: f32 = 24.0
+    let at = ui.Rect { x: left + room - w - 6.0, y: s.height - line - 6.0, w, h: line }
+    v.stack("count", around(at)) { mut v =>
+        let style = v.style(ui.Style { radius: look.space.row_corner, bg: .Some(ui.Color.from_rgb(look.color.ground, 1.0)) })
+        v.stack("box", within(at, style)) { mut v =>
+            let _ = v.paint_text(text, mark_to(4.0, w - 14.0, theme.TextSize { size: size.size, line }, rgb(look.color.muted), .Body, .Right))
+        }
+    }
+}
+
+/// Hides everything but the note, or brings it back.
+fn State.turn_focus(mut s: State, on: bool, mut cmds: ui.Cmds<Msg>) {
+    s.more.focus = on
+    s.drawer = false
+    s.notice = ""
+    if on {
+        s.notice = keys(FOCUS_HINT)
+        cmds.after(std.time.millis(3500), .More { act: .Hush })
+    }
+}
+
+const FOCUS_HINT: str = "Only the note. Ctrl+Shift+Enter or Escape brings the rest back."
+
+/// The hint has been there long enough. Another message stays.
+fn State.hush(mut s: State) { if s.notice == keys(FOCUS_HINT) { s.notice = "" } }

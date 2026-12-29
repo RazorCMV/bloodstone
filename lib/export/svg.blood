@@ -1,0 +1,124 @@
+/// A picture's shapes as SVG, for a web page.
+namespace export
+
+/// Text that may stand anywhere in a page.
+pub fn escaped(text: view str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let put = match text.byte(i) { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", '\'' => "&#39;", _ => continue }
+        out.push(text[from..i].clone())
+        out.push(put)
+        from = i + 1
+    }
+    out.push(text[from..].clone())
+    out
+}
+
+/// A number with at most two places, which is finer than anyone sees.
+priv fn num(x: f32) -> str {
+    let n = std.f32.abs(x) * 100.0 + 0.5
+    if !(n < 1.0e12) { return "0" }
+    let h = n.to_u64()
+    let sign = if x < 0.0 && h > 0 { "-" } else { "" }
+    let rest = h % 100
+    if rest == 0 { "$sign${h / 100}" } else if rest % 10 == 0 { "$sign${h / 100}.${rest / 10}" } else { "$sign${h / 100}.${if rest < 10 { "0" } else { "" }}$rest" }
+}
+
+/// `#rrggbb`.
+pub fn hex(rgb: u32) -> str {
+    let out = "#"
+    for i in 0u32..6 { out.push("0123456789abcdef"[((rgb >> (20 - 4 * i)) & 15).to_u64()..((rgb >> (20 - 4 * i)) & 15).to_u64() + 1].clone()) }
+    out
+}
+
+priv fn paint(name: str, i: draw.Ink) -> str {
+    if i.alpha <= 0.0 { " $name=\"none\"" } else if i.alpha >= 1.0 { " $name=\"${hex(i.rgb)}\"" } else { " $name=\"${hex(i.rgb)}\" $name-opacity=\"${num(i.alpha)}\"" }
+}
+
+priv fn stroke(p: draw.Pen) -> str {
+    if p.width <= 0.0 { return "" }
+    let dash = if p.dash > 0.0 { " stroke-dasharray=\"${num(p.dash * 0.55)} ${num(p.dash * 0.45)}\"" } else { "" }
+    "${paint("stroke", p.ink)} stroke-width=\"${num(p.width)}\"$dash${if p.round && p.dash <= 0.0 { " stroke-linecap=\"round\"" } else { "" }}"
+}
+
+priv fn face(f: rich.Face) -> str {
+    match f {
+        .Body => ""
+        .Bold => " font-weight=\"600\""
+        .Italic => " font-style=\"italic\""
+        .BoldItalic => " font-weight=\"600\" font-style=\"italic\""
+        .Code => " class=\"code\""
+        .CodeItalic => " class=\"code\" font-style=\"italic\""
+        .Math => " class=\"math\""
+    }
+}
+
+priv fn at(p: draw.Pt) -> str { "${num(p.x)} ${num(p.y)}" }
+
+priv fn on_circle(c: draw.Pt, r: f32, angle: f32) -> draw.Pt { draw.Pt { x: c.x + r * std.f32.cos(angle), y: c.y + r * std.f32.sin(angle) } }
+
+priv fn shape(f: draw.Form) -> str {
+    match f {
+        .Box { at: a, fill, border, corner } => {
+            // The border lies inside the box.
+            let d = if border.width > 0.0 && border.ink.alpha > 0.0 { border.width / 2.0 } else { 0.0 }
+            let round = std.num.min(corner, std.num.min(a.w, a.h) / 2.0)
+            "<rect x=\"${num(a.x + d)}\" y=\"${num(a.y + d)}\" width=\"${num(std.num.max(a.w - 2.0 * d, 0.0))}\" height=\"${num(std.num.max(a.h - 2.0 * d, 0.0))}\" rx=\"${num(std.num.max(round - d, 0.0))}\"${paint("fill", fill)}${if d > 0.0 { stroke(border) } else { "" }}/>"
+        }
+        .Line { a, b, pen } => "<path d=\"M${at(a)}L${at(b)}\" fill=\"none\"${stroke(pen)}/>"
+        .Curve { a, by, b, pen } => "<path d=\"M${at(a)}Q${at(by)} ${at(b)}\" fill=\"none\"${stroke(pen)}/>"
+        .Arc { center, radius, from, to, pen } => {
+            let turn = to - from
+            if std.f32.abs(turn) >= 6.28 { return "<circle cx=\"${num(center.x)}\" cy=\"${num(center.y)}\" r=\"${num(radius)}\" fill=\"none\"${stroke(pen)}/>" }
+            "<path d=\"M${at(on_circle(center, radius, from))}A${num(radius)} ${num(radius)} 0 ${if std.f32.abs(turn) > 3.14159 { "1" } else { "0" }} ${if turn > 0.0 { "1" } else { "0" }} ${at(on_circle(center, radius, to))}\" fill=\"none\"${stroke(pen)}/>"
+        }
+        .Fill { tris, ink } => {
+            let path = ""
+            for t in tris { path.push("M${at(t.a)}L${at(t.b)}L${at(t.c)}Z") }
+            // A hair of the same colour closes the seams between the pieces.
+            "<path d=\"$path\"${paint("fill", ink)}${if ink.alpha >= 1.0 { "${paint("stroke", ink)} stroke-width=\"0.6\" stroke-linejoin=\"round\"" } else { "" }}/>"
+        }
+        .Label { at: a, text, size, face: f2, side, ink } => {
+            let (x, anchor) = match side { .Left => (a.x, "start"), .Center => (a.x + a.w / 2.0, "middle"), .Right => (a.x + a.w, "end") }
+            "<text x=\"${num(x)}\" y=\"${num(a.y + a.h / 2.0 + size * 0.36)}\" font-size=\"${num(size)}\" text-anchor=\"$anchor\"${face(f2)}${paint("fill", ink)}>${escaped(text)}</text>"
+        }
+        .Glyph { x, y, text, size, face: f2, ink } => "<text x=\"${num(x)}\" y=\"${num(y)}\" font-size=\"${num(size)}\"${face(f2)}${paint("fill", ink)}>${escaped(text)}</text>"
+    }
+}
+
+/// The whole picture. `style` places it, such as a formula that hangs below its line.
+pub fn svg(d: draw.Drawing, label: str, style: str) -> str {
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${num(d.w)} ${num(d.h)}\" width=\"${num(d.w)}\" height=\"${num(d.h)}\" role=\"img\" aria-label=\"${escaped(label)}\"${if style.is_empty() { "" } else { " style=\"$style\"" }}>"
+    for s in d.shapes { out.push(shape(s.form)) }
+    out.push("</svg>")
+    out
+}
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// Bytes as letters, for a picture inside the page.
+pub fn base64(b: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity<u8>((b.len + 2) / 3 * 4)
+    let i: u64 = 0
+    while i < b.len {
+        let n = b[i].to_u32() << 16 | (if i + 1 < b.len { b[i + 1].to_u32() << 8 } else { 0 }) | (if i + 2 < b.len { b[i + 2].to_u32() } else { 0 })
+        for k in 0u32..4 { out.push(if k.to_u64() > b.len - i { '=' } else { LETTERS.byte(((n >> (18 - 6 * k)) & 63).to_u64()) }) }
+        i += 3
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+test "bytes and numbers are written as others read them" {
+    for (plain, coded) in [("", ""), ("M", "TQ=="), ("Ma", "TWE="), ("Man", "TWFu"), ("Many", "TWFueQ==")] { assert base64(std.bytes.of_str(plain).view_of()) == coded }
+    assert num(1.0) == "1" && num(-2.5) == "-2.5" && num(0.049) == "0.05" && num(12.345) == "12.35" && num(-0.001) == "0"
+    assert hex(0x0a1bff) == "#0a1bff" && escaped("a<b>&\"é") == "a&lt;b&gt;&amp;&quot;é"
+}
+
+test "a picture becomes shapes with the same places" {
+    let d = draw.Drawing { w: 10.0, h: 5.0 }
+    d.line("l", draw.Pt {}, draw.Pt { x: 10.0, y: 5.0 }, draw.Pen { ink: draw.ink(0xff0000) })
+    d.add("t", .Label { at: draw.Area { w: 10.0, h: 5.0 }, text: "<b>", size: 2.0, face: .Bold, side: .Center, ink: draw.ink(0) })
+    let s = svg(d, "x", "")
+    assert s.contains("viewBox=\"0 0 10 5\"") && s.contains("M0 0L10 5") && s.contains("stroke=\"#ff0000\"") && s.contains(">&lt;b&gt;</text>") && s.contains("text-anchor=\"middle\"")
+}

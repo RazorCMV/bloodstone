@@ -24,8 +24,8 @@
   - `just vendor NAME` copies a Blood package into `pkg/` (`psychoscript` comes from its own repository); `just vendor --verify` checks that none was changed.
   - `just try-agent` lets a pretended agent work in the off-screen app through `bin/bloodstone-mcp`. Run it after
     changing `lib/bridge`, `mcp/` or `app/agent.blood`.
-- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`, `base`,
-  `state`, `save`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
+- **Layout:** `lib/` holds small packages without a window (`theme`, `note`, `vault`, `rich`, `draw`, `index`, `base`, `canvas`,
+  `state`, `save`, `export`, `script`, `bridge`, `diff_note`, `coderef`, `repo`, `runner`,
   `motion_steps`, `graphify`); `app/` holds the window; `mcp/` is the program agents start.
   Colours and sizes come from `lib/theme` only.
 - **Small windows:** below `space.slim` (640) `State.is_slim` lays the sidebar over the note (`State.drawer`, `--show drawer`), makes rows
@@ -106,6 +106,12 @@
 - **Tasks, month, boards:** `lib/note/tasks.blood` and `lib/note/board.blood` read them and return the smallest `Patch`es; `app/tasks.blood`,
   `app/calendar.blood` and `app/board.blood` show them and change notes only through a `Draft`. `State.run_days` does their work before a
   frame, and `State.days.today` is the day. `--show tasks|tasksdone|calendar|dragging|card|addcard`; a board needs only `--note "Summer board.md"`.
+- **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
+  `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
+  and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
+  `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|tags|templates|stars|focus|extract` draws them.
+- **Exported pages:** `lib/export` makes one web page of a note, and its `outbox.blood` alone writes it, always as a new file, in `~/Downloads`
+  or the folder in `BLOODSTONE_EXPORTS`. `--show export` writes one, so set that variable first.
 - **Find in the note:** `app/find_here.blood`. `--show here|newprop` draws the bar and the box for a new property.
 - **Blood traps met here:** `v.on_input` belongs after the node it is for, and its `e.x`, `e.y` start at that node's
   corner. A text box with room for two lines draws from the top left, so use `mark_at` or `mark_to` for one line.

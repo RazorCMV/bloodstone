@@ -1,0 +1,37 @@
+/// The bookmarks that Obsidian keeps. They are read and never written.
+namespace vault
+
+/// A bookmarked note, or with `part` a heading or `^name` in it. `title` is what the user calls it, or empty.
+@derive(Eq, Show)
+pub struct Bookmark { title: str = "", path: str, part: str = "" }
+
+/// Groups inside groups are followed this far down.
+const GROUPS_DEEP: u64 = 8
+const MARKS_MOST: u64 = 200
+
+/// The bookmarked notes in the order they have there. Groups are opened up; searches, folders and web pages are left out.
+fn read_bookmarks(root: str) -> Vec<Bookmark> needs { Files } {
+    let out: Vec<Bookmark> = []
+    let _ = try {
+        let bytes = Files.read_small("$root/.obsidian/bookmarks.json", SETTINGS_BYTES)?
+        let c = std.json.Cursor.new(bytes.view_of())
+        if c.opt_field("items")? is .Some(items) { take_marks(items, 0, mut out)? }
+    } catch { std.sys.IoError { .. } | std.json.Bad { .. } => return [] }
+    out
+}
+
+priv fn take_marks(items: std.json.Cursor, deep: u64, mut out: Vec<Bookmark>) fails { std.json.Bad } {
+    let list = items
+    while list.next_elem()? is .Some(one) {
+        if out.len() >= MARKS_MOST { return }
+        match one.opt_str("type")? ?? "" {
+            "group" => { if deep < GROUPS_DEEP && one.opt_field("items")? is .Some(more) { take_marks(more, deep + 1, mut out)? } }
+            "file" => {
+                let path = one.opt_str("path")? ?? ""
+                let part = one.opt_str("subpath")? ?? ""
+                if !path.is_empty() { out.push(Bookmark { title: one.opt_str("title")? ?? "", path, part: part.strip_prefix("#") ?? part }) }
+            }
+            _ => ()
+        }
+    }
+}

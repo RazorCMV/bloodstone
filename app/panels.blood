@@ -61,6 +61,11 @@ pub fn draw_tabs(s: State, p: Pane, right: bool, mut v: ui.View<Msg>) {
     let look = s.look
     let c = look.color
     let sp = look.space
+    // Alone with the note, the strip stays empty, so that the text does not move.
+    if s.more.focus {
+        v.stack("tabs", ui.Box { h: .Fixed(sp.tabs) }) { mut _v => }
+        return
+    }
     // Of two sides, the right one has the button for the panel beside the note.
     let shows_button = s.shows("sections") && (right || s.other is .None)
     let under = if right { 0.0 } else { s.under_buttons() }

@@ -9,6 +9,7 @@ Workspace {
         "lib/diff_note",
         "lib/draw",
         "lib/graphify",
+        "lib/export",
         "lib/index",
         "lib/motion_steps", "lib/note",
         "lib/repo",

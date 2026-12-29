@@ -18,6 +18,7 @@ pub struct Settings {
     week: Diary = Diary { format: "gggg-[W]ww" }
     /// Notes that are named after the minute they were made in.
     unique: Diary = Diary { format: "YYYYMMDDHHmm" }
+    marks: Vec<Bookmark> = []
 }
 
 /// Notes that belong to a day or a week. `template` is a path, with or without `.md`.
@@ -76,6 +77,7 @@ pub fn read_settings(root: str) -> Settings needs { Files } {
     let w = words(root, "periodic-notes.json", "weekly", ["folder", "format", "template"])
     s.week = diary(w, s.week.format)
     s.unique = diary(words(root, "zk-prefixer.json", "", ["folder", "format", "template"]), s.unique.format)
+    s.marks = read_bookmarks(root)
     s
 }
 
