@@ -48,6 +48,12 @@
   `--show playing|played|steps` draws a moment of it; `app/motion_tests.blood` presses keys during every movement.
 - **Graph:** `lib/index/links.blood` finds the links, `lib/draw/graph_layout.blood` places the notes on a thread of its own, always
   the same way, and `app/graph.blood` draws them. `--show graph|near` draws it; `just open-all` times it.
+- **Tabs and files:** `app/sheets.blood` says by a file's ending what a tab shows; `lib/vault` lists such files as `EntryKind.File`.
+  Search, links and the graph see notes only. A new kind of file is added in both, and its ending in `save.WRITTEN`.
+- **Canvas:** `lib/canvas` reads JSON Canvas and gives every change as byte edits, so unknown fields and their order stay. A canvas is a
+  `Draft` like a note; `app/canvas/desk.blood` holds what is on show, `hand.blood` what the pointer does, `writing.blood` the text of a
+  card. That text is a draft of its own (`Draft.card`), is put into the canvas by `keep_cards` at once, and is never saved itself.
+  `--show canvas|card|group|line|write|far|badcanvas` draws it. Cards are laid out with `Theme.scaled`, so nothing is stretched.
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
