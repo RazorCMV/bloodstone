@@ -1,0 +1,13 @@
+{
+	"nodes":[
+		{"id":"0cc175b9c0f1b6a8","type":"text","text":"Made elsewhere","x":0,"y":0,"width":250,"height":60,"styleAttributes":{"shape":"pill"},"zIndex":3},
+		{"id":"92eb5ffee6ae2fec","type":"hexagon","x":0,"y":160,"width":250,"height":120,"points":6},
+		{"id":"broken","type":"text","text":"no place"},
+		{"id":"4a8a08f09d37b737","type":"file","file":"No such note.md","x":340,"y":0,"width":300,"height":120},
+		{"id":"8277e0910d750195","type":"text","text":"","color":"#FF8800","x":340,"y":160,"width":250,"height":120}
+	],
+	"edges":[
+		{"id":"187ef4436122d1cc","fromNode":"0cc175b9c0f1b6a8","fromSide":"bottom","toNode":"92eb5ffee6ae2fec","toSide":"top","fromEnd":"arrow","routing":"straight"},
+		{"id":"lost","fromNode":"0cc175b9c0f1b6a8","toNode":"nowhere"}
+	]
+}
