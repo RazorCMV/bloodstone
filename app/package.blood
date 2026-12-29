@@ -4,7 +4,7 @@ Package {
     entry: "bloodsidian.main"
     ffi: .Some { value: Ffi {
         symbols: ["bloodstone_*"]
-        macos: Link { c_sources: ["native/host_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
+        macos: Link { c_sources: ["native/host_mac.m", "native/reading_mac.m", "native/spotlight_mac.m"], c_flags: ["-fobjc-arc"], frameworks: ["AppKit"] }
         linux: Link { c_sources: ["native/host_linux.c"] }
     } }
     deps: [
@@ -20,6 +20,7 @@ Package {
         Dep { name: "graphify", caps: [.Clock, .Fs, .Process] },
         Dep { name: "canvas" },
         Dep { name: "motion_steps" },
+        Dep { name: "eyes", caps: [.Clock, .Process] },
         Dep { name: "repo", caps: [.Process] },
         Dep { name: "runner", caps: [.Clock, .Process] },
         Dep { name: "script", caps: [.Clock] },

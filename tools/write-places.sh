@@ -3,7 +3,7 @@
 # lib/save/save.blood changes notes, lib/state/saved.blood writes the app's own state, outside the vault, lib/state/look_file.blood
 # writes the one file with the look, lib/export/outbox.blood puts new web pages in the folder for downloads and never replaces a file, and
 # app/browser.blood starts the web browser and wl-paste, and lib/bridge/bridge.blood makes and takes away its own socket. lib/repo starts
-# git, lib/graphify the program that maps the vault, and lib/runner the code blocks that the user clicked.
+# git, lib/graphify the program that maps the vault, lib/eyes this program once more to read pictures, and lib/runner the code blocks that the user clicked.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 pattern='\.(write[a-z_]*|remove[a-z_]*|rename[a-z_]*|exchange|truncate|open|open_os|open_mode_os|copy_file[a-z_]*|make_dir[a-z_]*|create_dir[a-z_]*|symlink|link_os|set_times[a-z_]*|temp_[a-z_]*)\('
@@ -11,7 +11,7 @@ writes="(Fs|std\.sys|std\.os)$pattern"
 starts='std\.sys\.(Process\.|Command|command\(|spawn|run_|exec)'
 found=$(
     grep -rnE "$writes" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -vE '^lib/(state/saved|state/look_file|save/save|export/outbox|bridge/bridge)\.blood:' || true
-    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify)\.blood:' || true
+    grep -rnE "$starts" app lib mcp --include='*.blood' --exclude='*_tests.blood' | grep -v -E '^(app/browser|lib/repo/repo|lib/runner/runner|lib/graphify/graphify|lib/eyes/eyes)\.blood:' || true
 )
 if [ -n "$found" ]; then
     echo "$found" >&2
@@ -20,8 +20,8 @@ if [ -n "$found" ]; then
 fi
 # Agents and script blocks must have no way to git, to Graphify or to running code.
 reach=$(
-    grep -rnE '\b(runner|repo|graphify)\b' lib/bridge lib/script mcp --include='*.blood' || true
-    grep -nE '\b(runner|repo|graphify)\.|\.Run\b|run_jobs|want_run|agree_to_run|start_run|agreed|act_on_git|git\.jobs|GitJob|map_jobs|ask_for_map|update\(' app/agent.blood app/blocks/script.blood || true
+    grep -rnE '\b(runner|repo|graphify|eyes)\b' lib/bridge lib/script mcp --include='*.blood' || true
+    grep -nE '\b(runner|repo|graphify|eyes)\.|\.Run\b|run_jobs|want_run|agree_to_run|start_run|agreed|act_on_git|git\.jobs|GitJob|map_jobs|ask_for_map|update\(' app/agent.blood app/blocks/script.blood || true
 )
 if [ -n "$reach" ]; then
     echo "$reach" >&2

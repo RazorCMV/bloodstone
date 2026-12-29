@@ -1,0 +1,6 @@
+/// Reads the text in pictures and PDFs, through a second process of this program. Only `app/sight.blood` starts it.
+Package {
+    name: "eyes"
+    caps: [.Clock, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

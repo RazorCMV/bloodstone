@@ -8,6 +8,7 @@ Workspace {
         "lib/coderef",
         "lib/diff_note",
         "lib/draw",
+        "lib/eyes",
         "lib/graphify",
         "lib/export",
         "lib/index",
