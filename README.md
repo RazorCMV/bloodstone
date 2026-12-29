@@ -216,7 +216,7 @@ These are in the command palette (`Cmd+P`).
 - The Mac app opens with writing on. Started from a terminal with a folder, it only reads, unless you add `--edit`. Writing is new, so keep a
   copy of your vault or have it in git.
 - `Cmd+Shift+Y` shows the versions of the open note or canvas, with the words added and removed, beside what it says now. Enter
-  restores one, and one undo takes that back. **Bring back a deleted note** lists notes that have versions but no file. Versions stay
+  restores one, and one undo takes that back. (More than 16 MB of change is too much for undo; the app says so before.) **Bring back a deleted note** lists notes that have versions but no file. Versions stay
   on this Mac: one at the start and one for every five minutes of writing, thinned with age (at least the newest 40 stay), and one when another
   program, such as a sync, takes text away from an open note. In a git repository the commits of the note are listed as well.
   Bloodstone has no versions of notes it never opened or changed; merges and files in Git LFS are not listed or shown. A note renamed by
