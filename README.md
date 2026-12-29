@@ -21,6 +21,7 @@ in this repository. This port adds:
 - pasted pictures, opening links, and the agent socket on macOS
 - tasks from all notes, a calendar with daily and weekly notes, and boards you can drag cards on
 - Obsidian's bases as tables, cards and lists, and canvases you can edit
+- Excalidraw drawings, in tabs and in notes, with simple editing
 - a graph grouped by [Graphify](https://github.com/Graphify-Labs/graphify) when it is installed, and by the app's own links when not
 - backlinks, unlinked mentions, tags and previews of links; replacing and renaming in all notes with a preview
 - a menu after `/`, templates, folding, footnotes, bookmarks, merging notes, unused files, and saving a note as a web page
@@ -57,6 +58,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
 - Ticking a repeating task does not make the next one. Lanes of a board cannot be added or renamed on the board itself.
+- Drawings use this app's fonts and not Excalidraw's hand-written one. Pictures and pages from the web are not loaded. Words that are
+  there cannot be rewritten, new arrows do not tie to shapes, and drawings over 1 MB or 2,000 elements can only be looked at.
 - Bases have no map view and no `html()` or `icon()`. Links and tasks inside canvas cards cannot be clicked, and search and the graph see notes only.
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
@@ -176,6 +179,13 @@ These are in the command palette (`Cmd+P`).
 
 ![The graph of all notes, grouped by Graphify](docs/images/graph.png)
 
+### Open Excalidraw drawings
+
+- `.excalidraw` files and the plugin's `.excalidraw.md` notes open in a tab, and `![[drawing.excalidraw|400]]` shows one in a note.
+- Press `Cmd+E` or click Edit to change one: choose, move and resize, delete, draw with the pen, add boxes, ellipses, arrows and words,
+  and set colour and width. `Cmd+Z` takes back one change. The plugin's packed format and all fields we do not know are kept.
+- "New drawing" in the palette makes one in the plugin's format.
+
 ### Think on a canvas
 
 - Obsidian's `.canvas` files open in a tab. Drag the ground or use the wheel to move, hold `Cmd` with the wheel to zoom, and press `0`
@@ -243,6 +253,8 @@ These are in the command palette (`Cmd+P`).
 | `Cmd+G` | Graph of all notes; `Tab` shows only nearby notes, `/` finds one, `H` shows headings |
 | `Cmd+Shift+H` | Replace in all notes, or rename a tag or property |
 | `Cmd+Shift+N` | Add a line to today's note |
+| `0`, `+`, `-`, arrows | In a drawing: show all, zoom, move the view |
+| `V`, `P`, `R`, `O`, `A`, `T`, `Delete`, `Escape` | While a drawing is edited: choose, pen, box, ellipse, arrow, words, delete, stop |
 | `0`, `+`, `-`, arrows, `Enter`, `Delete` | On a canvas: show all, zoom, move the chosen card, edit it, delete it |
 | `Cmd+D`, `Cmd+Shift+D` | Today's note (while not writing); this week's note |
 | `Cmd+E`, `Escape` | Start and stop writing with the keyboard |

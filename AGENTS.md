@@ -59,6 +59,9 @@
   `Draft` like a note; `app/canvas/desk.blood` holds what is on show, `hand.blood` what the pointer does, `writing.blood` the text of a
   card. That text is a draft of its own (`Draft.card`), is put into the canvas by `keep_cards` at once, and is never saved itself.
   `--show canvas|card|group|line|write|far|badcanvas` draws it. Cards are laid out with `Theme.scaled`, so nothing is stretched.
+- **Drawings:** `lib/sketch` reads Excalidraw files (`holder` finds the drawing in a note, `packed` is LZ-String), turns elements into
+  triangles, and gives changes as byte edits (`change`). `app/sketch/scene.blood` reads them on the thread for pictures, `desk.blood` moves
+  the view, `hand.blood` changes a drawing through its `Draft`, after reading the result again. `--show near|far|link` and `--check` cover it.
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
