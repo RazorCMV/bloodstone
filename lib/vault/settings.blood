@@ -91,6 +91,17 @@ pub fn Settings.picture_folder(s: Settings, path: str) -> str {
     if s.pictures.is_empty() { home } else { join(home, s.pictures) }
 }
 
+/// All that a plugin has in its settings file. Empty when there is none, and `?` when it cannot be read.
+pub fn read_plugin(root: str, name: str) -> str needs { Files } {
+    try {
+        let bytes = Files.read_small("$root/.obsidian/plugins/$name/data.json", SETTINGS_BYTES)?
+        std.text.from_utf8(bytes.view_of().to_vec())?
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { "" } else { "?" }
+        std.Malformed { .. } => "?"
+    }
+}
+
 /// The word that makes an item a task for the Tasks plugin, and the lines it adds to every query.
 pub fn read_task_settings(root: str) -> (str, str) needs { Files } {
     let w = words(root, "plugins/obsidian-tasks-plugin/data.json", "", ["globalFilter", "globalQuery"])

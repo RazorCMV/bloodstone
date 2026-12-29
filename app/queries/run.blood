@@ -15,6 +15,8 @@ pub struct Queries {
     /// The state that `known` was put in order for.
     tied: u64 = 0
     job: Option<QueryJob> = .None
+    /// Why the letters in boxes are not known. Then no `tasks` block is answered.
+    unclear: str = ""
 }
 
 /// A query on its way.
@@ -42,13 +44,18 @@ fn Queries.hear(mut q: Queries, path: str, text: str, at: u64, zone: i64) -> boo
 }
 
 /// Puts the leaves in the order of the files, and follows the links.
-priv fn State.tie_queries(mut s: State) {
+priv fn State.tie_queries(mut s: State) needs { vault.Files } {
     if s.queries.tied == s.bases.rev { return }
     s.queries.tied = s.bases.rev
     s.queries.known.place = [s.queries.slots.get_cloned(f.path) ?? dataview.NONE for f in s.bases.world.files]
     s.queries.known.notes = std.num.min(s.lib.notes, s.bases.world.files.len())
     s.queries.known.zone = s.bases.zone
     s.queries.known.sunday = !note.is_iso(s.vault.week.format)
+    s.queries.known.look = s.lib.look.clone()
+    match dataview.read_states(vault.read_plugin(s.lib.root, "obsidian-tasks-plugin")) {
+        .Ok(all) => { s.queries.known.states = all; s.queries.unclear = "" }
+        .Err(why) => { s.queries.known.states = []; s.queries.unclear = why }
+    }
     s.queries.known.tie(s.bases.world)
     // What notes said that are gone now is let go when it is much.
     if s.queries.slots.len() > 2 * s.queries.known.notes + 100 {
@@ -158,6 +165,7 @@ priv fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.A
     try {
         let job = QueryJob { ask: a.clone(), rev }
         if a.kind == "tasks" {
+            if !s.queries.unclear.is_empty() { return .Some(dataview.refused("This query cannot be shown: ${s.queries.unclear}.", code)) }
             let (filter, query) = vault.read_task_settings(s.lib.root)
             let today = s.bases.world.now / 86_400_000
             job.chores = .Some(dataview.ChoreRun { chores: dataview.read_chores(a.src, a.path, today, dataview.Habits { filter, query })?, today })
@@ -178,6 +186,12 @@ priv fn show_hits(hits: Vec<index.Hit>) -> dataview.Answer {
         for l in h.lines {
             let marks = [note.Inline { start: from, end: to, style: note.Style { mark: true } } for (from, to) in l.marks if to > from]
             out.blocks.push(note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: l.text.clone(), marks }, marker: .Bullet, depth: 2, tight: true })
+        }
+        let seen: u64 = 0
+        for l in h.lines { seen += l.marks.len() }
+        if h.total > seen {
+            let more = if h.total >= index.COUNT_MAX { "… and more matches in this note" } else { "… and ${h.total - seen} more in this note" }
+            out.blocks.push(note.Block { kind: .Para, start: 0, end: 0, text: note.Text { plain: more }, marker: .Bullet, depth: 2, tight: true })
         }
     }
     if hits.len() >= index.NOTES_MAX { out.blocks.push(dataview.say("Only the first ${hits.len()} notes are shown.")) }

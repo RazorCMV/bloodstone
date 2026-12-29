@@ -48,19 +48,22 @@ fn put_answer(mut page: Page, host: note.Block, path: str, lib: Library) {
 /// Puts the answers to queries such as `= this.due` between the words around them.
 fn fill_inline(mut page: Page, mut t: note.Text, path: str, lib: Library) {
     let any = false
-    for m in t.marks { if m.style.code && m.end > m.start + 1 && t.plain.byte(m.start) == '=' { any = true } }
+    for m in t.marks { if m.style.code && lib.look.inline && t.plain[m.start..m.end].starts_with(lib.look.sign) { any = true } }
     if !any { return }
     let out = note.Text {}
     let at: u64 = 0
+    let sign = lib.look.sign.len()
     for m in t.marks {
         out.plain.push(t.plain[at..m.start])
         at = m.end
         let from = out.plain.len()
         let src = t.plain[m.start..m.end].clone()
-        if m.style.code && src.len() > 1 && src.byte(0) == '=' && dataview.asks_inline(src[1..].clone()) {
-            let a = Asked { path: path.clone(), kind: "=", src: src[1..].trim() }
+        if m.style.code && src.len() > sign && src.starts_with(lib.look.sign) && dataview.asks_inline(src[sign..].clone()) {
+            let a = Asked { path: path.clone(), kind: "=", src: src[sign..].trim() }
             page.want(a)
             if lib.answers.get_cloned(a.key()) is .Some(known) && known.blocks.len() == 1 {
+                // The mark without length tells where the answer starts, also when it is empty.
+                out.marks.push(note.Inline { start: from, end: from, style: note.Style { given: true } })
                 // A query that failed stays on show, with the reason behind it.
                 let failed = known.blocks[0].kind is .Embed
                 if failed {
@@ -87,6 +90,12 @@ fn fill_inline(mut page: Page, mut t: note.Text, path: str, lib: Library) {
     }
     out.plain.push(t.plain[at..t.plain.len()])
     t = move out
+}
+
+/// Keeps only the blocks from `from` up to `to`, with the boxes in them.
+fn Page.keep_blocks(mut p: Page, from: u64, to: u64) {
+    p.note.blocks = [b.clone() for b in p.note.blocks[from..to]]
+    p.ticks = [TickSpot { block: t.block - from, tick: t.tick.clone() } for t in p.ticks if t.block >= from && t.block < to]
 }
 
 /// The line of the task whose box is in `block`.
