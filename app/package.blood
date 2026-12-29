@@ -1,6 +1,6 @@
 Package {
     name: "bloodsidian"
-    version: "0.3.0"
+    version: "0.3.1"
     entry: "bloodsidian.main"
     ffi: .Some { value: Ffi {
         symbols: ["bloodstone_*"]

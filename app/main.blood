@@ -158,7 +158,9 @@ priv fn show_box(mut s: State, name: str) needs { std.sys.Process, std.sys.Clock
             s.now += 1_000_000_000
             return
         }
+        "gitask" => s.act_on_git(.Open)
         "git" | "commits" => {
+            s.more.git_mine = true
             s.act_on_git(.Open)
             if name == "commits" { s.act_on_git(.Show { part: .Commits }) }
             let jobs: Vec<GitJob> = []

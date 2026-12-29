@@ -773,10 +773,10 @@ priv fn take(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Ms
         .StopRun => s.stop_run()
         .Git { act } => {
             let was = s.git.on
-            let to = act is .Show { .. }
+            let to = act is .Show { .. } || act is .Mine || act is .Enter
             s.act_on_git(act)
             if s.git.on && s.git.part is .Changes && (to || !was) { cmds.focus(git_field()) }
-            if s.git.on && to && !(s.git.part is .Changes) { cmds.focus(ui.Id.none()) }
+            if s.git.on && (to || !was) && !(s.git.part is .Changes) { cmds.focus(ui.Id.none()) }
             if was && !s.git.on && s.pane.editing { cmds.focus(s.note_field()) }
         }
         .Look { act } => {

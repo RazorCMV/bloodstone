@@ -113,6 +113,7 @@ test "an agent cannot run code or commit" {
 test "only ticked files are committed, with a message" {
     provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
         let s = dev_desk()
+        s.more.git_mine = true
         ask_for(mut s, .Git { act: .Open })
         s.git.jobs.clear()
         s.hear_git(.Status { items: [repo.Item { path: "dev.md", kind: .Changed }, repo.Item { path: "code.py", kind: .New }] })
@@ -145,5 +146,31 @@ test "a commit becomes a block of the note" {
         assert patch_block("a1", "", patch).contains("--- a/x.py\n+++ b/x.py\n@@")
         s.hear_git(.Patch { id: "a", file: "", text: "x".repeat(200000) })
         assert text_of(s, "dev.md") == DEV_NOTE && !s.git.trouble.is_empty()
+    }
+}
+
+test "git is not started before the user says that the repository is theirs" {
+    provide { std.sys.MemFs, vault.Files.Disk, HalfWide, NoBoard } {
+        let s = dev_desk()
+        ask_for(mut s, .Git { act: .Mine })
+        assert !s.more.git_mine
+        ask_for(mut s, .Git { act: .Open })
+        assert s.git.on && s.git.part is .Ask
+        for part in [GitPart.Changes, GitPart.Commits, GitPart.Files] { ask_for(mut s, .Git { act: .Show { part } }) }
+        ask_for(mut s, .Git { act: .Folder })
+        ask_for(mut s, .Git { act: .Pick { row: 0 } })
+        s.git.items = [repo.Item { path: "dev.md", kind: .Changed }]
+        s.git.ticked = ["dev.md"]
+        s.git.message = "x"
+        ask_for(mut s, .Git { act: .Commit })
+        assert s.git.jobs.is_empty() && !s.git.busy
+        assert !s.to_save().git_mine
+        ask_for(mut s, .Git { act: .Open })
+        ask_for(mut s, .Git { act: .Enter })
+        assert s.git.jobs.len() == 1 && s.git.jobs[0] is .Status { .. } && s.to_save().git_mine
+        let t = dev_desk()
+        t.restore(s.to_save())
+        ask_for(mut t, .Git { act: .Open })
+        assert t.git.part is .Changes && t.git.jobs.len() == 1
     }
 }
