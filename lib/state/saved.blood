@@ -14,6 +14,8 @@ pub struct Saved {
     side: f32 = 0.0
     sidebar: bool = true
     sections: bool = false
+    /// What the panel beside the note shows: `links`, `tags`, or its sections.
+    beside: str = ""
     props: bool = false
     /// Nothing moves.
     still: bool = false

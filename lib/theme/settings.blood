@@ -63,6 +63,7 @@ pub fn settings() -> Vec<Setting> {
         number("size.vault", 11.0, 20.0, "the vault's name")
         number("size.small", 10.5, 16.0, "small buttons")
         number("size.section", 11.0, 18.0, "the list of sections")
+        number("size.snippet", 11.0, 18.0, "the lines around links beside a note")
         number("size.field", 13.0, 22.0, "text you type in boxes")
         number("size.hit", 12.0, 19.0, "rows of lists in boxes")
         number("size.found", 12.0, 19.0, "lines found by a search")
@@ -153,6 +154,7 @@ pub fn Theme.value(t: Theme, name: str) -> str {
         "size.vault" => plain(t.text.vault.size)
         "size.small" => plain(t.text.small.size)
         "size.section" => plain(t.text.section.size)
+        "size.snippet" => plain(t.text.snippet.size)
         "size.field" => plain(t.text.field.size)
         "size.hit" => plain(t.text.hit.size)
         "size.found" => plain(t.text.found.size)
@@ -222,6 +224,7 @@ priv fn Theme.put_number(mut t: Theme, name: str, n: f32) {
         "size.vault" => { t.text.vault = t.text.vault.sized(n, false) }
         "size.small" => { t.text.small = t.text.small.sized(n, false) }
         "size.section" => { t.text.section = t.text.section.sized(n, false) }
+        "size.snippet" => { t.text.snippet = t.text.snippet.sized(n, false) }
         "size.field" => { t.text.field = t.text.field.sized(n, false) }
         "size.hit" => { t.text.hit = t.text.hit.sized(n, false) }
         "size.found" => { t.text.found = t.text.found.sized(n, false) }
