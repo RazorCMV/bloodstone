@@ -153,13 +153,14 @@ priv fn State.place_files(mut s: State) {
 }
 
 /// Reads what is not known yet, a part of it for each frame. True when there is more.
-priv fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
+fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
     if s.bases.check {
         s.bases.check = false
         s.place_files()
     }
     let size: u64 = 0
-    while size < READ_AT_ONCE && !s.bases.unread.is_empty() {
+    // Queries need more of each note, which takes longer.
+    while size < (if s.queries.on { READ_AT_ONCE / 3 } else { READ_AT_ONCE }) && !s.bases.unread.is_empty() {
         let path = s.bases.unread[s.bases.unread.len() - 1].clone()
         s.bases.unread.truncate(s.bases.unread.len() - 1)
         let at = s.bases.at.get_cloned(path) ?? continue
@@ -170,6 +171,7 @@ priv fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
             let text = typed ?? (match vault.read_note(s.lib.root, path) { .Ok(t) => t, .Err(_) => "" })
             size += text.len()
             f = base.read_note(path, text, at)
+            let _ = s.queries.hear(path, text, at, s.bases.zone)
         }
         size += 500
         let about = try { vault.Files.about(std.path.join(s.lib.root, path))? } catch { std.sys.IoError { .. } => vault.About { size: f.size, changed: 0 } }
@@ -182,7 +184,7 @@ priv fn State.read_facts(mut s: State) -> bool needs { vault.Files } {
 }
 
 /// Takes in what was typed since the last frame.
-priv fn State.take_drafts(mut s: State) {
+fn State.take_drafts(mut s: State) {
     for i in 0..s.drafts.len() {
         let path = s.drafts[i].path.clone()
         let rev = s.drafts[i].doc.rev()
@@ -196,6 +198,7 @@ priv fn State.take_drafts(mut s: State) {
         let at = s.bases.at.get_cloned(path) ?? continue
         if fresh { continue }
         let f = base.read_note(path, s.drafts[i].doc.to_str(), at)
+        if s.queries.hear(path, s.drafts[i].doc.to_str(), at, s.bases.zone) { s.bases.rev += 1 }
         f.changed = s.bases.world.files[at].changed
         f.made = s.bases.world.files[at].made
         if f == s.bases.world.files[at] { continue }

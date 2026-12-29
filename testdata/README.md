@@ -50,6 +50,7 @@ Invented notes for tests. Nothing here comes from a real vault. Keep the exact b
 | `Seeds/` | twelve notes with properties and pictures, and `Seeds.base`: a table with formulas and sums, cards, groups, a list |
 | `Bases.md` | one view of that base, a `base` block, and a block with a function that does not exist |
 | `.hidden note.md, .obsidian/` | must not be listed; `.obsidian/` holds settings for folders and templates |
+| `Queries.md` | `dataview`, `tasks` and `query` blocks, answers between words, one in a list, and four that cannot be shown |
 | `Templates/` | what new, daily and weekly notes start from |
 | `not a note.txt` | must not be listed |
 

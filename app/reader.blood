@@ -97,14 +97,14 @@ pub fn Reader.say(message: str) -> Reader { Reader { list: empty_list(), message
 /// How many points beyond the visible part are kept ready.
 const AHEAD: f32 = 300.0
 
-fn is_box(k: note.GroupKind) -> bool { !(k is .Quote | .Feet) }
+fn is_box(k: note.GroupKind) -> bool { !(k is .Quote | .Feet | .Found) }
 
 /// How far a group moves its blocks in, from the left and from the right.
 priv fn insets(k: note.GroupKind, look: theme.Theme) -> (f32, f32) {
     let s = look.space
     match k {
         .Quote => (s.quote_indent, 0.0)
-        .Feet => (0.0, 0.0)
+        .Feet | .Found => (0.0, 0.0)
         .Callout { .. } => (s.box_x + s.icon + s.icon_gap, s.box_x)
         .Embed => (s.box_x, s.box_x)
     }

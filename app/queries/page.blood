@@ -1,0 +1,104 @@
+/// Queries in notes: what Dataview, Tasks and Obsidian's search blocks ask for, and their answers in the place of the code.
+namespace bloodsidian
+
+/// What a page wants to know. `path` is the note the query is written in, and `kind` the word after the fence, or `=`.
+@derive(Eq, Show)
+pub struct Asked { path: str, kind: str, src: str }
+
+/// The box of a task in an answer: the block it is drawn in, and the line it stands for.
+pub struct TickSpot { block: u64, tick: dataview.Tick }
+
+fn Asked.key(a: Asked) -> str { "${a.kind}\n${a.path}\n${a.src}" }
+
+/// Whether a block is a query.
+fn is_query(b: note.Block) -> bool { b.kind is .Code && (b.info == "dataview" || b.info == "dataviewjs" || b.info == "query" || b.info == "tasks") }
+
+const NO_SCRIPTS: str = "This is a script for the Dataview plugin. Scripts in notes are not run here."
+
+fn Page.want(mut p: Page, a: Asked) { if !p.asks.contains(a) { p.asks.push(a.clone()) } }
+
+/// Puts the answer in the place of the query `host`, or says that it is on its way.
+fn put_answer(mut page: Page, host: note.Block, path: str, lib: Library) {
+    let a = Asked { path: path.clone(), kind: host.info.clone(), src: host.text.plain.clone() }
+    let known: Option<dataview.Answer> = if a.kind == "dataviewjs" { .Some(dataview.refused(NO_SCRIPTS, host)) } else {
+        page.want(a)
+        lib.answers.get_cloned(a.key())
+    }
+    let answer = known ?? dataview.Answer { blocks: [dataview.say("Working it out…")] }
+    let group = page.note.groups.len()
+    page.note.groups.push(note.Group { kind: .Found, parent: host.group, depth: host.depth })
+    let first = page.note.blocks.len()
+    for i in 0..answer.blocks.len() {
+        let b = answer.blocks[i].clone()
+        b.start = host.start
+        b.end = host.end
+        b.piece = host.piece
+        b.depth += host.depth
+        b.quote += host.quote
+        b.group = .Some(group)
+        if i == 0 {
+            b.id = host.id.clone()
+            if b.marker is .None { b.marker = host.marker }
+        }
+        page.note.blocks.push(move b)
+    }
+    for t in answer.ticks { page.ticks.push(TickSpot { block: first + t.block, tick: t.clone() }) }
+}
+
+/// Puts the answers to queries such as `= this.due` between the words around them.
+fn fill_inline(mut page: Page, mut t: note.Text, path: str, lib: Library) {
+    let any = false
+    for m in t.marks { if m.style.code && m.end > m.start + 1 && t.plain.byte(m.start) == '=' { any = true } }
+    if !any { return }
+    let out = note.Text {}
+    let at: u64 = 0
+    for m in t.marks {
+        out.plain.push(t.plain[at..m.start])
+        at = m.end
+        let from = out.plain.len()
+        let src = t.plain[m.start..m.end].clone()
+        if m.style.code && src.len() > 1 && src.byte(0) == '=' && dataview.asks_inline(src[1..].clone()) {
+            let a = Asked { path: path.clone(), kind: "=", src: src[1..].trim() }
+            page.want(a)
+            if lib.answers.get_cloned(a.key()) is .Some(known) && known.blocks.len() == 1 {
+                // A query that failed stays on show, with the reason behind it.
+                let failed = known.blocks[0].kind is .Embed
+                if failed {
+                    out.plain.push(src)
+                    out.marks.push(note.Inline { start: from, end: out.plain.len(), style: note.Style { given: true, ..m.style }, ..m.clone() })
+                    out.plain.push(" (")
+                }
+                let inner = out.plain.len()
+                let words = known.blocks[0].text.clone()
+                out.plain.push(words.plain)
+                if failed { out.plain.push(")") }
+                let done = if failed { out.marks[out.marks.len() - 1].end } else { inner }
+                for w in words.marks {
+                    if inner + w.start > done { out.marks.push(note.Inline { start: done, end: inner + w.start, style: note.Style { given: true } }) }
+                    done = inner + w.end
+                    out.marks.push(note.Inline { start: inner + w.start, end: done, style: note.Style { given: true, ..w.style }, ..w.clone() })
+                }
+                if done < out.plain.len() { out.marks.push(note.Inline { start: done, end: out.plain.len(), style: note.Style { given: true } }) }
+                continue
+            }
+        }
+        out.plain.push(src)
+        out.marks.push(note.Inline { start: from, end: out.plain.len(), ..m.clone() })
+    }
+    out.plain.push(t.plain[at..t.plain.len()])
+    t = move out
+}
+
+/// The line of the task whose box is in `block`.
+fn Page.tick_at(p: Page, block: u64) -> Option<dataview.Tick> {
+    for t in p.ticks { if t.block == block { return .Some(t.tick.clone()) } }
+    .None
+}
+
+/// Makes the box of a task in an answer clickable. It changes the note where the task is written.
+fn draw_found_tick(t: dataview.Tick, at: ui.Rect, mut v: ui.View<Msg>) {
+    let act: TasksAct = .TurnAt { path: t.path.clone(), raw: t.raw.clone(), start: t.start }
+    v.stack("found", around(at)) { mut v =>
+        v.stack("on", within(at, ui.StyleId.none())) { mut v => v.on_click(.Tasks { act }) }
+    }
+}

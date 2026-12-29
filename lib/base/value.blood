@@ -243,7 +243,7 @@ pub fn World.same(w: World, a: Value, b: Value) -> bool {
     }
 }
 
-priv fn number_of(text: str) -> Option<f64> {
+pub fn number_of(text: str) -> Option<f64> {
     let s = text.trim()
     if s.is_empty() || s.len() > 40 || !(std.text.is_ascii_digit(s.byte(s.len() - 1)) || s.ends_with(".")) { return .None }
     let c = s.byte(0)
@@ -319,7 +319,7 @@ fn Value.rank(v: Value) -> u64 {
 }
 
 /// How much there is in a value, to stop formulas that never end.
-fn Value.weight(v: Value) -> u64 {
+pub fn Value.weight(v: Value) -> u64 {
     match v {
         .Text { text } => 1 + text.len() / 64
         .List { all } | .Object { all, .. } => {

@@ -47,6 +47,7 @@ fn ready(mut s: State, sh: ui.Window) -> bool needs { ui.WindowHost, vault.Files
         if s.run_days() { loaded = true }
         if s.run_bases() { loaded = true }
         if s.run_sketches() { loaded = true }
+        if s.run_queries() { loaded = true }
         s.count_note()
         if s.lay_past() { loaded = true }
         if s.run_offers() { loaded = true }

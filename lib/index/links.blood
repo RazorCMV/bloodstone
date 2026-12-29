@@ -39,6 +39,8 @@ pub fn links_at(text: str) -> Vec<LinkAt> {
     let out: Vec<LinkAt> = []
     let i: u64 = 0
     let fresh = true
+    // Up to here no `[[` can end, so that a line full of them is read once.
+    let open: u64 = 0
     while i < text.len() {
         let c = text.byte(i)
         if fresh {
@@ -86,7 +88,7 @@ pub fn links_at(text: str) -> Vec<LinkAt> {
             i = end
             continue
         }
-        if c == '[' && i + 1 < text.len() && text.byte(i + 1) == '[' {
+        if c == '[' && i + 1 < text.len() && text.byte(i + 1) == '[' && i + 2 >= open {
             let j = i + 2
             while j < text.len() && text.byte(j) != ']' && text.byte(j) != '\n' { j += 1 }
             if j + 1 < text.len() && text.byte(j) == ']' && text.byte(j + 1) == ']' {
@@ -98,6 +100,7 @@ pub fn links_at(text: str) -> Vec<LinkAt> {
                 i = j + 2
                 continue
             }
+            open = j
         }
         if c == ']' && i + 1 < text.len() && text.byte(i + 1) == '(' {
             let j = i + 2
