@@ -59,6 +59,16 @@ test "ticking changes one letter, and adds the day only beside other signs" {
     assert changed_by(done, again.turn(today)) == LIST
 }
 
+test "a check mark among the words stays when the tick goes, and the day goes" {
+    let today = read_day("2026-01-05") ?? 0
+    for (was, now) in [
+        ("- [x] Buy ✅ stickers 📅 2026-01-03 ✅ 2026-01-04", "- [ ] Buy ✅ stickers 📅 2026-01-03")
+        ("- [-] Call 📅 2026-01-03 ❌ 2026-01-04 ^id", "- [ ] Call 📅 2026-01-03 ^id")
+        ("- [x] ✅\u{fe0f} 2026-01-04 Call 📅 2026-01-03", "- [ ] Call 📅 2026-01-03")
+        ("- [x] Sign ✅ soon 📅 2026-01-03", "- [ ] Sign ✅ soon 📅 2026-01-03")
+    ] { assert changed_by(was, tasks_of(was)[0].turn(today)) == now }
+}
+
 const BOARD: str = "---\n\nkanban-plugin: board\n\n---\n\n## To do (3)\n\n- [ ] Beans **now**\n\twith a second line\n- [ ] Peas ^p\n- [ ] Squash\n\n\n## Empty\n\n\n\n## Done\n\n**Complete**\n- [x] Beds\n\n\n***\n\n## Archive\n\n- [x] Old\n\n%% kanban:settings\n```\n{\"kanban-plugin\":\"board\"}\n```\n%%"
 
 priv fn names(b: Board) -> Vec<Vec<str>> { [[c.text.clone() for c in l.cards] for l in b.lanes] }
