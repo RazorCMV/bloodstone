@@ -101,3 +101,8 @@ test "a file that is not shown is only meant when nothing else is" {
     let f = Move.folder(["Notes/n.md", "a.md"], "in", "out", ["in/plan.pdf", "in/n"])
     assert apply("[p](in/plan.pdf) [[n]]", f.edits("a.md", "[p](in/plan.pdf) [[n]]")) == "[p](out/plan.pdf) [[n]]"
 }
+
+test "the title of an address below the text stays" {
+    let src = "[r]: A.md \"[fake]: B.md title\"\n[b]: B.md\n"
+    assert after(["A.md", "B.md", "Home.md"], "B.md", "C.md", "Home.md", src) == "[r]: A.md \"[fake]: B.md title\"\n[b]: C.md\n"
+}

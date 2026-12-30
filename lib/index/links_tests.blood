@@ -90,3 +90,18 @@ test "a long line full of signs is read at once by links and closed parts" {
     for _ in 0..60000 { deep.push("] ") }
     assert closed_parts(deep).is_empty() && links_at(deep).is_empty()
 }
+
+test "the title of an address below the text is no link" {
+    for title in ["\"[fake]: B.md title\"", "'[fake]: B.md'", "([fake]: B.md t)", "\"a \\\" [fake]: B.md\"", "\n  \"[fake]: B.md\"", "\"one\n[fake]: B.md\"", "\"[[B]]\""] {
+        assert links_in("[r]: A.md $title\n[s]: C.md\n") == ["A.md", "C.md"]
+        assert links_in("> [r]: <A.md> ${title.replace("\n", "\n> ")}\n> [s]: C.md\n") == ["A.md", "C.md"]
+    }
+    assert links_in("[r]: A.md\n[s]: C.md 't'\n\n[t]: D.md") == ["A.md", "C.md", "D.md"]
+    // What is no title hides nothing.
+    for no in ["\"one", "'one", "(one", "\"one\" two", "(one (two)", "\"one\\"] {
+        let s = "[r]: A.md $no\n\n[s]: C.md 't'\n[u]: \"\n[t]: D.md"
+        let out: Vec<LinkAt> = []
+        links_between(s, 0, s.len(), true, mut out)
+        assert [l.name.clone() for l in out if l.name.ends_with(".md")] == ["A.md", "C.md", "D.md"]
+    }
+}

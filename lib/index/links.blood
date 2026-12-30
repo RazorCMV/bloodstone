@@ -83,8 +83,9 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
         }
         if between && c == '[' && address_below(text, i, stop, mut ahead) is .Some((from, to)) {
             let pointed = text.byte(from - 1) == '<'
+            let end = past_title(text, if pointed { to + 1 } else { to }, stop)
             put_address(text, from, to, if pointed { .Pointed } else { .Address }, mut out)
-            i = to
+            i = end
             continue
         }
         if c == ']' && i + 1 < stop && text.byte(i + 1) == '(' {
@@ -150,6 +151,40 @@ priv fn address_below(text: str, at: u64, stop: u64, mut ahead: note.Ahead) -> O
     let to = i
     while to < stop && text.byte(to) > 32 { to += 1 }
     .Some((i, to))
+}
+
+/// Where an address below the text ends together with its title, `"…"`, `'…'` or `(…)`, which may begin on the next line.
+priv fn past_title(text: str, at: u64, stop: u64) -> u64 {
+    let i = at
+    let lines: u64 = 0
+    while i < stop && (text.byte(i) <= 32 || (lines > 0 && text.byte(i) == '>')) {
+        if text.byte(i) == '\n' { lines += 1 }
+        i += 1
+    }
+    if i == at || i >= stop || lines > 1 { return at }
+    let c = text.byte(i)
+    let close: u8 = if c == '(' { ')' } else if c == '"' || c == '\'' { c } else { return at }
+    i += 1
+    while i < stop && text.byte(i) != close {
+        // This also keeps a list of titles without an end from being read over and over.
+        if c == '(' && text.byte(i) == '(' { return at }
+        // No title goes on behind an empty line.
+        if text.byte(i) == '\n' {
+            let j = i + 1
+            while j < stop && text.byte(j) != '\n' && (text.byte(j) <= 32 || text.byte(j) == '>') { j += 1 }
+            if j >= stop || text.byte(j) == '\n' { return at }
+        }
+        i += if text.byte(i) == '\\' && i + 1 < stop && text.byte(i + 1) != '\n' { 2 } else { 1 }
+    }
+    if i >= stop { return at }
+    // Behind a title nothing else stands on the line.
+    let end = i + 1
+    i = end
+    while i < stop && text.byte(i) != '\n' {
+        if text.byte(i) > 32 { return at }
+        i += 1
+    }
+    end
 }
 
 /// A link between two notes, and how often it is written, in either direction.
