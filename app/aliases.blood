@@ -31,13 +31,15 @@ fn Aliases.heard(mut a: Aliases, path: str) {
     for p in a.known.keys() { if p == path || p.starts_with("$path/") { let _ = a.known.remove(p) } }
 }
 
+/// Whether a draft says what the note says now. One that is neither on show nor unsaved may be older than the file.
+fn State.is_newest(s: State, d: Draft) -> bool { d.card is .None && (d.is_dirty() || d.sending is .Some(_) || d.path == s.path() || d.path == s.other_path()) }
+
 /// Every other name, with those that were typed and are not saved yet.
 fn State.aliases_now(s: State) -> Vec<Alias> {
     let out: Vec<Alias> = []
     let typed: Vec<str> = []
     for d in s.drafts {
-        // A note that was only read may be older here than on disk.
-        if d.card is .Some(_) || !(sheet_of(d.path) is .Note) || (!d.is_dirty() && d.sending is .None && d.path != s.path() && d.path != s.other_path()) { continue }
+        if !(sheet_of(d.path) is .Note) || !s.is_newest(d) { continue }
         typed.push(d.path.clone())
         for name in note.aliases_of(d.doc.to_str(), d.note.front) { out.push(Alias { path: d.path.clone(), name: name.clone() }) }
     }
@@ -47,6 +49,8 @@ fn State.aliases_now(s: State) -> Vec<Alias> {
 
 /// Reads a part of the notes. True when another frame is needed.
 fn State.run_aliases(mut s: State) -> bool needs { vault.Files } {
+    // A list that is open follows what changes.
+    if s.aliases.check && ((s.quick.on && !s.quick.commands) || (s.names.on && s.names.kind is .Note)) { s.aliases.wanted = true }
     if !s.aliases.wanted { return false }
     if s.aliases.check {
         s.aliases.check = false
