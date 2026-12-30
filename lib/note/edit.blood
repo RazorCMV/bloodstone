@@ -306,7 +306,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             if c == '[' && has(src, s, "[[") && !has(plain, p, "[[") {
                 // A label, if there is one, stands after the bar.
                 let close = next_of(src, "]]", s) ?? to
-                s = match next_of(src[0..std.num.min(close, to)], "|", s) { .Some(bar) => bar + 1, .None => s + 2 }
+                s = match next_of(src[0..std.num.min(close, to)], "|", s) { .Some(bar) if bar + 1 < close => bar + 1, _ => s + 2 }
                 continue
             }
             if c == ']' && has(src, s, "](") && !has(plain, p, "](") {
