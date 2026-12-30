@@ -98,3 +98,14 @@ test "a remark can be written in, and the rest keeps its places" {
     let i = read(item).live_at(item, 4) ?? in_it
     assert i.on && i.text.plain == "%%b%%" && i.marker is .Bullet
 }
+
+test "backticks in an address or a name hide no remark, and remarks that cross end nowhere" {
+    let bad: Vec<str> = []
+    for src in ["[Seen](https://a.org/`%%SECRET%%`)", "Seen[^`%%SECRET%%`]\n\n[^`%%SECRET%%`]: Visible", "<https://a.org/`%%SECRET%%`>", "%%\n<!-- %%\nSECRET\n-->\n%%", "<!--\n%%\n-->\nSECRET\n%%", "%% a <!-- %% SECRET --> b"] {
+        let n = read(src, true)
+        for b in n.blocks { if "$b".contains("SECRET") { bad.push("$src => $b") } }
+    }
+    assert bad == []
+    assert shown("%% <!-- a --> %% b", true) == "b" && read("%% <!-- a --> %% b", true).cut is .None
+    assert without_remarks("%%\n%% d") == "\u{2}\u{2}\n\u{2}\u{2} d" && without_veil(without_remarks("- [ ] a %%b%%c")) == "- [ ] a c"
+}
