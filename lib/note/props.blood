@@ -304,34 +304,6 @@ pub fn tags_of(src: str, front: u64) -> Vec<str> {
             _ => ()
         }
     }
-    let fenced = false
-    let at = front
-    while at < src.len() {
-        let (from, to) = line_around(src, at)
-        let next = next_line(src, at)
-        let line = src[from..to]
-        if line.trim_start_view().starts_with("```") { fenced = !fenced } else if !fenced && line.contains("#") {
-            let code = false
-            let i: u64 = 0
-            while i < line.len() {
-                let c = line.byte(i)
-                if c == '`' { code = !code }
-                if c == '#' && !code && (i == 0 || line.byte(i - 1) == ' ' || line.byte(i - 1) == '\t') {
-                    let j = i + 1
-                    let letter = false
-                    while j < line.len() && (std.text.is_ascii_alnum(line.byte(j)) || line.byte(j) == '-' || line.byte(j) == '_' || line.byte(j) == '/' || line.byte(j) >= 128) {
-                        if !std.text.is_ascii_digit(line.byte(j)) { letter = true }
-                        j += 1
-                    }
-                    if letter { out.push(line[i + 1..j].clone()) }
-                    i = j
-                    continue
-                }
-                i += 1
-            }
-        }
-        if next == at { break }
-        at = next
-    }
+    for t in tags_at(src, front) { out.push(t.name.clone()) }
     out
 }
