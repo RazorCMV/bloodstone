@@ -56,7 +56,7 @@ fn State.offer_parts(mut s: State, i: u64) -> bool {
         order = [hit.index for hit in m.rank_lines(index.bare(want), lines, PARTS_MAX, .Fuzzy)]
     }
     s.names.list.chosen = 0
-    s.offer(.Part, sign + 1, [some[n].name.clone() for n in order])
+    s.offer(i, .Part, sign + 1, [some[n].name.clone() for n in order])
     s.names.list.labels = [if some[n].level > 0 { (some[n].shown.clone(), "#".repeat(some[n].level)) } else if some[n].shown.trim_view().is_empty() { (some[n].name.clone(), "") } else { (some[n].shown.clone(), some[n].name.clone()) } for n in order]
     true
 }
