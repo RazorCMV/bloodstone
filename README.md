@@ -49,7 +49,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 | | |
 |---|---|
-| App on disk | 17 MB (10 MB to download) |
+| App on disk | 19 MB (10 MB to download) |
 | First frame | about 0.09 s after start, measured without a window |
 | Memory when idle | 43 MB (peak while starting: 206 MB) |
 | Stress test | 60 s of the app and a script changing the same notes, with 25 renames and 12 changes across many notes: 421 and 158 words written, none lost |
