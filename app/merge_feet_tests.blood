@@ -1,0 +1,20 @@
+namespace bloodsidian
+
+test "a merge keeps each call with its own footnote and undo keeps both files" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let there = "B[^1] [^name]\n\n[^1]: first\n[^name]: next\n"
+            let same = "\n\n~~~\n[^1]\n~~~\n\n    [^1]: code\n\n`[^1]` and \\[^name]\n"
+            let src = "A[^1][^name][^1][^2]\n\n[^1]: one\n[^name]: two\n[^2]: three$same"
+            let s = desk(there)
+            put("/e/from.md", src)
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            s.jobs.push(.Vault { job: .Merge { from: "from.md", to: "n.md" } })
+            settle_all(mut s)
+            assert on_disk("/e/n.md") == .Some("$there\nA[^3][^4][^3][^2]\n\n[^3]: one\n[^4]: two\n[^2]: three$same")
+            ask_and_wait(mut s, .Unrename)
+            assert on_disk("/e/n.md") == .Some(there) && on_disk("/e/from.md") == .Some(src)
+        }
+    }
+}

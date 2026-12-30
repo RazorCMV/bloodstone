@@ -212,6 +212,8 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     }
     // Its own links are written for the folder it was in.
     let led = index.apply(src, m.edits(src, from, to))
+    let feet = note.separate_feet(there, led)
+    if !feet.is_empty() { led = index.apply(led, as_edits(feet)) }
     let body = led[note.front_end(led)..].clone()
     let first: u64 = 0
     while first < body.len() && (body.byte(first) == '\n' || body.byte(first) == '\r') { first += 1 }
