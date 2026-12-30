@@ -114,7 +114,7 @@ test "daily notes with any of Obsidian's formats are found and made, and none ge
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
             // The 16th and 17th of December 2026.
-            for (format, now, next) in [("MMMM Do, YYYY", "December 16th, 2026", "December 17th, 2026"), ("YYYY/[Q]Q/DDDD dd", "2026/Q4/350 We", "2026/Q4/351 Th")] {
+            for (format, now, next) in [("MMMM Do, YYYY", "December 16th, 2026", "December 17th, 2026"), ("YYYY/[Q]Q/DDDD dd", "2026/Q4/350 We", "2026/Q4/351 Th"), ("YYYY-MM-DD NNN", "2026-12-16 AD", "2026-12-17 AD")] {
                 put("/e/.obsidian/daily-notes.json", "{\"format\": \"$format\"}")
                 put("/e/$now.md", "Here")
                 let s = desk("One")
@@ -133,7 +133,7 @@ test "daily notes with any of Obsidian's formats are found and made, and none ge
             s.vault = vault.read_settings("/e")
             let files = vault.list_all("/e").entries.len()
             day_step(mut s, .Diary { week: false })
-            assert s.path() == "n.md" && s.notice.contains("“S”") && vault.list_all("/e").entries.len() == files
+            assert s.path() == "n.md" && s.notice.contains("“SSS”") && vault.list_all("/e").entries.len() == files
             s.notice = ""
             day_step(mut s, .Vault { act: .Unique })
             assert s.path() == "n.md" && s.notice.contains("“X”") && vault.list_all("/e").entries.len() == files
