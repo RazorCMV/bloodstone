@@ -84,3 +84,15 @@ test "a length of time that is too long is a message" {
     for t in ["number(duration(\"1 month\") * 10000000000)", "duration(\"1 week\") * 100000000000000", "duration(\"9999999 weeks\") * 9999999999", "duration(\"1d\") / 0.0000000000000000001"] { assert run(t, 0).contains("too long") }
     assert run("number(duration(\"1 day\") * 2)", 0) == "number 172800000"
 }
+
+test "accents count only between names that are the same without them" {
+    let all = ["Zebra", "Șantier", "Sand", "Écran", "ecran", "Écran 10", "ecran 9", "s\u{326}antier 2", "Note 010", "Note 9"]
+    all.sort_by() { a, b => by_name(a, b) }
+    assert all == ["ecran", "Écran", "ecran 9", "Écran 10", "Note 9", "Note 010", "Sand", "Șantier", "s\u{326}antier 2", "Zebra"]
+    assert by_name("É", "é") == .Equal && by_name("e\u{301}", "é") == .Equal && by_name("e", "é") == .Less
+}
+
+test "a list over several lines is a list in a base too" {
+    let f = read_note("a.md", "---\nAliases: [One, # why\n  Two,\n]\nlow: -5\n---\n", 0)
+    assert f.props[0].1 is .List { all } && all.len() == 2 && f.props[1].1 == Value.Num { n: -5.0 }
+}
