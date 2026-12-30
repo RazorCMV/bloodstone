@@ -264,9 +264,34 @@ priv fn Block.trace_in(b: Block, src: view str, cell: u64) -> Vec<u64> {
         return trace_text(src, from, std.num.max(end, from), b.text.plain, true, [])
     }
     let from = std.num.min(skip_signs(src, b), end)
+    end = b.words_end(src, from, end)
     // An item without words ends where it starts, and not behind the items in it.
     if b.text.plain.is_empty() && b.marker is .Bullet | .Number { .. } | .Task { .. } { return [std.num.min(from, line_around(src, b.start).1)] }
     trace_text(src, from, end, b.text.plain, false, b.text.marks)
+}
+
+priv fn starts_between(s: view str, from: u64, to: u64, what: str) -> bool {
+    for i in from..to { if has(s, i, what) { return true } }
+    false
+}
+
+/// Where the words of a block end that stand in `from..to`: in front of ` ^name`, of the signs that close a heading, and of
+/// blanks and remarks.
+fn Block.words_end(b: Block, src: view str, from: u64, to: u64) -> u64 {
+    let end = to
+    if b.kind is .Heading { .. } {
+        let (last, _) = line_around(src, end)
+        let n = src[from..end].trim_end_view().len()
+        while n > 0 && src.byte(from + n - 1) == '#' { n -= 1 }
+        if last > from { end = last - 1 } else if n > 0 && is_blank(src.byte(from + n - 1)) { end = from + src[from..from + n].trim_end_view().len() }
+    }
+    if !b.id.is_empty() {
+        let (kept, id) = cut_id(src[from..end])
+        if id == b.id { end = from + kept.len() }
+    }
+    // Blanks and remarks behind the last word are not on show.
+    while end > from && (is_space(src.byte(end - 1)) || src.byte(end - 1) == VEIL) { end -= 1 }
+    end
 }
 
 priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, marks: Vec<Inline>) -> Vec<u64> {
@@ -318,6 +343,12 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
                 continue
             }
             if c == ']' && has(src, s, "](") && !has(plain, p, "](") {
+                if s > from && src.byte(s - 1) == ')' && m < marks.len() && marks[m].start <= p && marks[m].link is .Web { url } && has(plain, p, url) && has(src, s + 2, url)
+                    && starts_between(src, if out.is_empty() { from } else { out[out.len() - 1] }, s, "[![](") {
+                    // A picture without a label in a link shows where the link leads.
+                    for i in 0..url.len() { out.push(s + 2 + i) }
+                    p += url.len()
+                }
                 s = std.num.min((next_of(src, ")", s) ?? to) + 1, to)
                 continue
             }
@@ -354,7 +385,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
         s += 1
     }
     while out.len() <= plain.len() { out.push(to) }
-    // The end of the text is the end of the block, behind any closing signs.
+    // The end of the text is the end of the words, behind any closing signs.
     out[plain.len()] = to
     out
 }

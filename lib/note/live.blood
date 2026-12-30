@@ -54,6 +54,10 @@ fn Block.stops(b: Block, src: view str) -> Option<Vec<u64>> {
         t[0] = i
         return .Some(t)
     }
+    // Behind the words the cursor can also stand in what is hidden there: a name, or the line below a heading.
+    let end = b.end
+    while end > t[n] && (src.byte(end - 1) == '\n' || src.byte(end - 1) == '\r') { end -= 1 }
+    t[n] = end
     let m: u64 = 0
     for p in 0..n {
         if t[p] >= src.len() || t[p] > t[p + 1] { return .None }

@@ -121,7 +121,7 @@ priv fn Reader.close_item(mut r: Reader) {
 }
 
 /// Cuts ` ^name` off the end of a paragraph and returns the name.
-priv fn cut_id(raw: view str) -> (view str, str) {
+fn cut_id(raw: view str) -> (view str, str) {
     let text = raw.trim_end_view()
     let at = text.len()
     while at > 0 && (std.text.is_ascii_alnum(text.byte(at - 1)) || text.byte(at - 1) == '-') { at -= 1 }

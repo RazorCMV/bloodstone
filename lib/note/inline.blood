@@ -162,7 +162,7 @@ fn formula_at(s: view str, at: u64) -> Option<(u64, u64, u64)> {
     .None
 }
 
-priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
 /// Reads one paragraph, heading or table cell.
 fn read_inline(mut inl: md.Inlines, src: [u8], cell: bool) -> Text {
