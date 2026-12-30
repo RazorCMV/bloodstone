@@ -86,3 +86,50 @@ pub fn Note.find_part(n: Note, part: str) -> Option<(u64, u64)> {
     }
     found
 }
+
+/// What a link can name in a note: a heading, or a block with a name of its own, whose `level` is 0. `name` is what follows `#` in the
+/// link, and `shown` what the block says.
+@derive(Eq, Show)
+pub struct Part { name: str, shown: str, level: u64, start: u64, end: u64 }
+
+/// How many headings with the name of another one are looked at. Each takes a search through the note.
+const TWINS_MAX: u64 = 100
+
+/// A heading without the signs that mean something in a link.
+priv fn link_words(s: str) -> str {
+    let out = s.replace("%%", " ")
+    for sign in ["#", "|", "^", ":", "[", "]", "\\", "\n", "\r", "\t"] { out = out.replace(sign, " ") }
+    std.text.join([w.clone() for w in out.split(" ") if !w.is_empty()], " ")
+}
+
+/// Everything in this note that a link can name, in order. Each name leads to its own block: of two headings that say the same, the
+/// second one is named together with the one above it, or left out.
+pub fn Note.parts(n: Note) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let seen: std.Map<str, bool> = std.Map.new()
+    let above: Vec<(u64, str)> = []
+    let twins: u64 = 0
+    for i in 0..n.blocks.len() {
+        let b = n.blocks.get_view(i) ?? break
+        if n.is_embedded(b) { continue }
+        if !b.id.is_empty() && !b.is_foot() && !seen.contains("^${b.id}") {
+            seen.insert("^${b.id}", true)
+            out.push(Part { name: "^${b.id}", shown: b.text.plain.replace("\n", " "), level: 0, start: b.start, end: b.end })
+        }
+        let .Heading { level } = b.kind else { continue }
+        let own = link_words(b.text.plain)
+        let plain = plain_words(own)
+        while !above.is_empty() && above[above.len() - 1].0 >= level { above.truncate(above.len() - 1) }
+        let name = own.clone()
+        if plain.is_empty() { continue }
+        if seen.contains(plain) {
+            name = if above.is_empty() { "" } else { "${above[above.len() - 1].1}#$own" }
+            twins += 1
+            if name.is_empty() || twins > TWINS_MAX || !(n.find_part(name) is .Some((at, _)) && at == i) { name = "" }
+        }
+        seen.insert(plain, true)
+        above.push((level, own))
+        if !name.is_empty() { out.push(Part { name, shown: b.text.plain.clone(), level, start: b.start, end: b.end }) }
+    }
+    out
+}
