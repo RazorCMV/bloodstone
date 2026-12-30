@@ -46,6 +46,7 @@ priv fn State.page_for_others(s: State) -> (str, bool) needs { vault.Files } {
                 let wide = points_in(b.info.split("x")[0])
                 ready = "<img src=\"data:$kind;base64,${export.base64(bytes.view_of())}\" alt=\"${export.escaped(file_title(b.target))}\"${if wide > 0.0 { " width=\"${wide.to_u64()}\"" } else { "" }}>"
             } else { ready = "<p>${export.escaped(b.target)}</p>" }
+            if b.linked && b.text.marks[0].link is .Web { url } { ready = "<a href=\"${export.escaped(url)}\">$ready</a>" }
         }
         art.blocks.push(ready)
         add_formulas(b.text, look.text.body.size, kit, mut art)

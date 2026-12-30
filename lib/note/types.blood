@@ -9,6 +9,8 @@ pub struct Style {
     sup: bool = false, back: bool = false
     /// It stands for a piece of code: the answer to a query between words.
     given: bool = false
+    /// A line break that was asked for, with two spaces or `<br>`. Others may be read as a space.
+    hard: bool = false
 }
 
 /// What a stretch of code is, for its colour.
@@ -65,6 +67,8 @@ pub struct Block {
     /// the kind `math`.
     info: str = ""
     marker: Marker = .None
+    /// The letter in the box of a task that is neither open nor done, such as `/`.
+    state: str = ""
     /// How many lists and quotes the block is in.
     depth: u64 = 0
     quote: u64 = 0
@@ -72,6 +76,10 @@ pub struct Block {
     tight: bool = false
     /// The name in `^name`, which links can point to.
     id: str = ""
+    /// The name for the whole list, quote or callout that this block begins.
+    whole: str = ""
+    /// An embed that leads somewhere when it is clicked: `[![label](picture)](address)`. The address is in `text`.
+    linked: bool = false
     /// The innermost quote, callout or embedded note the block is in.
     group: Option<u64> = .None
     /// The piece of the note the block belongs to.

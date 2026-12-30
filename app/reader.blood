@@ -161,7 +161,7 @@ priv fn print_of_block(b: note.Block) -> u32 { state.print_of(if b.cells.is_empt
 
 /// Whether two blocks are drawn alike. Where they stand in the file does not matter.
 priv fn is_alike(a: note.Block, b: note.Block) -> bool {
-    a.kind == b.kind && a.marker == b.marker && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info
+    a.kind == b.kind && a.marker == b.marker && a.state == b.state && a.linked == b.linked && a.depth == b.depth && a.quote == b.quote && a.tight == b.tight && a.target == b.target && a.info == b.info
         && a.is_veiled() == b.is_veiled() && a.text == b.text && a.cells == b.cells && a.aligns == b.aligns
 }
 

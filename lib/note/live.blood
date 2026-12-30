@@ -150,12 +150,13 @@ priv fn open_part(b: Block, src: view str, t: Vec<u64>, at: u64) -> Option<(u64,
         }
     }
     // What is styled is opened with the signs on both of its sides. Styles that touch belong together.
+    let marks = [m.clone() for m in b.text.marks if !m.style.hard]
     let k: u64 = 0
-    while k < b.text.marks.len() {
-        let (s, e) = (b.text.marks[k].start, b.text.marks[k].end)
+    while k < marks.len() {
+        let (s, e) = (marks[k].start, marks[k].end)
         k += 1
-        while k < b.text.marks.len() && (b.text.marks[k].start == e || (b.text.marks[k].start == e + 1 && b.text.plain.byte(e) == '\n' && b.text.marks[k].style == b.text.marks[k - 1].style)) {
-            e = b.text.marks[k].end
+        while k < marks.len() && (marks[k].start == e || (marks[k].start == e + 1 && b.text.plain.byte(e) == '\n' && marks[k].style == marks[k - 1].style)) {
+            e = marks[k].end
             k += 1
         }
         if e > n { break }
@@ -190,7 +191,7 @@ priv fn Writer.add(mut w: Writer, src: view str, at: u64, style: Style, tone: To
         w.out.push(src[at..to])
         for i in at..to { w.places.push(i) }
     }
-    if c == '\n' || (style == (Style {}) && tone is .Plain) { return }
+    if (c == '\n' && !style.hard) || (style == (Style {}) && tone is .Plain) { return }
     if !w.marks.is_empty() {
         let last = w.marks.len() - 1
         if w.marks[last].end == start && w.marks[last].style == style && w.marks[last].tone == tone && w.marks[last].link is .None {

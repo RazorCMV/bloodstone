@@ -535,6 +535,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.pics.asked = std.Map.new()
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
+    s.lib.joins = s.vault.joins
     s.lib.look = dataview.read_look(vault.read_plugin(s.lib.root, "dataview"))
     s.tree = Tree.new(vault.in_order(s.lib.root, move all.entries, s.tools.order))
     s.tree.set_open(folders)

@@ -74,3 +74,62 @@ test "letters keep their places beside signs that say what they are" {
         for i in 0..b.text.plain.len() { assert src.byte(t[i]) == b.text.plain.byte(i) }
     }
 }
+
+test "a heading can have a name, which is not shown" {
+    let n = read("## Costs ^abc\n\ntext\n\n# ^x\n\n# Costs^y")
+    assert n.blocks[0].text.plain == "Costs" && n.blocks[0].id == "abc" && n.find_part("^abc") == .Some((0, 1)) && n.find_part("Costs") == .Some((0, 2))
+    assert n.blocks[2].text.plain.is_empty() && n.blocks[2].id == "x" && n.blocks[3].text.plain == "Costs^y"
+}
+
+test "a name on its own line is that of the whole list, quote or callout" {
+    for (src, part) in [
+        ("x\n\n- a\n- b\n    - c\n\n^n\n\ny", (1u64, 4u64)), ("x\n\n> a\n>\n> b\n\n^n\n\ny", (1, 3)), ("x\n\n> [!tip] a\n> b\n\n^n\n\ny", (1, 3)), ("x\n\n> a\n>\n> b\n>\n> ^n\n\ny", (1, 3))
+        ("x\n\na\n\n^n\n\ny", (1, 2)), ("x\n\n| a |\n|---|\n\n^n\n\ny", (1, 2)), ("- a\n- b\n\n  ^n", (1, 2)), ("x\n\n- a\n- b ^n\n- c", (2, 3)), ("x\n\n- a\n\n%%\nz\n%%\n\n^n", (1, 2))
+    ] {
+        let n = read(src)
+        assert n.find_part("^N") == .Some(part) && !n.blocks.any({ b => b.text.plain.contains("^n") })
+    }
+}
+
+test "a task can have no words, and any state" {
+    for (src, done, state, words) in [
+        ("- [ ] ", false, "", ""), ("- [x] ", true, "", ""), ("- [ ] a", false, "", "a"), ("- [X] a", true, "", "a"), ("- [/] a **b**", false, "/", "a b"), ("- [-] a", false, "-", "a"), ("- [>] a", false, ">", "a")
+        ("- [?] ", false, "?", ""), ("1. [!] a", false, "!", "a"), ("> - [/] a", false, "/", "a"), ("- [✓] a", false, "✓", "a"), ("- [/] a\n  b", false, "/", "a\nb"), ("* [\"] a", false, "\"", "a")
+    ] {
+        let b = read(src).blocks[0].clone()
+        assert b.marker == .Task { done } && b.state == state && b.text.plain == words
+        if !words.is_empty() { assert b.start == read("${src[0..src.find("[") ?? 0]}[ ] a").blocks[0].start + (if state == "✓" { 2 } else { 0 }) }
+        let at = b.task_mark(src) ?? 0
+        assert at > 0 && src.byte(at - 1) == '['
+        if !words.is_empty() { assert src.byte(b.trace(src, 0)[0]) == 'a' }
+    }
+    for src in ["- [a](b)", "- [ab] c", "- [x]d", "- [[a]] b", "[/] a", "- [] a", "- [^1] a", "- [ ]"] { assert !(read(src).blocks[0].marker is .Task { .. }) }
+    assert read("- [ ] \n- b").blocks.len() == 2 && read("- [/] a\n    - [x] b").blocks[1].marker == .Task { done: true }
+}
+
+test "a picture in a link is one picture that leads somewhere" {
+    for (src, target, url, label) in [
+        ("[![logo](a.png)](https://a.org)", "a.png", "https://a.org", "logo"), ("[![[logo.png]]](https://a.org)", "logo.png", "https://a.org", "logo.png"), ("[![logo|40](<a b.png> \"t\")](Other.md \"t\")", "a b.png", "Other.md", "logo|40")
+    ] {
+        let n = read(src)
+        assert n.blocks.len() == 1 && n.blocks[0].kind is .Embed && n.blocks[0].linked && n.blocks[0].target == target
+        assert n.blocks[0].text.plain == label && n.blocks[0].text.marks[0].link == .Web { url: url.clone() }
+    }
+    // From the web, or with words beside it, only the label is shown.
+    assert wrong([
+        ("[![build](https://a.org/b.svg)](https://a.org) [![x](https://a.org/x.svg)](https://b.org)", "<https://a.org|build> <https://b.org|x>"), ("[![](https://a.org/b.svg)](https://a.org)", "<https://a.org|https://a.org>")
+        ("[see ![pic](a.png) here](https://a.org)", "<https://a.org|see pic here>"), ("[see ![[a.png]]](https://a.org)", "<https://a.org|see a.png>")
+    ]) == []
+    let two = read("one [![a](a.png)](b) two ![c](c.png)")
+    assert two.blocks.len() == 4 && two.blocks[1].linked && !two.blocks[3].linked
+}
+
+test "a line break stays unless it is to be a space" {
+    for (src, kept, joined) in [("a\nb", "a\nb", "a b"), ("a  \nb\nc", "a\nb\nc", "a\nb c"), ("a\\\nb", "a\nb", "a\nb"), ("a<br>b\nc", "a\nb\nc", "a\nb c"), ("**a\nb**", "a\nb", "a b")] {
+        let t = read(src).blocks[0].text.clone()
+        let u = t.clone()
+        t.settle(false)
+        u.settle(true)
+        assert t.plain == kept && u.plain == joined && !t.marks.any({ m => m.style.hard })
+    }
+}

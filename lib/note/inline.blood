@@ -14,6 +14,9 @@ struct Builder {
     urls: Vec<(u64, u64)> = []
     /// How many pictures are open inside a link.
     pics: u64 = 0
+    /// Where the open link starts, and whether it holds a picture.
+    linked: u64 = 0
+    pictured: bool = false
 }
 
 /// What was collected, as a text.
@@ -50,7 +53,7 @@ priv fn Builder.take(mut b: Builder, x: md.Inline, src: [u8], held: Vec<Held>) {
         .Code { text } => b.add(as_written(text, held), true)
         .Html { text } => {
             let tag = as_written(text, held)
-            if std.text.lower(tag).starts_with("<br") { b.out.push_byte('\n') } else { b.add(tag, false) }
+            if std.text.lower(tag).starts_with("<br") { b.add_as("\n", Style { hard: true }, .None) } else { b.add(tag, false) }
         }
         .Autolink { text, kind, .. } => {
             let shown = as_written(text, held)
@@ -65,13 +68,24 @@ priv fn Builder.take(mut b: Builder, x: md.Inline, src: [u8], held: Vec<Held>) {
         }
         .Open { tag } => match tag { .Strong => { b.bold += 1 }, .Em => { b.italic += 1 }, .Del => { b.strike += 1 } }
         .Close { tag } => match tag { .Strong => { b.bold -= 1 }, .Em => { b.italic -= 1 }, .Del => { b.strike -= 1 } }
-        .Link { dest, .. } => { b.link = .Web { url: as_written(dest, held) } }
+        .Link { dest, .. } => {
+            b.link = .Web { url: as_written(dest, held) }
+            b.linked = b.out.len()
+            b.pictured = false
+        }
         // A picture in a link leads where the link does.
-        .Image { dest, .. } => { if b.pics > 0 || !(b.link is .None) { b.pics += 1 } else { b.link = .Web { url: as_written(dest, held) } } }
+        .Image { dest, .. } => { if b.pics > 0 || !(b.link is .None) {
+            b.pics += 1
+            b.pictured = true
+        } else { b.link = .Web { url: as_written(dest, held) } } }
         .EndImage => { if b.pics > 0 { b.pics -= 1 } else { b.link = .None } }
-        .EndLink => { b.link = .None }
-        // As in Obsidian, a new line in the file is a new line on the page.
-        .Break { .. } => b.out.push_byte('\n')
+        .EndLink => {
+            // A picture without a label.
+            if b.pictured && b.out.len() == b.linked && b.link is .Web { url } { b.add(url.clone(), false) }
+            b.link = .None
+        }
+        // As in Obsidian, a new line in the file is a new line on the page, unless the vault's settings say otherwise.
+        .Break { kind } => if kind is .Hard { b.add_as("\n", Style { hard: true }, .None) } else { b.out.push_byte('\n') }
     }
 }
 
@@ -139,6 +153,18 @@ priv fn read_words(mut inl: md.Inlines, src: [u8], cell: bool, held: Vec<Held>) 
     let urls = std.mem.take(mut b.urls)
     let text = b.text()
     if text.plain.contains("==") { find_highlights(text, urls) } else { text }
+}
+
+/// Makes a space of each line break that was not asked for, when `join` says so. What is still being written after the last word stays.
+pub fn Text.settle(mut t: Text, join: bool) {
+    if join && t.plain.contains("\n") {
+        let last = t.plain.trim_end_view().len()
+        let bytes: Vec<u8> = Vec.with_capacity<u8>(t.plain.len())
+        bytes.push_str_range(t.plain, 0, t.plain.len())
+        for i in 0..last { if bytes[i] == '\n' && !t.marks.any({ m => m.style.hard && m.start <= i && i < m.end }) { bytes[i] = ' ' } }
+        t.plain = std.text.from_utf8_lossy(bytes)
+    }
+    t.marks.retain() { m => !m.style.hard }
 }
 
 priv fn find_from(s: str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }

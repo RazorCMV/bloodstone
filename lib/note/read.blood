@@ -30,6 +30,7 @@ priv struct Reader {
     depth: u64 = 0
     quote: u64 = 0
     marker: Marker = .None
+    state: str = ""
     /// The open item's place in the file, until its first block takes it.
     item: Option<md.Span> = .None
     /// The number of the piece that is being read, and what it holds so far.
@@ -56,6 +57,7 @@ priv fn Reader.put(mut r: Reader, move b: Block, src: md.Span) {
     b.quote = r.quote
     b.group = r.innermost()
     b.marker = r.marker
+    b.state = std.mem.take(mut r.state)
     if !r.open {
         r.open = true
         r.pieces.push(Piece { start: b.start, end: b.end, block: r.blocks.len(), group: r.next_group })
@@ -120,7 +122,60 @@ priv fn cut_id(raw: view str) -> (view str, str) {
 }
 
 /// Something shown in place, found in a paragraph's source at `start..end`.
-priv struct Shown { start: u64, end: u64, target: str, label: str, info: str }
+/// `link` is where it leads when it stands in a link.
+priv struct Shown { start: u64, end: u64, target: str, label: str, info: str, link: str = "" }
+
+/// Where the text of the link that starts at the `[` at `at` ends, and where all of it does. `[text][name]` counts too.
+priv fn link_around(s: view str, at: u64) -> Option<(u64, u64)> {
+    let mid = pair_end(s, at, '[', ']') ?? return .None
+    if mid + 1 >= s.len() { return .None }
+    let c = s.byte(mid + 1)
+    if c != '(' && c != '[' { return .None }
+    let end = pair_end(s, mid + 1, c, if c == '(' { ')' } else { ']' }) ?? return .None
+    .Some((mid, end + 1))
+}
+
+/// The sign that closes the one at `at`, in the same paragraph.
+priv fn pair_end(s: view str, at: u64, open: u8, close: u8) -> Option<u64> {
+    let deep: u64 = 0
+    let i = at
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '\\' { i += 2; continue }
+        if c == '`' && open == '[' {
+            let n = run_here(s, i)
+            i = code_end(s, i, n, s.len()) ?? i + n
+            continue
+        }
+        if c == open { deep += 1 }
+        if c == close {
+            deep -= 1
+            if deep == 0 { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The address between `(` and `)`, without a title: `address "title"`.
+priv fn address_in(s: view str) -> str {
+    let address = unveil(s).trim()
+    if next_of(address, " \"", 0) is .Some(q) { address = address[0..q].trim() }
+    if address.starts_with("<") && address.ends_with(">") { address = address[1..address.len() - 1].clone() }
+    address
+}
+
+/// The box of a task at the start of an item: the letter in it, and where the words start. Markdown itself knows only `[ ]` and `[x]`
+/// with words behind them. `more` is whether a space follows the paragraph in the file.
+priv fn box_at(s: view str, more: bool) -> Option<(str, u64)> {
+    if !s.starts_with("[") || s.len() < 3 { return .None }
+    let to: u64 = 2
+    while to < s.len() && !s.is_char_boundary(to) { to += 1 }
+    let c = s.byte(1)
+    if c == ']' || c == '[' || c == '^' || c == '\\' || c == '\t' || c < ' ' || to >= s.len() || s.byte(to) != ']' { return .None }
+    if to + 1 == s.len() { return if more { .Some((s[1..to].clone(), to + 1)) } else { .None } }
+    if is_blank(s.byte(to + 1)) { .Some((s[1..to].clone(), to + 2)) } else { .None }
+}
 
 priv fn next_of(s: view str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { std.NotFound { .. } => .None } }
 
@@ -148,6 +203,16 @@ priv fn next_shown(s: view str, from: u64) -> Option<Shown> {
             i = e
             continue
         }
+        if c == '[' && link_around(s, i) is .Some((mid, end)) && next_of(s[i..mid], "![", 0) is .Some(_) {
+            // A picture alone in a link leads somewhere. With words beside it, or from the web, it is only its label.
+            let inner = next_shown(s[0..mid], i + 1)
+            if inner is .Some(p) && s.byte(mid + 1) == '(' && !p.target.is_empty() && !p.target.contains("://") && says_nothing(s[i + 1..p.start]) && says_nothing(s[p.end..mid]) {
+                let link = address_in(s[mid + 2..end - 1])
+                return .Some(Shown { start: i, end, link, ..p.clone() })
+            }
+            i = end
+            continue
+        }
         if c != '!' || i + 1 >= s.len() || s.byte(i + 1) != '[' { i += 1; continue }
         let wiki = i + 2 < s.len() && s.byte(i + 2) == '['
         if wiki && next_of(s, "]]", i + 3) is .Some(e) {
@@ -161,10 +226,7 @@ priv fn next_shown(s: view str, from: u64) -> Option<Shown> {
         }
         if !wiki && next_of(s, "](", i + 2) is .Some(mid) && next_of(s, ")", mid) is .Some(e) {
             let label = unveil(s[i + 2..mid])
-            let address = unveil(s[mid + 2..e]).trim()
-            // A title may follow the address: ![label](address "title").
-            if next_of(address, " \"", 0) is .Some(q) { address = address[0..q].trim() }
-            if address.starts_with("<") && address.ends_with(">") { address = address[1..address.len() - 1].clone() }
+            let address = address_in(s[mid + 2..e])
             if !address.is_empty() && !label.contains("\n") && !address.contains("\n") {
                 let info = match next_of(label, "|", 0) { .Some(b) => label[b + 1..label.len()].trim(), .None => "" }
                 return .Some(Shown { start: i, end: e + 1, target: address, label, info })
@@ -210,7 +272,7 @@ priv fn piece(b: md.Batch, span: md.Span, src: md.Span, from: u64, to: u64, last
 }
 
 /// Reads a paragraph: it may open a callout, carry a `^name`, and hold embeds, which become blocks of their own.
-priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, tight: bool, src: md.Span) {
+priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, tight: bool, src: md.Span, all: view str) {
     let whole = std.text.from_utf8_lossy(span.slice(b.text))
     // Broken letters would shift every position, so such text is kept in one piece.
     if whole.len() != span.end - span.start {
@@ -224,6 +286,14 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
         return
     }
     let at: u64 = 0
+    if r.item is .Some(_) && r.marker is .Bullet | .Number { .. } {
+        let to = b.source_span(span).end
+        if box_at(whole, to < all.len() && is_blank(all.byte(to))) is .Some((sign, words)) {
+            r.marker = .Task { done: sign == "x" || sign == "X" }
+            if sign != " " && sign != "x" && sign != "X" { r.state = sign }
+            at = words
+        }
+    }
     if r.fresh && callout_head(whole) is .Some((style, folds, open, title)) {
         let line = next_of(whole, "\n", 0) ?? whole.len()
         let words = unveil(whole[std.num.min(title, line)..line]).trim()
@@ -242,7 +312,11 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
         while last > 0 && r.blocks[last - 1].is_veiled() { last -= 1 }
         if last > 0 && r.item is .None {
             last -= 1
-            r.blocks[last].id = id
+            // Behind a list, and in or behind a quote, it is the name of all of it.
+            let p = r.pieces[r.blocks[last].piece]
+            let first = r.blocks[p.block].clone()
+            let one = p.block == last && first.marker is .None && first.group is .None
+            if r.depth > 0 || one { r.blocks[last].id = id } else { r.blocks[p.block].whole = id }
             return
         }
     }
@@ -262,8 +336,9 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
             continue
         }
         let label = if s.label.is_empty() || s.label == s.info { s.target.clone() } else { s.label.clone() }
-        let link = Inline { start: 0, end: label.len(), link: .Note { target: s.target.clone() } }
-        r.put(Block { kind: .Embed, start: 0, end: 0, text: Text { plain: label, marks: [link] }, target: s.target, info: s.info, tight }, piece(b, span, src, s.start, s.end, end))
+        let linked = !s.link.is_empty()
+        let link = Inline { start: 0, end: label.len(), link: if linked { .Web { url: s.link.clone() } } else { .Note { target: s.target.clone() } } }
+        r.put(Block { kind: .Embed, start: 0, end: 0, text: Text { plain: label, marks: [link] }, target: s.target, info: s.info, tight, linked }, piece(b, span, src, s.start, s.end, end))
         if says_nothing(whole[at..end]) { break }
     }
     if !id.is_empty() && r.blocks.len() > first { r.blocks[first].id = id }
@@ -312,7 +387,7 @@ priv fn Reader.table(mut r: Reader, mut inl: md.Inlines, b: md.Batch, table: [u8
     cells
 }
 
-priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
+priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines, all: view str) {
     for i in 0..b.events.len {
         let src = b.sources[i]
         let leaf = match b.events[i] { .Quote { .. } | .EndQuote { .. } | .Item { .. } | .EndItem | .EndList { .. } => false, _ => true }
@@ -351,10 +426,12 @@ priv fn Reader.take(mut r: Reader, b: md.Batch, mut inl: md.Inlines) {
                 r.close_piece()
             }
             .Heading { level, text } => {
-                let t = r.words(mut inl, text.slice(b.text), false, src)
-                r.put(Block { kind: .Heading { level }, start: 0, end: 0, text: move t }, src)
+                let whole = std.text.from_utf8_lossy(text.slice(b.text))
+                let (kept, id) = cut_id(whole)
+                let t = r.words(mut inl, kept.trim(), false, src)
+                r.put(Block { kind: .Heading { level }, start: 0, end: 0, text: move t, id }, src)
             }
-            .Para { text, .. } => r.para(b, text, mut inl, md.is_tight_para(b.events, i), src)
+            .Para { text, .. } => r.para(b, text, mut inl, md.is_tight_para(b.events, i), src, all)
             .Rule => r.put(Block { kind: .Rule, start: 0, end: 0 }, src)
             .Code { info, text } => {
                 let word = std.text.from_utf8_lossy(info.slice(b.text)).trim()
@@ -429,6 +506,6 @@ priv fn read_body(src: view str, front: u64, veils: Vec<Veil>, strict: bool) -> 
     let src: view str = if veils.is_empty() { src } else { shown }
     let held = if src.contains("[^") && src.contains("]:") { hold_definitions(src) } else { "" }
     let text: view str = if held.is_empty() { src } else { held }
-    md.parse_events(text, .Gfm) { b, mut inl => r.take(b, mut inl) }
+    md.parse_events(text, .Gfm) { b, mut inl => r.take(b, mut inl, text) }
     (Note { blocks: move r.blocks, groups: move r.groups, pieces: move r.pieces }, r.leak)
 }
