@@ -138,8 +138,8 @@ test "a base names what it does not know" {
 }
 
 test "properties become values" {
-    let src = "---\nprice: 12.50\ncode: \"0042\"\nauthor: \"[[Jane Austen|Jane]]\"\nsite: https://a.example/x\ndone: false\ndue: 2025-05-01\ntimes: 2025-05-01T10:30\nmore:\n  - 1\n  - two\nempty:\n---\n"
+    let src = "---\nprice: 12.50\ncold: -5\ncode: \"0042\"\nauthor: \"[[Jane Austen|Jane]]\"\nsite: https://a.example/x\ndone: false\ndue: 2025-05-01\ntimes: 2025-05-01T10:30\nmore:\n  - 1\n  - two\nempty:\n---\n"
     let w = World {}
     let out = [w.text(read_prop(p, src, 0)) for p in note.read_props(src, note.front_end(src))]
-    assert out == ["12.5", "0042", "Jane", "https://a.example/x", "false", "2025-05-01", "2025-05-01 10:30:00", "1, two", ""]
+    assert out == ["12.5", "-5", "0042", "Jane", "https://a.example/x", "false", "2025-05-01", "2025-05-01 10:30:00", "1, two", ""]
 }

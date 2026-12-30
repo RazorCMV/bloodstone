@@ -36,7 +36,9 @@ priv fn is_bare(s: view str) -> bool {
     if s.is_empty() || s != s.trim_view() { return false }
     for i in 0..s.len() { if s.byte(i) < 32 { return false } }
     let c = s.byte(0)
-    for bad in std.bytes.of_str("-?:,[]{}#&*!|>'\"%@`") { if c == bad { return false } }
+    // `-5` is a number, and only a space behind the sign would make it an item of a list.
+    let below_zero = c == '-' && s.len() > 1 && (std.text.is_ascii_digit(s.byte(1)) || (s.byte(1) == '.' && s.len() > 2 && std.text.is_ascii_digit(s.byte(2))))
+    if !below_zero { for bad in std.bytes.of_str("-?:,[]{}#&*!|>'\"%@`") { if c == bad { return false } } }
     !s.contains(": ") && !s.contains(" #") && !s.ends_with(":") && !is_word_of_yaml(s)
 }
 
