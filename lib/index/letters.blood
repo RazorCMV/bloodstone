@@ -318,31 +318,40 @@ fn Walk.part(mut w: Walk, low: str, caps: Vec<u8>, odd: Vec<u8>, from: u64, to: 
     std.text.from_utf8_lossy(out)
 }
 
-/// Whether nothing at `at` belongs to the letter in front of it.
-priv fn is_between(text: str, at: u64) -> bool {
+/// Goes along a text from letter to letter. It never goes back, so that a long run of flags or accents is read only once.
+priv struct Letters { next: u64 = 0 }
+
+/// Whether nothing at `at` belongs to the letter in front of it. `at` must not be smaller than the last time.
+priv fn Letters.is_between(mut l: Letters, text: str, at: u64) -> bool {
     if at == 0 || at >= text.len() || text.byte(at) < 128 { return true }
-    std.text.next_grapheme(text, std.text.prev_grapheme(text, at)) == at
+    // Behind a line's end and between two signs of ASCII a letter always begins.
+    let from = at
+    while from > l.next && !(text.byte(from - 1) == '\n' || (text.byte(from - 1) < 128 && text.byte(from) < 128 && text.byte(from - 1) != '\r')) { from -= 1 }
+    if from > l.next { l.next = from }
+    while l.next < at { l.next = std.text.next_grapheme(text, l.next) }
+    l.next == at
 }
 
 /// Every place of `words` in `text`, in order, up to `most` of them. Unless accents may differ, a letter is never cut from its accents.
-/// `ok` may refuse a place, and then the next one may begin inside it.
-pub fn places_of(text: str, words: str, how: Loose, most: u64, ok: |u64, u64| -> bool) -> Vec<(u64, u64)> {
+/// `ok` may refuse a place, and then the next one may begin inside it. Places that say just `but` are passed and left out.
+pub fn places_of(text: str, words: str, how: Loose, most: u64, ok: |u64, u64| -> bool, but: str = "") -> Vec<(u64, u64)> {
     let want = plain_of(words, how).low
     if want.is_empty() { return [] }
-    plain_of(text, how).places(text, want, how, most, ok)
+    plain_of(text, how).places(text, want, how, most, ok, but)
 }
 
-fn Plain.places(p: Plain, text: str, want: str, how: Loose, most: u64, ok: |u64, u64| -> bool) -> Vec<(u64, u64)> {
+fn Plain.places(p: Plain, text: str, want: str, how: Loose, most: u64, ok: |u64, u64| -> bool, but: str = "") -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let (starts, ends) = (walk_along(p.odd), walk_along(p.odd))
+    let (heads, tails) = (Letters {}, Letters {})
     let (at, last) = (0u64, 0u64)
     while out.len() < most && next_match(p.low, want, at) is .Some(m) {
         let (from, cut) = starts.spot(p.odd, m, false)
         let (to, torn) = ends.spot(p.odd, m + want.len(), true)
         // Of `ß`, which is `ss`, the second half is no place of its own.
-        let whole = from >= last && (how.accents || (!cut && !torn && is_between(text, from) && is_between(text, to)))
+        let whole = from >= last && (how.accents || (!cut && !torn && heads.is_between(text, from) && tails.is_between(text, to)))
         if whole && ok(from, to) {
-            out.push((from, to))
+            if text[from..to] != but { out.push((from, to)) }
             at = m + want.len()
             last = to
             continue
