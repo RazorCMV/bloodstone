@@ -192,7 +192,7 @@ fn State.show_found(mut s: State, from: u64, to: u64) {
     let b = s.pane.reader.page.note.blocks.get_view(block) ?? return
     let at = if b.kind is .Table { .. } {
         // The line of signs under the head is no row.
-        let line = if b.start < from { src[b.start..from].count("\n") } else { 0 }
+        let line = if b.start < from { src[b.start..std.num.max(src.floor_char_boundary(from), b.start)].count("\n") } else { 0 }
         line - std.num.min(line, 1)
     } else if b.kind is .Embed || b.kind is .Rule { 0 } else { note.find_in_text(b.trace(src, 0), from) }
     s.pane.reader.goal = .Some(state.Spot.new(s.pane.reader.prints, block, at, -view * 0.25))

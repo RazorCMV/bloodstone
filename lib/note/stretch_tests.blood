@@ -16,13 +16,13 @@ const REMARKED: [str; 40] = [
 const FORMULAS: [str; 12] = ["@", "@", " @", " ", "\n", "\n\n", "` ", "`@", "$$", "$@$", "$$$$", "- "]
 
 /// Remarks that touch backticks, in one line.
-const TOUCHED: [str; 12] = ["@", " @ ", " ", "`", "`", "``", "%%@%%", "%%``%%", "%%`%%", "`%%@%%`", "``%%`%%", "[["]
+const TOUCHED: [str; 14] = ["\\", "\\\\", "@", " @ ", " ", "`", "`", "``", "%%@%%", "%%``%%", "%%`%%", "`%%@%%`", "``%%`%%", "[["]
 
 priv fn random_code(mut d: Dice, max: u64, kind: u64) -> str {
     let s: str = ""
     let n: u64 = 0
     for _ in 0..d.below(max + 1) {
-        let parts = (if kind == 3 { TOUCHED[d.below(12)] } else if kind == 2 { REMARKED[d.below(40)] } else if kind == 1 { FORMULAS[d.below(12)] } else { PIECES[d.below(38)] }).split("@")
+        let parts = (if kind == 3 { TOUCHED[d.below(14)] } else if kind == 2 { REMARKED[d.below(40)] } else if kind == 1 { FORMULAS[d.below(12)] } else { PIECES[d.below(38)] }).split("@")
         for i in 0..parts.len() {
             if i > 0 {
                 s.push("q${n}q")
@@ -133,5 +133,5 @@ test "a long line full of signs is read at once by tags and tasks" {
 }
 
 test "backticks on both sides of a remark are one sign, as for the reader" {
-    for s in ["text `q0q`%%``%%` q1q `` q2q", "`%%q0q%%` q1q `` q2q ` q3q", "`q0q `%%a%%` q1q ` q2q", "``q0q`%%a%%` q1q", "`%%a%%`%%b%%` q0q ``` q1q", "\\`%%a%%` q0q ` q1q", "``%%a%% q0q `` q1q"] { assert differs(s) == "" }
+    for s in ["text `q0q`%%``%%` q1q `` q2q", "`%%q0q%%` q1q `` q2q ` q3q", "`q0q `%%a%%` q1q ` q2q", "``q0q`%%a%%` q1q", "`%%a%%`%%b%%` q0q ``` q1q", "\\`%%a%%` q0q ` q1q", "``%%a%% q0q `` q1q", "x \\\\`%%a%%`` q0q ``", "x \\\\\\`%%a%%`` q0q ``", "\\\\`%%a%%` q0q `` q1q"] { assert differs(s) == "" }
 }

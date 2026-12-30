@@ -169,6 +169,8 @@ priv fn is_done(letter: str) -> bool { letter == "x" || letter == "X" || letter 
 
 /// The task in the line that starts at `start`.
 pub fn task_at(src: view str, start: u64) -> Option<Task> {
+    // The place may be from before the text changed.
+    if start > src.len() || !src.is_char_boundary(start) { return .None }
     let end = start
     while end < src.len() && src.byte(end) != '\n' { end += 1 }
     if end > start && src.byte(end - 1) == '\r' { end -= 1 }
