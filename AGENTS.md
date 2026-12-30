@@ -92,6 +92,9 @@
 - **Never edit `pkg/`.** It is an unmodified copy of Blood's packages.
 - **Writing:** the file's text is the only truth. Every change replaces one range of bytes in a `Draft`
   (`app/editor/draft.blood`); never rebuild a note from its blocks. Without `--edit` the app only reads. Try `--edit` on a copy: `just try-edit`.
+- **Private remarks and Obsidian's own signs:** `lib/note/veil.blood` hides `%% %%` and `<!-- -->` before Markdown is read. `read(src, strict: true)`
+  is for what others see: an unclosed remark hides the rest of the note (`Note.cut`). `lib/note/held.blood` takes note links, formulas and
+  escaped signs out of a paragraph and puts them back.
 - **What is shown at the cursor:** `lib/note/live.blood` gives the block being written as it reads, with only the touched signs open, and a place in the
   file for each letter; `app/editor/live.blood` says which blocks stay raw (`is_special`). `app/editor/live_tests.blood` fails when a click moves a row.
   `app/editor/compose.blood` turns the Mac's input method on for notes and has the Ctrl keys.
