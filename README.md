@@ -77,7 +77,6 @@ On one Apple silicon laptop, with the 39 demo notes:
 - In the light look, letters on a half-transparent dark box in a Mermaid diagram can be hard to read.
 - The browser version uses the keys of the Linux app, also on a Mac.
 - While writing, tables, embeds, formulas, diagrams, queries and the lines around code open as plain Markdown, and the page can shift there.
-  A line break in a note is always shown as one; Obsidian's setting for strict line breaks is not read.
 - Built and tested on Apple silicon only. The Linux code is still here, but this port has not been tested there.
 
 ## Features
