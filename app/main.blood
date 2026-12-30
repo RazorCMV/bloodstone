@@ -789,11 +789,11 @@ pub fn main() -> u8 {
                         let backup = "$folder/backup/${state.name_for(args.root)}"
                         match look_folder(args) {
                             .Some(looks) => provide { state.LookFile.Disk(looks) } {
-                                if args.edit { provide { save.Notes.Disk(args.root, backup) } { run_window(args) } }
+                                if args.edit { provide { save.DiskCalls, save.Disk.Real, save.Notes.On(args.root, backup) } { run_window(args) } }
                                 else { provide { save.Notes.ReadOnly } { run_window(args) } }
                             }
                             .None => provide { state.LookFile.None } {
-                                if args.edit { provide { save.Notes.Disk(args.root, backup) } { run_window(args) } }
+                                if args.edit { provide { save.DiskCalls, save.Disk.Real, save.Notes.On(args.root, backup) } { run_window(args) } }
                                 else { provide { save.Notes.ReadOnly } { run_window(args) } }
                             }
                         }

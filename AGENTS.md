@@ -103,9 +103,9 @@
   `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move. `State.as_on_disk` gives folders the disk's spelling.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
-- **Who may write:** `lib/save/save.blood` alone changes notes. It compares, swaps and checks, and never replaces a
-  version it has not seen. On disks that cannot swap (ExFAT, FAT) it moves the note aside instead (`swap_by_hand`), and `save.mend` finishes that at the
-  next start. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
+- **Who may write:** `lib/save/save.blood`, with `disk.blood` beside it, alone changes notes. It compares, swaps and checks, and never replaces a
+  version it has not seen. On disks that cannot swap (ExFAT, FAT, HFS+) `take_place` in
+  `lib/save/disk.blood` renames the new file over the note right after a last look, so there is nothing to repair at the next start. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through

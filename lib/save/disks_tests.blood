@@ -12,21 +12,14 @@ priv layer Plain: std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
-/// As FAT: it says that it swapped, and replaced one file by the other.
-priv layer Liar: std.sys.Fs needs { std.sys.Fs } {
-    fn link_os(_from: std.path.OsPath, _to: std.path.OsPath) fails { std.sys.IoError } { fail std.sys.io_of(std.os.ENOTSUP, "link") }
-    fn exchange(from: str, to: str) fails { std.sys.IoError } { std.sys.Fs.rename(from, to)? }
-    ..
-}
-
 priv fn says_now(path: str) -> str needs { std.sys.Fs } { try { text_at(path)? ?? "(gone)" } catch { std.sys.IoError { .. } => "(broken)" } }
 
 priv fn listed(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [e.name.clone() for e in std.sys.Fs.list(dir)? if !e.name.starts_with("._")] }
 
 /// Everything the app does to notes, in the empty folders `v` and `b`.
-priv fn use_all(v: str, b: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn use_all(v: str, b: str) needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$v/a")?
-    provide { Notes.Disk(v, b) } {
+    provide { Notes.On(v, b) } {
         assert Notes.create("a/n.md", "one") is .Done && Notes.create("a/n.md", "other") is .Failed { .. }
         assert Notes.write("a/n.md", "one", "two", true) == .Done && Notes.write("a/n.md", "two", "three", false) == .Done
         assert says_now("$v/a/n.md") == "three" && says_now("$b/a/n.md/newest.md") == "two" && listed("$v/a")? == ["n.md"]
@@ -38,37 +31,140 @@ priv fn use_all(v: str, b: str) needs { std.sys.Fs, std.sys.Clock } fails { std.
         assert says_now("$v/.trash/k.md") == "three" && says_now("$v/.trash/k 2.md") == "again"
         assert Notes.folder("x/y") is .Done && Notes.picture("x/p.png", std.bytes.of_str("p").view_of()) is .Done && Notes.trash("x/p.png") is .Done
         assert Notes.move_folder("a", "x/a") is .Done && Notes.trash_folder("x") is .Done && says_now("$v/.trash/x/a/m.md") == "m"
-        assert listed(v)?.all({ n => !n.starts_with(".bloodsidian") }) && listed(b)?.all({ n => !n.starts_with(UNFINISHED) })
+        assert listed(v)?.all({ n => !n.starts_with(".bloodsidian") })
     }
 }
 
 test "a disk without links or swapping keeps all promises" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
         use_all("/v0", "/b0")?
         provide { Plain } { use_all("/v1", "/b1")? }
-        provide { Liar } { use_all("/v2", "/b2")? }
     }
 }
 
-/// Another program that writes when the note is moved aside, `late` after that and otherwise just before.
-priv layer Quick(late: bool): std.sys.Fs needs { std.sys.Fs } {
+/// All that the files below a folder say.
+priv fn all_text(dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: str = ""
+    for e in std.sys.Fs.list(dir)? { out.push(if e.kind is .Dir { all_text("$dir/${e.name}")? } else { "${says_now("$dir/${e.name}")}\n" }) }
+    out
+}
+
+/// Another program that writes `rival` to `goal` just before step number `at` of the app: into the file that is there, or, with
+/// `whole`, as a new file in its place. With `fresh` it writes only when there is no such file, or nothing in it. It counts in `log`.
+priv layer Stranger(log: str, goal: str, at: u64, whole: bool, fresh: bool): std.sys.Fs needs { std.sys.Fs } {
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "open $path")?
+        std.sys.Fs.open(path, how)?
+    }
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Fs.size(fd)?
+        strike(log, goal, at, whole, fresh, "after size")?
+        n
+    }
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } {
+        let st = std.sys.Fs.stat(path)?
+        strike(log, goal, at, whole, fresh, "after stat $path")?
+        st
+    }
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        let there = std.sys.Fs.exists(path)?
+        strike(log, goal, at, whole, fresh, "after exists $path")?
+        there
+    }
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "write")?
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "sync")?
+        std.sys.Fs.sync(fd, how)?
+    }
+    fn link_os(from: std.path.OsPath, to: std.path.OsPath) fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "link")?
+        std.sys.Fs.link_os(from, to)?
+    }
+    fn exchange(a: str, b: str) fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "swap")?
+        std.sys.Fs.exchange(a, b)?
+    }
     fn rename(from: str, to: str) fails { std.sys.IoError } {
-        let first = to.ends_with("-2") && !to.ends_with("-2-2")
-        if first && !late { std.sys.Fs.write(from, std.bytes.of_str("rival"))? }
+        strike(log, goal, at, whole, fresh, "rename to $to")?
         std.sys.Fs.rename(from, to)?
-        if first && late { std.sys.Fs.write(from, std.bytes.of_str("rival"))? }
+        strike(log, goal, at, whole, fresh, "after rename to $to")?
+    }
+    fn remove(path: str) fails { std.sys.IoError } {
+        strike(log, goal, at, whole, fresh, "remove $path")?
+        std.sys.Fs.remove(path)?
     }
     ..
 }
 
-test "without swapping, a version that was not seen is never replaced either" {
-    for late in [false, true] {
-        provide { std.sys.MemFs, std.sys.Clock.Test } {
-            put("/v/n.md", "base")?
-            provide { Plain } { provide { Quick(late) } { provide { Notes.Disk("/v", "/b") } {
-                assert Notes.write("n.md", "base", "mine", false) == .Changed { theirs: .Some("rival") }
-            } } }
-            assert says_now("/v/n.md") == "rival" && listed("/v")? == ["n.md"] && listed("/b")? == ["n.md"]
+/// Counts the steps in a file of their own, and names the one at which the other program wrote.
+priv fn strike(log: str, goal: str, at: u64, whole: bool, fresh: bool, step: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let n = says_now("$log/count").len() + 1
+    put("$log/count", std.text.repeat("x", n))?
+    if n != at || (fresh && says_now(goal) != "(gone)" && says_now(goal) != "") || (!fresh && says_now(goal) == "(gone)") { return }
+    put("$log/struck", step)?
+    if whole {
+        put("$log/new", "rival")?
+        std.sys.Fs.rename("$log/new", goal)?
+    } else {
+        let fd = std.sys.Fs.open(goal, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, std.bytes.of_str("rival").view_of())?
+    }
+}
+
+/// The steps at which what the other program wrote is nowhere any more, while the app saves, makes, renames or deletes a note.
+priv fn lost_at(act: str, whole: bool, plain: bool) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let lost: Vec<str> = []
+    for at in 1..200 {
+        let top = "/$act-$whole-$plain-$at"
+        let (v, b, log) = ("$top/v", "$top/b", "$top/log")
+        for d in ["$v/.trash", b.clone(), log.clone()] { std.sys.Fs.make_dir_all(d)? }
+        put("$log/count", "")?
+        if act != "create" { put("$v/n.md", "base")? }
+        let goal = "$v/${match act { "write" | "create" => "n.md", "rename" => "m.md", _ => ".trash/n.md" }}"
+        if plain { provide { Plain } { provide { Stranger(log, goal, at, whole, act != "write") } { do_one(act, v, b) } } }
+        else { provide { Stranger(log, goal, at, whole, act != "write") } { do_one(act, v, b) } }
+        let step = says_now("$log/struck")
+        if says_now("$log/count").len() < at { break }
+        if step == "(gone)" { continue }
+        assert listed(v)?.all({ n => !n.starts_with(".bloodsidian") })
+        let all = "${all_text(v)?}${all_text(b)?}"
+        if !all.contains("rival") || ((act == "rename" || act == "trash") && !all.contains("base")) { lost.push(step.replace(top, "")) }
+    }
+    lost
+}
+
+priv fn do_one(act: str, v: str, b: str) needs { std.sys.Fs, std.sys.Clock } {
+    provide { Notes.Disk(v, b) } {
+        let _ = match act {
+            "write" => Notes.write("n.md", "base", "mine!", false)
+            "create" => Notes.create("n.md", "mine!")
+            "rename" => Notes.rename("n.md", "m.md")
+            _ => Notes.trash("n.md")
+        }
+    }
+}
+
+test "what another program writes at any step of a save is still there afterwards" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        assert lost_at("write", false, false)? == [] && lost_at("write", true, false)? == []
+        assert lost_at("write", false, true)? == []
+        // The one gap of a disk that cannot swap: another file in its place between the last look and the rename right after it.
+        assert lost_at("write", true, true)? == ["after stat /v/n.md", "rename to /v/n.md"]
+    }
+}
+
+test "a new name never replaces what another program puts there at the same time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        for (act, goal) in [("create", "/v/n.md"), ("rename", "/v/m.md"), ("trash", "/v/.trash/n.md")] {
+            for whole in [false, true] {
+                assert lost_at(act, whole, false)? == []
+                // The one gap of ExFAT, which has no call that looks and renames in one step.
+                assert lost_at(act, whole, true)? == ["after exists $goal", "rename to $goal"]
+            }
         }
     }
 }
@@ -81,9 +177,8 @@ priv layer PlainCut: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } 
         put_text("/v/n.md", "the old version", .CreateNew)?
         for d in ["/v", "/b/n.md", "/b", "/"] { sync_folder(d)? }
     }
-    fn run() fails { std.sys.IoError } { provide { Plain } { let _ = write_note("/v", "/b", Swap { path: "n.md", base: "the old version", text: "a new version", keep: true })? } }
+    fn run() fails { std.sys.IoError } { provide { Plain, Disk.Unknown } { let _ = write_note("/v", "/b", Swap { path: "n.md", base: "the old version", text: "a new version", keep: true })? } }
     fn verify() -> bool fails { std.sys.IoError } {
-        provide { Plain } { mend("/v", "/b") }
         let now = says_now("/v/n.md")
         now == "the old version" || now == "a new version"
     }
@@ -95,6 +190,25 @@ test "whenever the power fails on such a disk, the note is the old or the new ve
     assert sweep.edges() >= 8
 }
 
+/// The same while a note gets a new name.
+priv layer NameCut: std.sim.CutSweepTarget needs { std.sys.Fs, std.sys.Clock } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/v")?
+        put_text("/v/n.md", "text", .CreateNew)?
+        for d in ["/v", "/"] { sync_folder(d)? }
+    }
+    fn run() fails { std.sys.IoError } { provide { Plain } { provide { Notes.Disk("/v", "/b") } { let _ = Notes.rename("n.md", "m.md") } } }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let (n, m) = (says_now("/v/n.md"), says_now("/v/m.md"))
+        (n == "text" && m == "(gone)") || (n == "(gone)" && m == "text")
+    }
+}
+
+test "whenever the power fails while a note gets a new name, no empty note is left" {
+    let sweep = provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, NameCut } { std.sim.sim_fs_cut_sweep()? }
+    assert sweep.baseline() && sweep.passed()
+}
+
 test "whichever step fails on such a disk, no version is lost" {
     let failed: u64 = 0
     for at in 1..60 {
@@ -103,29 +217,12 @@ test "whichever step fails on such a disk, no version is lost" {
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: at, space: 0 })
             let done = provide { Plain } { provide { Notes.Disk("/v", "/b") } { Notes.write("n.md", "old", "new", true) } }
             std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-            provide { Plain } { mend("/v", "/b") }
-            let now = says_now("/v/n.md")
+                let now = says_now("/v/n.md")
             assert "$at ${now == "new" || (now == "old" && !(done is .Done))} $now $done" == "$at true $now $done"
             if !(done is .Done) { failed += 1 }
         }
     }
     assert failed > 3
-}
-
-test "what was left half done is put right at the next start" {
-    // The note, the old version aside and the new one, as they were left, and what the note says afterwards.
-    for (at, aside, spare, want) in [("", "old", "new", "old"), ("ne", "old", "new", "old"), ("n\u{0}\u{0}", "old", "new", "old"), ("rival", "old", "new", "rival"), ("new", "", "", "new"), ("", "", "", "(gone)")] {
-        provide { std.sys.MemFs, std.sys.Clock.Test } {
-            std.sys.Fs.make_dir_all("/v")?
-            for (name, text) in [("n.md", at.clone()), (".bloodsidian-1-1.tmp-2", aside.clone()), (".bloodsidian-1-1.tmp", spare.clone())] { if !text.is_empty() { put("/v/$name", text)? } }
-            put("/b/${UNFINISHED}x", "n.md\nn.md\n.bloodsidian-1-1.tmp")?
-            mend("/v", "/b")
-            assert says_now("/v/n.md") == want && listed("/v")?.len() == (if want == "(gone)" { 0 } else { 1 }) && !std.sys.Fs.exists("/b/${UNFINISHED}x")?
-            let kept = [says_now("/b/n.md/${v.name}") for v in versions("/b", "n.md")]
-            if !spare.is_empty() { assert kept.contains("new") }
-            if want == "rival" { assert kept.contains("old") }
-        }
-    }
 }
 
 /// Where the tests on a real disk work: in the folder that `BLOODSTONE_TEST_DISK` names, or in the one for temporary files.
@@ -139,7 +236,7 @@ priv fn real_place() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.Io
 priv fn clear(at: str) needs { std.sys.Fs } { for _ in 0..20 { try { return std.sys.Fs.remove_tree(at)? } catch { std.sys.IoError { .. } => () } } }
 
 test "a real disk takes every change" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, DiskCalls, Disk.Real } {
         let at = real_place()?
         use_all("$at/v", "$at/b")?
         clear(at)
@@ -147,12 +244,12 @@ test "a real disk takes every change" {
 }
 
 test "only the capitals of a name change, on a disk to which they are the same and on one to which they are not" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, DiskCalls, Disk.Real } {
         let at = real_place()?
         let (v, b) = ("$at/v", "$at/b")
         put("$v/logs/budget.md", "one")?
         let same = std.sys.Fs.exists("$v/LOGS")?
-        provide { Notes.Disk(v, b) } {
+        provide { Notes.On(v, b) } {
             assert Notes.write("logs/budget.md", "one", "two", true) == .Done
             assert Notes.rename("logs/budget.md", "logs/Budget.md") == .Done
             assert listed("$v/logs")? == ["Budget.md"] && says_now("$v/logs/Budget.md") == "two"
@@ -178,5 +275,30 @@ test "only the capitals of a name change, on a disk to which they are the same a
             if linked { assert Notes.rename("x.md", "y.md") is .Failed { .. } && says_now("$v/x.md") == "x" && says_now("$v/y.md") == "x" }
         }
         clear(at)
+    }
+}
+
+/// What a program of the system says about a file.
+priv fn told(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.command(program)
+    for a in args { std.sys.arg(mut c, a) }
+    std.text.from_utf8_lossy(std.sys.run_bytes(c, 100000)?.stdout.view_of()).trim()
+}
+
+test "a save keeps the tags, the permissions and the day a note was made" {
+    if std.os.target() is .MacOs {
+        provide { std.sys.Host, DiskCalls, Disk.Real } {
+            let at = real_place()?
+            let note = "$at/v/n.md"
+            put(note, "one")?
+            let _ = told("/usr/bin/touch", ["-t", "202001020304", note.clone()])?
+            let _ = told("/bin/chmod", ["640", note.clone()])?
+            assert told("/usr/bin/xattr", ["-w", "com.apple.metadata:_kMDItemUserTags", "Red", note.clone()])? == ""
+            let shown = told("/usr/bin/stat", ["-f", "%Sp %SB", note.clone()])?
+            provide { Notes.On("$at/v", "$at/b") } { assert Notes.write("n.md", "one", "two", true) == .Done }
+            assert says_now(note) == "two" && told("/usr/bin/stat", ["-f", "%Sp %SB", note.clone()])? == shown
+            assert told("/usr/bin/xattr", ["-p", "com.apple.metadata:_kMDItemUserTags", note.clone()])? == "Red"
+            clear(at)
+        }
     }
 }
