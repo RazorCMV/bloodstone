@@ -39,7 +39,7 @@ pub fn Merge.edits(m: Merge, text: str, home: str, here: str) -> Vec<Edit> {
 }
 
 /// The changes for the part `from..to` of the note at `home`, which will stand in a new note at `here`. They fit that part alone.
-/// Links are read in the whole note, so that a part of its code stays as it is.
+/// Links are read in the whole note, so that a part of its code, or of a link, stays as it is.
 pub fn led_along(paths: Vec<str>, rest: Vec<str>, text: str, from: u64, to: u64, home: str, here: str) -> Vec<Edit> {
     let m = Move.new(paths, "", "", rest)
     // The new note may have a name that a link meant for another one.
@@ -48,7 +48,7 @@ pub fn led_along(paths: Vec<str>, rest: Vec<str>, text: str, from: u64, to: u64,
     m.new = Index.new(more)
     let out: Vec<Edit> = []
     for l in links_at(text) {
-        if l.from < from || l.to > to { continue }
+        if l.start < from || l.end > to { continue }
         let was = find_in(m.old, m.old_rest, l.name, home) ?? continue
         // The rest is counted on behind the others, and there is one more of these.
         if was >= paths.len() { was += 1 }

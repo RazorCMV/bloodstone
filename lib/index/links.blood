@@ -16,8 +16,9 @@ pub fn run_of(text: str, at: u64, what: u8) -> u64 {
 }
 
 /// A link in a note. `name` is what it says, and `from..to` are the bytes that say it, without `#part` and the shown text.
+/// `start..end` is all of the link, with its signs.
 @derive(Eq, Show)
-pub struct LinkAt { name: str, from: u64, to: u64, how: LinkKind }
+pub struct LinkAt { name: str, from: u64, to: u64, how: LinkKind, start: u64, end: u64 }
 
 /// `Pointed` is `[text](<name>)`, where spaces need no `%20`.
 @derive(Copy, Eq, Show)
@@ -55,6 +56,8 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
     let i = start
     // Up to here no `[[` can end, so that a line full of them is read once.
     let open = start
+    // The brackets that are open, for where a link starts.
+    let texts: Vec<u64> = []
     let ahead = note.Ahead { from: start, stop }
     while i < stop {
         let c = text.byte(i)
@@ -75,7 +78,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
                 while end < j && text.byte(end) != '|' && text.byte(end) != '#' { end += 1 }
                 if end < j && text.byte(end) == '|' && text.byte(end - 1) == '\\' { end -= 1 }
                 let (from, to) = trimmed(text, i + 2, end)
-                if from < to { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki }) }
+                if from < to { out.push(LinkAt { name: text[from..to].clone(), from, to, how: .Wiki, start: i, end: j + 2 }) }
                 i = j + 2
                 continue
             }
@@ -84,7 +87,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
         if between && c == '[' && address_below(text, i, stop, mut ahead) is .Some((from, to)) {
             let pointed = text.byte(from - 1) == '<'
             let end = past_title(text, if pointed { to + 1 } else { to }, stop)
-            put_address(text, from, to, if pointed { .Pointed } else { .Address }, mut out)
+            put_address(text, from, to, if pointed { .Pointed } else { .Address }, (i, end), mut out)
             i = end
             continue
         }
@@ -114,21 +117,24 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
                     }
                 }
             }
-            put_address(text, from, to, how, mut out)
+            // Without its last sign on this line, it may reach to the end of the part.
+            let end = if j < stop && text.byte(j) == ')' { j + 1 } else { stop }
+            put_address(text, from, to, how, (texts.pop() ?? start, end), mut out)
             i = j
             continue
         }
+        if c == '[' { texts.push(i) } else if c == ']' && !texts.is_empty() { texts.truncate(texts.len() - 1) }
         i += 1
     }
 }
 
 /// Puts the address at `from..to` among the links when it leads to a file.
-priv fn put_address(text: str, from: u64, to: u64, how: LinkKind, mut out: Vec<LinkAt>) {
+priv fn put_address(text: str, from: u64, to: u64, how: LinkKind, whole: (u64, u64), mut out: Vec<LinkAt>) {
     let .File { target } = aim_of(text[from..to].clone()) else { return }
     if target.name.is_empty() { return }
     let end = from
     while end < to && text.byte(end) != '#' { end += 1 }
-    out.push(LinkAt { name: target.name, from, to: trimmed(text, from, end).1, how })
+    out.push(LinkAt { name: target.name, from, to: trimmed(text, from, end).1, how, start: whole.0, end: whole.1 })
 }
 
 /// Where the address in `[name]: address` stands, when that starts at `at`. It may be on the next line. A footnote is none.

@@ -38,3 +38,13 @@ test "a part of a note that moves elsewhere keeps its links" {
     // The new note takes the short name.
     assert moved_out("see [[a]]", "[[a]]", "a.md") == "[[Sub/a]]"
 }
+
+test "a part of a link moves as it is" {
+    let src = "[this](./a.md) ![[b/c]] [e][d]\n\n[d]: ./a.md \"T\"\n"
+    for part in ["./a.md", "(./a.md)", "this](./a.md)", "[this](./a.md"] { assert moved_out(src, part, "Moved.md") == part }
+    let own = "see [[./a]] x\n\n[d]: ./a.md \"T\"\n"
+    for part in ["./a", "[./a]]", "[[./a]", "d]: ./a.md \"T\"", "[d]: ./a.md", "[d]: ./a.md \"T"] { assert moved_out(own, part, "Moved.md") == part }
+    assert moved_out(own, "[[./a]]", "Moved.md") == "[[a]]" && moved_out(own, "[d]: ./a.md \"T\"", "Moved.md") == "[d]: Sub/a.md \"T\""
+    assert moved_out("[![p](./a.md)](./b/c.md)", "[![p](./a.md)](./b/c.md)", "Moved.md") == "[![p](Sub/a.md)](Sub/b/c.md)"
+    assert moved_out("[![p](./a.md)](./b/c.md)", "![p](./a.md)](./b/c.md)", "Moved.md") == "![p](Sub/a.md)](./b/c.md)"
+}
