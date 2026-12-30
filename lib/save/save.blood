@@ -40,7 +40,17 @@ pub shareable service Notes {
     fn trash_folder(path: str) -> Outcome
     /// Puts text that is about to be thrown away in the backup folder.
     fn keep(path: str, text: str) -> Outcome
+    /// Looks again for a place for what other programs wrote at the last moment of a save and what could not be stored then. Says
+    /// where each one is now. It never goes into a note that is there.
+    fn retry() -> Vec<Late> { [] }
 }
+
+/// Where the text is that another program wrote into the note at `path` at the last moment of a save.
+@derive(Eq, Show)
+pub enum LatePlace { Versions, Beside { path: str }, Nowhere }
+
+@derive(Eq, Show)
+pub struct Late { path: str, at: LatePlace }
 
 /// `root` must be the vault's real path, and `backup` a folder outside it.
 pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.sys.Clock } {
@@ -49,13 +59,21 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
 
     fn write(path: str, base: str, text: str, keep: bool) -> Outcome {
         let held: Vec<Held> = []
-        // What an earlier save could not store comes first. Until then nothing counts as saved.
-        for h in std.sync.Shared.with_mutex<Vec<Held>, Vec<Held>>(state, |mut all: Vec<Held>| std.mem.take(mut all)) { let _ = settle(root, backup, h, mut held) }
-        let done: Outcome = if !held.is_empty() { .Failed { why: HELD_BACK } } else {
-            try { write_note(root, backup, Swap { path: path.clone(), base: base.clone(), text: text.clone(), keep }, mut held)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
-        }
+        let done = try { write_note(root, backup, Swap { path: path.clone(), base: base.clone(), text: text.clone(), keep }, mut held)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
         for h in held { std.sync.Shared.with_mutex<Vec<Held>, ()>(state, |mut all: Vec<Held>| all.push(h.clone())) }
         done
+    }
+    fn retry() -> Vec<Late> {
+        // The lock stays on meanwhile, so that whoever asks at the end sees all that waits.
+        std.sync.Shared.with_mutex<Vec<Held>, Vec<Late>>(state, |mut all: Vec<Held>| {
+            let out: Vec<Late> = []
+            for h in std.mem.take(mut all) {
+                let at = store_late(root, backup, h)
+                if at is .Nowhere { all.push(h.clone()) }
+                out.push(Late { path: h.path.clone(), at })
+            }
+            out
+        })
     }
     fn create(path: str, text: str) -> Outcome {
         try {
@@ -81,6 +99,7 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
                     return .Failed { why: say_why(kind) }
                 }
             }
+            std.sync.Shared.with_mutex<Vec<Held>, ()>(state, |mut all: Vec<Held>| { for h in mut all { if h.path == from { h.path = to.clone() } } })
             // The note has its new name already, so trouble with its old versions is not worth a word.
             try {
                 if is_same("$backup/$from", "$backup/$to") { std.sys.Fs.rename("$backup/$from", "$backup/$to")? }
@@ -90,7 +109,9 @@ pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.
         } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
     }
     fn move_folder(from: str, to: str) -> Outcome {
-        try { shift_folder(root, backup, from, to)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
+        let done = try { shift_folder(root, backup, from, to)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
+        if done.is_done() { std.sync.Shared.with_mutex<Vec<Held>, ()>(state, |mut all: Vec<Held>| { for h in mut all { if h.path.starts_with("$from/") { h.path = "$to${h.path[from.len()..]}" } } }) }
+        done
     }
     fn trash_folder(path: str) -> Outcome {
         try { throw_folder(root, path)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_folder(kind) } }
@@ -281,43 +302,62 @@ fn drop_file(at: str) -> bool needs { std.sys.Fs } {
 /// `text` is to replace `base`; `keep` gives `base` a dated backup.
 priv struct Swap { path: str, base: str, text: str, keep: bool }
 
-/// What another program wrote into the note at `path` at the last moment, and what has no place on any disk yet. With `ours`, the
-/// note says that instead, and may be replaced.
-priv struct Held { path: str, ours: Option<Vec<u8>>, theirs: Vec<u8> }
+/// What another program wrote into the note at `path` at the last moment, and what has no place on any disk yet.
+priv struct Held { path: str, theirs: Vec<u8> }
 
 priv fn let_go(move all: std.sync.Shared<std.sync.Mutex<Vec<Held>>>) { std.sync.Shared.release_mutex<Vec<Held>>(move all) }
 
 priv fn none_held() -> Vec<Held> { [] }
 
-const HELD_BACK: str = "what another program wrote at the same moment cannot be stored. Make room on the disk, and leave the app open"
+/// The older versions of its note, or a new note beside it.
+priv fn store_late(root: str, backup: str, h: Held) -> LatePlace needs { Disk, std.sys.Fs, std.sys.Clock } {
+    if is_kept(backup, h) { return .Versions }
+    let end = ending(h.path) ?? ""
+    let stem = h.path[0..h.path.len() - end.len()].clone()
+    for n in 1..100 {
+        let path = "$stem (from another program${if n == 1 { "" } else { " $n" }})$end"
+        try {
+            let _ = create_file(place_in(root, path)?, h.theirs.view_of())?
+            return .Beside { path }
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => ()
+            std.sys.IoError { .. } => return .Nowhere
+        }
+    }
+    .Nowhere
+}
 
-/// Stores it in the backup folder and in its note. True when it is in the note. In `held` when it is in neither.
-priv fn settle(root: str, backup: str, h: Held, mut held: Vec<Held>) -> bool needs { Disk, std.sys.Fs, std.sys.Clock } {
-    let kept = try {
+/// Right after a save that went over what another program wrote: stores that in the backup folder, and in the note as long as it says
+/// `ours`. True when it is in the note. In `held` when it is in neither.
+priv fn settle(root: str, backup: str, h: Held, ours: [u8], mut held: Vec<Held>) -> bool needs { Disk, std.sys.Fs, std.sys.Clock } {
+    let kept = is_kept(backup, h)
+    let back = false
+    try {
+        let at = real_file(root, h.path)?
+        let spare = spare_name(folder_of(at))
+        defer { let _ = drop_file(spare) }
+        put_bytes(spare, h.theirs.view_of(), .CreateNew)?
+        Disk.keep_extras(at, spare)
+        match take_place(spare, at, ours)? {
+            .Done => { back = true }
+            .No => ()
+            .Over { theirs } => {
+                back = true
+                let more = Held { path: h.path.clone(), theirs }
+                if !is_kept(backup, more) { held.push(move more) }
+            }
+        }
+        sync_folder(folder_of(at))?
+    } catch { std.sys.IoError { .. } => () }
+    if !kept && !back { held.push(h.clone()) }
+    back
+}
+
+priv fn is_kept(backup: str, h: Held) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    try {
         keep_bytes(backup, h.path, h.theirs.view_of())?
         true
     } catch { std.sys.IoError { .. } => false }
-    let back = false
-    if h.ours is .Some(ours) {
-        try {
-            let at = real_file(root, h.path)?
-            let spare = spare_name(folder_of(at))
-            defer { let _ = drop_file(spare) }
-            put_bytes(spare, h.theirs.view_of(), .CreateNew)?
-            Disk.keep_extras(at, spare)
-            match take_place(spare, at, ours.view_of())? {
-                .Done => { back = true }
-                .No => ()
-                .Over { theirs } => {
-                    back = true
-                    let _ = settle(root, backup, Held { path: h.path.clone(), ours: .None, theirs }, mut held)
-                }
-            }
-            sync_folder(folder_of(at))?
-        } catch { std.sys.IoError { .. } => () }
-    }
-    if !kept && !back { held.push(h.clone()) }
-    back
 }
 
 priv fn write_note(root: str, backup: str, swap: Swap, mut held: Vec<Held>) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
@@ -383,8 +423,8 @@ priv fn replace_note(root: str, backup: str, swap: Swap, spare: str, at: str, mu
         }
         .No => ()
         .Over { theirs } => {
-            let back = settle(root, backup, Held { path, ours: .Some(std.bytes.of_str(swap.text).view_of().to_vec()), theirs }, mut held)
-            if !held.is_empty() { return .Failed { why: HELD_BACK } }
+            let back = settle(root, backup, Held { path, theirs }, std.bytes.of_str(swap.text).view_of(), mut held)
+            if !held.is_empty() { return .Failed { why: "what another program wrote at the same moment has no place yet. Make room on the disk, and leave the app open" } }
             // Some later version may be in the note by now.
             if !back && text_at(at)? is .Some(now) && now == swap.text { return .Failed { why: "another program changed it at the same moment. What it wrote is with the older versions" } }
         }

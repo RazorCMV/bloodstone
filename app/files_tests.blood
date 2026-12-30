@@ -74,6 +74,12 @@ test "a property that another program changed while its box is open is not writt
                 assert draft_text(s) == theirs
                 // What was typed stays in the box, which says what the note says now.
                 assert s.ask.on is .Some(.Property { .. }) && s.ask.text == "mine" && s.ask.trouble.contains(if says.is_empty() { "no longer" } else { says })
+                // Presses that came before the warning was on the screen do nothing, also with a letter between them.
+                tell(mut s, .AskEnter)
+                tell(mut s, .AskType { text: "mine" })
+                tell(mut s, .AskEnter)
+                assert draft_text(s) == theirs && s.ask.on is .Some(_) && !s.ask.trouble.is_empty()
+                s.was_shown()
                 tell(mut s, .AskEnter)
                 // The user has seen the new value, so it may be replaced now.
                 if says.is_empty() { assert draft_text(s) == theirs && s.ask.text == "mine" } else { assert s.ask.on is .None && draft_text(s) == theirs.replace(says, "mine") }
@@ -99,9 +105,51 @@ test "after trouble a save is tried again, also when the file says the same by n
     let _ = d.hear(.Some("mine"))
     assert !d.is_dirty() && d.needs_care() && d.take_save(11, false) is .None
     let .Some(again) = d.take_save(10 + RETRY_NS, false) else { assert false }
-    // What had to wait has its place now.
-    d.saved(again, .Changed { theirs: .Some("rival") }, 20 + RETRY_NS)
-    assert d.clash is .Some(c) && c.theirs == .Some("rival")
+    d.saved(again, .Done, 20 + RETRY_NS)
+    assert !d.needs_care()
+}
+
+/// Finds a place for a late change at the second try.
+priv layer Tardy: save.Notes needs { std.sys.Fs } {
+    fn write(_path: str, _base: str, _text: str, _keep: bool) -> save.Outcome { .Done }
+    fn create(_path: str, _text: str) -> save.Outcome { .Done }
+    fn picture(_path: str, _bytes: [u8]) -> save.Outcome { .Done }
+    fn folder(_path: str) -> save.Outcome { .Done }
+    fn rename(_from: str, _to: str) -> save.Outcome { .Done }
+    fn move_folder(_from: str, _to: str) -> save.Outcome { .Done }
+    fn trash(_path: str) -> save.Outcome { .Done }
+    fn trash_folder(_path: str) -> save.Outcome { .Done }
+    fn keep(_path: str, _text: str) -> save.Outcome { .Done }
+    fn retry() -> Vec<save.Late> {
+        let again = on_disk("/tried") is .Some(_)
+        put("/tried", "x")
+        [save.Late { path: "a/n.md", at: if again { .Beside { path: "a/n (from another program).md" } } else { .Nowhere } }]
+    }
+}
+
+test "a late change that waits is tried again by itself, and once more at the end whatever state the notes are in" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, vault.Files.Disk, HalfWide, NoBoard, Tardy } {
+        let s = desk("base")
+        turn(mut s)
+        let jobs = std.sync.Channel.unbounded<SaveJob>()
+        let done = std.sync.Channel.unbounded<SaveAnswer>()
+        scope {
+            let t = fork { write_notes(jobs, done, 1_000_000) }
+            for want in ["cannot be stored", "n (from another program)"] {
+                let a = try { done.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+                s.hear_save(a)
+                assert s.notice.contains(want)
+            }
+            jobs.close()
+            t.join_ok()
+        }
+        jobs.release()
+        done.release()
+        // A note with a conflict takes no saves, but that holds nothing up.
+        let i = s.open_draft() ?? 0
+        s.drafts[i].clash = .Some(Clash { theirs: .Some("newer") })
+        assert s.take_saves(true).is_empty() && s.rescue().any({ l => l.contains("n (from another program)") })
+    }
 }
 
 test "renaming saves first, and keeps the text, the undo and the tabs" {

@@ -163,10 +163,11 @@ test "what another program writes at any step of a save is still there afterward
 }
 
 /// Another program writes into the note just before the rename, and then the disk of the backups is full, or with `both` every disk.
-/// They have room again when `/full` is gone.
+/// They have room again when `/full` is gone, but while there is `/shut` the older versions of `n.md` take nothing.
 priv layer Filling(both: bool): std.sys.Fs needs { std.sys.Fs } {
     fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
         if how is .CreateNew && (both || path.starts_with("/b/")) && std.sys.Fs.exists("/full")? { fail std.sys.io_of(std.os.ENOSPC, path) }
+        if how is .CreateNew && path.starts_with("/b/n.md/") && std.sys.Fs.exists("/shut")? { fail std.sys.io_of(std.os.EACCES, path) }
         std.sys.Fs.open(path, how)?
     }
     fn rename(from: str, to: str) fails { std.sys.IoError } {
@@ -178,23 +179,50 @@ priv layer Filling(both: bool): std.sys.Fs needs { std.sys.Fs } {
     ..
 }
 
-test "a late change of another program is not let go before it has a place, also when a disk is full" {
-    for both in [false, true] {
+test "a late change goes back into its note also when the disk of the backups is full" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        put("/v/n.md", "base")?
+        provide { Plain } { provide { Filling(false) } { provide { Notes.Disk("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) == .Changed { theirs: .Some("rival") }
+        } } }
+        assert says_now("/v/n.md") == "rival" && listed("/v")? == ["n.md"]
+    }
+}
+
+test "a late change that found no place waits, holds up no other save, and never goes into a note" {
+    for shut in [false, true] {
         provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
             put("/v/n.md", "base")?
             put("/v/m.md", "m")?
-            provide { Plain } { provide { Filling(both) } { provide { Notes.On("/v", "/b") } {
-                let first = Notes.write("n.md", "base", "mine", false)
-                if both {
-                    // It is in no file, so nothing is said to be saved, whatever is tried.
-                    assert first is .Failed { .. } && Notes.write("n.md", "base", "mine", false) is .Failed { .. } && Notes.write("m.md", "m", "m2", false) is .Failed { .. }
-                    std.sys.Fs.remove("/full")?
-                    first = Notes.write("n.md", "base", "mine", false)
-                }
-                assert first == .Changed { theirs: .Some("rival") }
+            provide { Plain } { provide { Filling(true) } { provide { Notes.On("/v", "/b") } {
+                assert Notes.write("n.md", "base", "mine", false) is .Failed { why } && why.contains("no place")
+                assert Notes.retry() == [Late { path: "n.md", at: .Nowhere }]
+                if shut { put("/shut", "x")? }
+                std.sys.Fs.remove("/full")?
+                // Another note, and the same one.
+                assert Notes.write("m.md", "m", "m2", false) == .Done && says_now("/v/m.md") == "m2"
+                assert Notes.write("n.md", "base", "mine", false) == .Done && says_now("/v/n.md") == "mine"
+                if shut { put("/v/n (from another program).md", "older")? }
+                let place: LatePlace = if shut { .Beside { path: "n (from another program 2).md" } } else { .Versions }
+                assert Notes.retry() == [Late { path: "n.md", at: place }] && Notes.retry() == []
+                assert says_now("/v/n.md") == "mine"
+                if shut { assert says_now("/v/n (from another program 2).md") == "rival" && says_now("/v/n (from another program).md") == "older" }
+                else { assert [says_now("/b/n.md/${v.name}") for v in versions("/b", "n.md")].contains("rival") && listed("/v")?.len() == 2 }
             } } }
-            assert says_now("/v/n.md") == "rival" && listed("/v")?.len() == 2
         }
+    }
+}
+
+test "a late change that waits goes along when its note or its folder gets a new name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        put("/v/n.md", "base")?
+        std.sys.Fs.make_dir_all("/v/a")?
+        provide { Plain } { provide { Filling(true) } { provide { Notes.On("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) is .Failed { .. }
+            std.sys.Fs.remove("/full")?
+            assert Notes.rename("n.md", "a/k.md").is_done() && Notes.move_folder("a", "c").is_done()
+            assert Notes.retry() == [Late { path: "c/k.md", at: .Versions }]
+        } } }
     }
 }
 
