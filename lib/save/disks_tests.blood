@@ -226,6 +226,62 @@ test "a late change that waits goes along when its note or its folder gets a new
     }
 }
 
+test "older versions that move never replace one that is there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        let at = stamp_of(1_700_000_000)
+        for (path, text) in [("a.md/${at}Z-1.md", "one"), ("a.md/${at}Z-2.md", "two"), ("a.md/newest.md", "three"), ("b.md/${at}Z-1.md", "rival"), ("b.md/newest.md", "last")] {
+            std.sys.Fs.make_dir_all(folder_of("/b/$path"))?
+            put("/b/$path", text)?
+        }
+        move_versions("/b", "a.md", "b.md")?
+        let texts = [says_now("/b/b.md/$name") for name in listed("/b/b.md")?]
+        assert texts.len() == 5
+        for t in ["one", "two", "three", "rival", "last"] { assert texts.contains(t) }
+        assert says_now("/b/b.md/${at}Z-1.md") == "rival" && says_now("/b/b.md/${at}Z-2.md") == "one" && says_now("/b/b.md/${at}Z-3.md") == "two"
+    }
+}
+
+test "the note for a late change has a name that every disk takes" {
+    for letter in ["a", "ü", "語"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+            std.sys.Fs.make_dir_all("/v/d")?
+            put("/full", "x")?
+            let stem = ""
+            while stem.len() + letter.len() <= 247 { stem = "$stem$letter" }
+            provide { Filling(false) } {
+                for _ in 0..2 {
+                    let .Beside { path } = store_late("/v", "/b", Held { path: "d/$stem.md", theirs: std.bytes.of_str("rival").view_of().to_vec() }) else { assert false }
+                    assert path.len() <= 2 + 255 && path.starts_with("d/$letter$letter") && path.ends_with(").md") && says_now("/v/$path") == "rival"
+                }
+            }
+            assert listed("/v/d")?.len() == 2
+        }
+    }
+}
+
+/// While there is `/unsure`, no folder can be synced.
+priv layer Unsynced: std.sys.Fs needs { std.sys.Fs } {
+    fn sync_dir_os(path: std.path.OsPath) fails { std.sys.IoError } {
+        if std.sys.Fs.exists("/unsure")? { fail std.sys.io_of(std.os.EIO, "/v") }
+        std.sys.Fs.sync_dir_os(path)?
+    }
+    ..
+}
+
+test "a late change is stored once, also when the disk does not confirm the new note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.Unknown } {
+        put("/v/n.md", "base")?
+        provide { Plain } { provide { Filling(true) } { provide { Unsynced } { provide { Notes.On("/v", "/b") } {
+            assert Notes.write("n.md", "base", "mine", false) is .Failed { .. }
+            for f in ["/shut", "/unsure"] { put(f, "x")? }
+            std.sys.Fs.remove("/full")?
+            assert Notes.retry() == [Late { path: "n.md", at: .Beside { path: "n (from another program).md" } }]
+            std.sys.Fs.remove("/unsure")?
+            assert Notes.retry() == [] && listed("/v")?.len() == 2
+        } } } }
+    }
+}
+
 test "a new name never replaces what another program puts there at the same time" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         for (act, goal) in [("create", "/v/n.md"), ("rename", "/v/m.md"), ("trash", "/v/.trash/n.md")] {
