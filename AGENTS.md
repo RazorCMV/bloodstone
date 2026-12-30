@@ -78,7 +78,10 @@
 - **Commands:** `app/commands.blood` lists what the palette offers (`--show commands`). Add a new key there as well.
 - **Memory and rest:** `app/memory.blood` makes the C library give large pieces back, and forgets the text of all notes a minute
   after the last search. The window loop waits 250 ms at a time once nothing was drawn for two seconds. `index.Doc` keeps
-  a note once, in small letters; `Doc.text()` puts the large ones back.
+  a note once, in small letters without accents; `Doc.text()` puts back what was changed.
+- **Same letters:** `lib/index/letters.blood` says which letters count as the same. The search uses `plain`, which drops accents; whatever changes
+  text or names a note uses `CASE`, which only joins the two ways of writing a letter. Places in a plain text are not those of the note: `Walk` turns
+  one into the other. `letters_table.blood` comes from Unicode's list.
 - **Keys in panels:** a panel that covers the window holds back all other keys, so call `draw_keys` inside each panel.
   Only one panel is open at a time (`State.close_panels`), and a question (`State.ask`) lies over all of them and gets every key.
   A new panel or shortcut belongs in `app/panel_keys_tests.blood`, which presses all keys over all panels.
@@ -128,7 +131,7 @@
   goes through `app/tasks.blood` (`TasksAct.TurnAt`). Every loop in the evaluator pays from `Spot.left`; `random_tests.blood` checks that with
   random queries. `ways.blood` reads the settings of both plugins. Try `--note Queries.md`.
 - **Obsidian's settings:** `lib/vault/settings.blood` reads `.obsidian/`, and nothing writes there. `lib/note/template.blood` knows the
-  date signs. `State.open_diary` makes daily and weekly notes.
+  date signs, and `note.unknown_sign` names one it cannot fill in: never make a note with such a name. `State.open_diary` makes daily and weekly notes.
 - **Copied pictures:** `Clip` in `app/browser.blood` starts `wl-paste` on a thread of its own, until Blood can do it (its issue 171).
 - **Text in pictures:** `lib/eyes` alone starts the reader: this same program with `--read-pictures` (`app/native/reading_mac.m`), which shuts itself in a sandbox, loads
   Vision or PDFKit only there, and ends when nothing is left to read. `app/sight.blood` asks for it at the first search and puts what it finds below the notes. Files come only
@@ -143,7 +146,7 @@
   `lib/note/task_set.blood` and `app/task_edit.blood` set days and priorities (`--show pickday|newtask`).
 - **Help with writing:** `app/more.blood` joins the small features to the shared files: one message, `Msg.More`, and one field, `State.more`.
   `app/folds.blood` folds sections and lists (kept in the app's state, never in the note), `app/editor/offers.blood` is the menu after `/`, `#`
-  and `[[`, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
+  and `[[`, `app/editor/parts.blood` the headings and blocks after `[[Note#`, `app/aliases.blood` the other names of notes for that list and quick open, `app/stars.blood` the stars and Obsidian's bookmarks, `app/counts.blood` the word count, `app/extract.blood` moves text to a new note.
   `lib/note/footnote.blood` numbers footnotes. `--show folded|folds|slash|hashtags|templates|stars|focus|extract` draws them.
 - **Versions:** `lib/save/versions.blood` lists what `lib/save` kept and says what is let go (`to_drop`), by the number in a name, never by the clock; `repo.past` and `repo.text_at` only read git.
   `app/versions.blood` asks both on a thread of its own and restores through the draft; `app/versions_panel.blood` draws. Call
