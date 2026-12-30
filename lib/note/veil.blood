@@ -287,6 +287,7 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
         }
         let i = at
         let link: u64 = 0
+        let stop: u64 = 0
         // Until the line ends. Code and remarks may reach over its end.
         while i < src.len() && src.byte(i) != '\n' {
             let c = src.byte(i)
@@ -302,7 +303,7 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             let end: Option<u64> = .None
             if c == '%' && run_here(src, i) >= 2 {
                 let n = run_here(src, i)
-                let stop = line_around(src, i).1
+                if i >= stop { stop = line_around(src, i).1 }
                 let more = src.find_byte_from(i + n, |c: u8| c == '%') ?? stop
                 if own && more >= stop { end = shut(src, i, n, l.end_of(src, i), strict) } else {
                     end = match next_of(src[0..stop], "%%", i + 3) { .Some(e) => .Some(e + 2), .None => .None }

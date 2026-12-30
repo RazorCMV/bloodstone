@@ -176,11 +176,23 @@ priv fn is_closed(t: Text, urls: Vec<(u64, u64)>, at: u64) -> bool {
     false
 }
 
+/// The first mark that ends behind `at`. A long paragraph has many, so they are not all looked at.
+fn Text.mark_from(t: Text, at: u64) -> u64 {
+    let (lo, hi) = (0u64, t.marks.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.marks[mid].end <= at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
 /// Copies `t.plain[from..to]` with its marks.
 fn copy_part(mut b: Builder, t: Text, from: u64, to: u64) {
     let at = from
-    for m in t.marks {
-        if m.end <= at || m.start >= to { continue }
+    for k in t.mark_from(from)..t.marks.len() {
+        let m = t.marks.get_view(k) ?? break
+        if m.start >= to { break }
+        if m.end <= at { continue }
         let start = std.num.max(m.start, at)
         let end = std.num.min(m.end, to)
         b.add_as(t.plain[at..std.num.max(start, at)], Style {}, .None)

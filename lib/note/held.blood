@@ -132,8 +132,8 @@ priv fn put_back(t: Text, held: Vec<Held>) -> Text {
 
 /// How the letter at `at` looks, and where it leads.
 priv fn look_at(t: Text, at: u64) -> (Style, Link) {
-    for m in t.marks { if m.start <= at && at < m.end { return (m.style, m.link.clone()) } }
-    (Style {}, .None)
+    let k = t.mark_from(at)
+    if k < t.marks.len() && t.marks[k].start <= at { (t.marks[k].style, t.marks[k].link.clone()) } else { (Style {}, .None) }
 }
 
 /// A row of `*`. `strict` is what CommonMark lets it do, and `loose` what Obsidian lets it do as well.
