@@ -1,0 +1,69 @@
+/// The order of names, as people sort them.
+namespace index
+
+/// The plain letters for the signs from U+00E0 to U+017F, one for each. A dot stands for a sign that is no such letter.
+const PLAIN: str = "aaaaaaaceeeeiiiidnooooo.ouuuuy.yaaaaaaccccccccddddeeeeeeeeeegggggggghhhhiiiiiiiiiiiijjkkkllllllllllnnnnnnnnnoooooooorrrrrrssssssssttttttuuuuuuuuuuuuwwyyyzzzzzzs"
+
+/// The letter without its accent, or nothing when it has none that is known here.
+priv fn plain_letter(c: u32) -> Option<u8> {
+    if c == 0xdf { return .Some('s') }
+    if c >= 0xe0 && c <= 0x17f {
+        let p = PLAIN.byte((c - 0xe0).to_u64())
+        return if p == '.' { .None } else { .Some(p) }
+    }
+    if c == 0x1a1 || (c >= 0x1ecc && c <= 0x1ee3) { return .Some('o') }
+    if c == 0x1b0 || (c >= 0x1ee4 && c <= 0x1ef1) { return .Some('u') }
+    if c == 0x219 { return .Some('s') }
+    if c == 0x21b { return .Some('t') }
+    if c >= 0x1ea0 && c <= 0x1eb7 { return .Some('a') }
+    if c >= 0x1eb8 && c <= 0x1ec7 { return .Some('e') }
+    if c >= 0x1ec8 && c <= 0x1ecb { return .Some('i') }
+    if c >= 0x1ef2 && c <= 0x1ef9 { return .Some('y') }
+    .None
+}
+
+/// A name made ready to be compared often. `plain` has no accents.
+pub struct NameKey { plain: str, low: str }
+
+pub fn name_key(name: str) -> NameKey {
+    let low = std.text.lower(name)
+    let plain = ""
+    for c in low.chars() {
+        // A Mac may write an accent as a sign of its own behind the letter.
+        if c >= 0x300 && c <= 0x36f { continue }
+        if plain_letter(c) is .Some(p) && p < 128 { plain.push_byte(p) } else { plain.push_char(c) }
+    }
+    NameKey { plain, low }
+}
+
+/// Without capitals, and numbers by their size. Accents count only when all else is the same.
+pub fn NameKey.order(a: NameKey, b: NameKey) -> std.Ordering {
+    let o = by_parts(a.plain, b.plain)
+    if o is .Equal { by_parts(a.low, b.low) } else { o }
+}
+
+pub fn by_name(a: str, b: str) -> std.Ordering { name_key(a).order(name_key(b)) }
+
+/// Compares byte by byte, but digits that stand together as one number.
+priv fn by_parts(x: str, y: str) -> std.Ordering {
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < x.len() && k < y.len() {
+        let (c, d) = (x.byte(i), y.byte(k))
+        if std.text.is_ascii_digit(c) && std.text.is_ascii_digit(d) {
+            while i < x.len() && x.byte(i) == '0' { i += 1 }
+            while k < y.len() && y.byte(k) == '0' { k += 1 }
+            let (from, start) = (i, k)
+            while i < x.len() && std.text.is_ascii_digit(x.byte(i)) { i += 1 }
+            while k < y.len() && std.text.is_ascii_digit(y.byte(k)) { k += 1 }
+            if i - from != k - start { return if i - from < k - start { .Less } else { .Greater } }
+            let order = std.text.cmp(x[from..i], y[start..k])
+            if order != .Equal { return order }
+            continue
+        }
+        if c != d { return if c < d { .Less } else { .Greater } }
+        i += 1
+        k += 1
+    }
+    std.Ord.cmp(x.len() - i, y.len() - k)
+}

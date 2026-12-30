@@ -253,31 +253,6 @@ pub fn number_of(text: str) -> Option<f64> {
 
 priv fn by_size(a: i64, b: i64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
-/// Compares text as people sort names: without capitals, and numbers in it by their size.
-pub fn by_name(a: str, b: str) -> std.Ordering {
-    let (x, y) = (std.text.lower(a), std.text.lower(b))
-    let i: u64 = 0
-    let k: u64 = 0
-    while i < x.len() && k < y.len() {
-        let (c, d) = (x.byte(i), y.byte(k))
-        if std.text.is_ascii_digit(c) && std.text.is_ascii_digit(d) {
-            while i < x.len() && x.byte(i) == '0' { i += 1 }
-            while k < y.len() && y.byte(k) == '0' { k += 1 }
-            let (from, start) = (i, k)
-            while i < x.len() && std.text.is_ascii_digit(x.byte(i)) { i += 1 }
-            while k < y.len() && std.text.is_ascii_digit(y.byte(k)) { k += 1 }
-            if i - from != k - start { return if i - from < k - start { .Less } else { .Greater } }
-            let order = std.text.cmp(x[from..i], y[start..k])
-            if order != .Equal { return order }
-            continue
-        }
-        if c != d { return if c < d { .Less } else { .Greater } }
-        i += 1
-        k += 1
-    }
-    by_size((x.len() - i).to_i64(), (y.len() - k).to_i64())
-}
-
 /// Which of two values comes first, when they can be compared at all.
 pub fn World.order(w: World, a: Value, b: Value) -> Option<std.Ordering> {
     match (a, b) {
@@ -289,7 +264,7 @@ pub fn World.order(w: World, a: Value, b: Value) -> Option<std.Ordering> {
         (_, .Span { span }) => match a.as_span() { .Some(m) => .Some(by_size(m.size(), span.size())), .None => .None }
         (.Num { n }, .Text { text }) => match number_of(text) { .Some(m) => w.order(a, .Num { n: m }), .None => .None }
         (.Text { text }, .Num { n }) => match number_of(text) { .Some(m) => w.order(.Num { n: m }, b), .None => .None }
-        (.Text { .. } | .Link { .. } | .Web { .. } | .File { .. }, .Text { .. } | .Link { .. } | .Web { .. } | .File { .. }) => .Some(by_name(w.text(a), w.text(b)))
+        (.Text { .. } | .Link { .. } | .Web { .. } | .File { .. }, .Text { .. } | .Link { .. } | .Web { .. } | .File { .. }) => .Some(index.by_name(w.text(a), w.text(b)))
         _ => .None
     }
 }
@@ -298,7 +273,7 @@ pub fn World.order(w: World, a: Value, b: Value) -> Option<std.Ordering> {
 pub fn World.sorted(w: World, a: Value, b: Value, down: bool) -> std.Ordering {
     let (x, y) = (a.rank(), b.rank())
     if x != y { return if x < y { .Less } else { .Greater } }
-    let o = if a is .List { .. } { by_name(w.text(a), w.text(b)) } else { w.order(a, b) ?? by_name(w.text(a), w.text(b)) }
+    let o = if a is .List { .. } { index.by_name(w.text(a), w.text(b)) } else { w.order(a, b) ?? index.by_name(w.text(a), w.text(b)) }
     if !down { return o }
     match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal }
 }

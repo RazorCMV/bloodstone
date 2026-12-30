@@ -67,13 +67,13 @@ priv fn stays_inside(root: str, path: str) -> bool needs { Files } {
     real.starts_with("$home/")
 }
 
-priv struct Found { key: str, entry: Entry }
+priv struct Found { key: index.NameKey, entry: Entry }
 
 priv fn before(a: Found, b: Found) -> std.Ordering {
     if (a.entry.kind is .Folder) != (b.entry.kind is .Folder) {
         return if a.entry.kind is .Folder { std.Ordering.Less } else { std.Ordering.Greater }
     }
-    let by_key = std.Ord.cmp(a.key, b.key)
+    let by_key = a.key.order(b.key)
     if by_key is .Equal { std.Ord.cmp(a.entry.name, b.entry.name) } else { by_key }
 }
 
@@ -113,7 +113,7 @@ priv fn add_folder(root: str, dir: str, depth: u64, mut all: Listing) needs { Fi
             .Other => continue
         }
         let name = if kind is .Folder { e.name.clone() } else { stem(e.name) }
-        found.push(Found { key: std.text.lower(name), entry: Entry { path, name, kind, depth } })
+        found.push(Found { key: index.name_key(name), entry: Entry { path, name, kind, depth } })
     }
     found.sort_by { a, b => before(a, b) }
     for f in move found {

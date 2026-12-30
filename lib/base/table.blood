@@ -78,7 +78,7 @@ pub fn World.table(w: World, b: Base, v: View, this: u64) -> Table {
             let o = w.sorted(x.2[i], y.2[i], v.sort[i].1)
             if o != .Equal { return o }
         }
-        let o = by_name(bare_name(w.files[x.0.file].path), bare_name(w.files[y.0.file].path))
+        let o = index.by_name(bare_name(w.files[x.0.file].path), bare_name(w.files[y.0.file].path))
         if o != .Equal { o } else { std.text.cmp(w.files[x.0.file].path, w.files[y.0.file].path) }
     }
     t.found = keyed.len()

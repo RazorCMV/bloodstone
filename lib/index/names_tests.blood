@@ -1,0 +1,15 @@
+namespace index
+
+test "names are sorted like people do it, in any language with Latin letters" {
+    let all: Vec<str> = ["Zebra", "Șantier", "Note 10", "Écran", "sand", "Note 2", "Tar", "ecran", "10. End", "2. Start", "Ștefan", "Żaba"]
+    all.sort_by() { a, b => by_name(a, b) }
+    assert all == ["2. Start", "10. End", "ecran", "Écran", "Note 2", "Note 10", "sand", "Șantier", "Ștefan", "Tar", "Żaba", "Zebra"]
+}
+
+test "an accent of its own is sorted like the letter that has it" {
+    assert by_name("S\u{326}antier", "Tar") is .Less && by_name("S\u{326}antier", "Sand") is .Greater
+    assert by_name("Fata", "Față") is .Less && by_name("Note 02", "note 2") is .Equal
+    // Other scripts keep the order of their letters.
+    assert by_name("Zebra", "私") is .Less && by_name("α", "β") is .Less
+    assert PLAIN.len() == 0x17f - 0xe0 + 1
+}

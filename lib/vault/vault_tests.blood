@@ -16,6 +16,13 @@ test "folders come first, then names, ignoring case, and hidden or other files a
     }
 }
 
+test "numbers in names count by their size, and accents do not move a name to the end" {
+    provide { std.sys.MemFs, Files.Disk } {
+        for p in ["/v/Note 10.md", "/v/Note 2.md", "/v/Zebra.md", "/v/Șantier.md", "/v/Écran.md", "/v/10. b/x.md", "/v/2. a/x.md"] { put(p)? }
+        assert shown(list_all("/v")) == ["0 2. a", "1 2. a/x.md", "0 10. b", "1 10. b/x.md", "0 Écran.md", "0 Note 2.md", "0 Note 10.md", "0 Șantier.md", "0 Zebra.md"]
+    }
+}
+
 test "a link that leaves the vault is not followed" {
     provide { std.sys.MemFs, Files.Disk } {
         put("/v/a.md")?
