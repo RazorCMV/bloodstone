@@ -234,14 +234,15 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     own.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
     let led = index.apply(src, own)
     let body = led[note.front_end(led)..].clone()
-    let first: u64 = 0
+    // The sign that some programs put at the very start of a file has no place further down.
+    let first: u64 = if body.starts_with("\u{feff}") { 3 } else { 0 }
     while first < body.len() && (body.byte(first) == '\n' || body.byte(first) == '\r') { first += 1 }
     body = body[first..].clone()
     while body.ends_with("\n") || body.ends_with("\r") { body = body[0..body.len() - 1].clone() }
     let edits = m.edits(there, to, to)
     let top = note.join_props(led, index.apply(there, edits))
     if top is .Some(j) && j.more {
-        let end = note.front_end(there)
+        let end = std.num.max(note.front_end(there), if there.starts_with("\u{feff}") { 3u64 } else { 0u64 })
         let below = [e.clone() for e in edits if e.from >= end]
         edits = [index.Edit { from: 0, to: end, text: j.front.clone() }]
         edits.append_move(move below)

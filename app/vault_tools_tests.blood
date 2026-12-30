@@ -215,6 +215,13 @@ test "a merged note brings its properties and its own footnotes along" {
             assert text == "---\nk: 1\n---\n"
             let (asked, text, _) = merged("A", "---\nk: 1\n---\n")
             assert text == "---\nk: 1\n---\nA\n" && !asked.contains("properties")
+            // The sign that some programs put at the very start of a file stays there, and only there.
+            let (_, text, _) = merged("\u{feff}---\nk: 1\n---\nA", "\u{feff}# B [[A]]\n")
+            assert text == "\u{feff}---\nk: 1\n---\n# B [[B]]\n\nA\n"
+            let (_, text, _) = merged("\u{feff}A", "\u{feff}B\r\n")
+            assert text == "\u{feff}B\r\n\r\nA\r\n"
+            let (_, text, _) = merged("\u{feff}A", "B")
+            assert text == "B\n\nA\n"
         }
     }
 }
