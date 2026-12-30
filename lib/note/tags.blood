@@ -127,7 +127,7 @@ pub fn rename_tag(src: str, old: str, new: str) -> (Vec<Patch>, bool) {
     let out: Vec<Patch> = []
     let clean = true
     for p in read_props(src, front) {
-        if p.name != "tags" && p.name != "tag" { continue }
+        if !holds_tags(p.name) { continue }
         if p.value is .Raw { text } {
             if std.text.lower(text).contains(std.text.lower(old)) { clean = false }
             continue

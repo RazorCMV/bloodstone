@@ -60,6 +60,10 @@ test "tags are found in the properties and in the text" {
     assert tags_of("#1 #a/b x#no\n```\n#code\n```\n(#also)", 0) == ["a/b"]
 }
 
+test "the name of the property for tags may have capitals" {
+    for src in ["---\nTags: [a, b]\n---\n", "---\nTAGS: a, b\n---\n", "---\nTag:\n  - a\n  - b\n---\n"] { assert tags_of(src, front_end(src)) == ["a", "b"] }
+}
+
 priv fn patched(src: str, p: Patch) -> str { "${src[0..p.from]}${p.text}${src[p.to..src.len()]}" }
 
 priv fn added(src: str, name: str, text: str) -> str { match add_prop(src, front_end(src), name, text) { .Ok(p) => patched(src, p), .Err(why) => why } }
@@ -67,6 +71,7 @@ priv fn added(src: str, name: str, text: str) -> str { match add_prop(src, front
 test "a property is added as the last line, and nothing else changes" {
     assert added("---\na: 1 # one\n\n---\n# T", "status", "seed") == "---\na: 1 # one\n\nstatus: seed\n---\n# T"
     assert added("# T\n", "tags", "x, y z") == "---\ntags: [x, y z]\n---\n# T\n"
+    assert added("", "Tags", "x, y") == "---\nTags: [x, y]\n---\n"
     assert added("", "done", "true") == "---\ndone: true\n---\n"
     assert added("a\r\nb", "say", "yes: no") == "---\r\nsay: \"yes: no\"\r\n---\r\na\r\nb"
     assert added("\u{feff}x", "d", "2026-12-25") == "\u{feff}---\nd: 2026-12-25\n---\nx"

@@ -236,7 +236,16 @@ pub fn Prop.write(p: Prop, src: str, text: str) -> Result<str, str> {
 pub struct Patch { from: u64, to: u64, text: str }
 
 /// Names whose value is always a list, as Obsidian wants it.
-priv fn is_list_name(name: str) -> bool { name == "tags" || name == "aliases" || name == "cssclasses" }
+priv fn is_list_name(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low == "tags" || low == "aliases" || low == "cssclasses"
+}
+
+/// Whether a property holds the note's tags. As in Obsidian, capitals do not matter.
+fn holds_tags(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    low == "tags" || low == "tag"
+}
 
 /// Adds the property `name` as the last one, or says why it cannot be added. A note without properties gets a block for them.
 pub fn add_prop(src: str, front: u64, name: str, text: str) -> Result<Patch, str> {
@@ -297,7 +306,7 @@ pub fn Value.may_change(v: Value) -> bool {
 pub fn tags_of(src: str, front: u64) -> Vec<str> {
     let out: Vec<str> = []
     for p in read_props(src, front) {
-        if p.name != "tags" && p.name != "tag" { continue }
+        if !holds_tags(p.name) { continue }
         match p.value {
             .List { items } => { for t in items { out.push(t.strip_prefix("#") ?? t.clone()) } }
             .Text { text } => { for t in text.replace(",", " ").split(" ") { if !t.is_empty() { out.push(t.strip_prefix("#") ?? t.clone()) } } }
