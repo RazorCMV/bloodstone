@@ -32,7 +32,7 @@ priv fn is_date(s: view str) -> bool {
 }
 
 /// Whether text can stand without quotes and still mean itself. Strict on purpose: quotes never hurt.
-priv fn is_bare(s: view str) -> bool { is_plain(s) && (!s.starts_with("-") || is_loaded(s)) && !has_hidden(s) }
+fn is_bare(s: view str) -> bool { is_plain(s) && (!s.starts_with("-") || is_loaded(s)) && !has_hidden(s) }
 
 /// Whether text without quotes is one simple value.
 priv fn is_plain(s: view str) -> bool {
@@ -105,7 +105,7 @@ priv fn value_end(line: view str) -> u64 {
 }
 
 /// One item of a list: where its value stands, and what it says.
-struct Item { from: u64, to: u64, text: str }
+struct Item { from: u64, to: u64, text: str, nothing: bool = false }
 
 /// The items of `[a, "b, c"]`.
 fn flow_items(s: view str) -> Option<Vec<Item>> {

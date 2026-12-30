@@ -20,7 +20,7 @@ priv fn hex_at(s: view str, at: u64, n: u64) -> Option<u32> {
 }
 
 /// What the backslash at `at` and the signs behind it stand for, and where they end.
-priv fn escape_at(s: view str, at: u64) -> Option<(u32, u64)> {
+pub fn escape_at(s: view str, at: u64) -> Option<(u32, u64)> {
     if at + 1 >= s.len() { return .None }
     let c = s.byte(at + 1)
     for (sign, code) in SHORT { if sign == c { return .Some((code, at + 2)) } }

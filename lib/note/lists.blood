@@ -49,18 +49,17 @@ priv fn plain_word(s: view str, at: u64, in_brackets: bool) -> Option<u64> {
     .Some(at + s[at..i].trim_end_view().len())
 }
 
-/// The word at `at` with or without quotes, unless it stands for nothing.
-priv fn word_at(s: view str, at: u64, in_brackets: bool) -> Option<(Item, bool)> {
+/// The word at `at` with or without quotes. It may stand for nothing.
+priv fn word_at(s: view str, at: u64, in_brackets: bool) -> Option<Item> {
     if s.byte(at) == '"' || s.byte(at) == '\'' {
         let to = past_quote(s, at) ?? return .None
         let text = scalar(s[at..to]) ?? return .None
-        let some = !text.is_empty()
-        return .Some((Item { from: at, to, text }, some))
+        return .Some(Item { from: at, to, text })
     }
     let to = plain_word(s, at, in_brackets) ?? return .None
     let text = s[at..to].clone()
-    let some = text != "~" && std.text.ascii_lower_str(text) != "null"
-    .Some((Item { from: at, to, text }, some))
+    let nothing = text == "~" || std.text.ascii_lower_str(text) == "null"
+    .Some(Item { from: at, to, text, nothing })
 }
 
 /// The items of the list whose `[` is at `at`, and where it ends.
@@ -75,11 +74,11 @@ fn bracket_items(s: view str, at: u64) -> Option<(Vec<Item>, u64)> {
             i += 1
             continue
         }
-        let (item, some) = word_at(s, i, true) ?? return .None
+        let item = word_at(s, i, true) ?? return .None
         i = past_gaps(s, item.to)
         // A word that goes on in the next line ends here as well.
         if i >= s.len() || (s.byte(i) != ',' && s.byte(i) != ']') { return .None }
-        if some { out.push(item) }
+        out.push(item)
     }
 }
 
@@ -98,12 +97,13 @@ priv fn dash_items(s: view str, at: u64) -> Option<Vec<Item>> {
             deep = .Some(i - start)
         }
         i += 1
+        let item = Item { from: i, to: i, text: "", nothing: true }
         while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
         if i < s.len() && !is_blank_sign(s.byte(i)) && s.byte(i) != '#' {
-            let (item, some) = word_at(s, i, false) ?? return .None
+            item = word_at(s, i, false) ?? return .None
             i = item.to
-            if some { out.push(item) }
         }
+        out.push(item)
         // Behind it stands only a comment.
         let next = past_gaps(s, i)
         if next < s.len() && !s[i..next].contains("\n") { return .None }
@@ -112,7 +112,7 @@ priv fn dash_items(s: view str, at: u64) -> Option<Vec<Item>> {
     .Some(move out)
 }
 
-/// The items of a value, or its only word.
+/// The items of a value, or its only word, with those that say nothing.
 priv fn loose_items(s: view str) -> Option<Vec<Item>> {
     let at = past_gaps(s, 0)
     if at >= s.len() { return .Some([]) }
@@ -121,16 +121,16 @@ priv fn loose_items(s: view str) -> Option<Vec<Item>> {
         return if past_gaps(s, end) == s.len() { .Some(items) } else { .None }
     }
     if s.byte(at) == '-' && (at + 1 == s.len() || is_blank_sign(s.byte(at + 1))) { return dash_items(s, at) }
-    let (item, some) = word_at(s, at, false) ?? return .None
+    let item = word_at(s, at, false) ?? return .None
     if past_gaps(s, item.to) != s.len() { return .None }
-    .Some(if some { [item] } else { [] })
+    .Some([item])
 }
 
 /// The items of a list, also of one that cannot be changed here. Nothing when it is no list of words.
 pub fn Value.items(v: Value) -> Option<Vec<str>> {
     match v {
         .List { items } => .Some(items.clone())
-        .Raw { text } => match loose_items(text) { .Some(all) => .Some([i.text.clone() for i in all]), .None => .None }
+        .Raw { text } => match loose_items(text) { .Some(all) => .Some([i.text.clone() for i in all if !i.nothing && !i.text.is_empty()]), .None => .None }
         _ => .None
     }
 }
@@ -144,7 +144,7 @@ fn Prop.places(p: Prop, src: str) -> Option<Vec<Item>> {
         _ => .None
     }
     let .Some(some) = all else { return .None }
-    .Some([Item { from: p.start + i.from, to: p.start + i.to, text: i.text.clone() } for i in some])
+    .Some([Item { from: p.start + i.from, to: p.start + i.to, text: i.text.clone() } for i in some if !i.nothing && !i.text.is_empty()])
 }
 
 /// Whether a property is called `one`, or the same with `more` at its end. Large and small letters do not matter, as in Obsidian.
@@ -154,3 +154,19 @@ pub fn is_called(name: str, one: str, more: str) -> bool {
 }
 
 pub fn is_tags(name: str) -> bool { is_called(name, "tag", "s") }
+
+/// The list in one line and without comments, for a reader of YAML that needs it so. Each item is what it was, also one that says nothing.
+pub fn Prop.in_one_line(p: Prop, src: str) -> Option<str> {
+    let s = src[p.start..p.end]
+    let at = past_gaps(s, 0)
+    if at >= s.len() || (s.byte(at) != '[' && s.byte(at) != '-') { return .None }
+    let all = loose_items(s) ?? return .None
+    let out: Vec<str> = []
+    for i in all {
+        let raw = s[i.from..i.to].clone()
+        // Between brackets some signs need quotes.
+        let shut = is_quoted(raw) || std.bytes.of_str(raw).find_index({ c => c == ',' || c == '[' || c == ']' || c == '{' || c == '}' }) is .None
+        out.push(if i.nothing { "null" } else if shut { raw } else { written(i.text, "\"", true) })
+    }
+    .Some("[${std.text.join(out, ", ")}]")
+}

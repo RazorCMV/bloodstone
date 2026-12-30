@@ -150,6 +150,9 @@ priv fn renamed(text: str, old: str, new: str) -> Option<str> {
 
 priv fn place_of(raw: str, text: str) -> Option<u64> { try { .Some(raw.find(text)?) } catch { std.NotFound { .. } => .None } }
 
+/// Whether `text` in place of the value `raw` is still text: in quotes, or because it looks like nothing else.
+priv fn stays_text(text: str, raw: str) -> bool { if is_quoted(raw) { !has_hidden(text) } else { is_bare(text) && !is_loaded(text) } }
+
 /// The changes in the value of `tags`. Only the names change, unless one would then stand there twice.
 priv fn in_value(src: str, p: Prop, old: str, new: str) -> Vec<Patch> {
     let out: Vec<Patch> = []
@@ -169,8 +172,8 @@ priv fn in_value(src: str, p: Prop, old: str, new: str) -> Vec<Patch> {
             if i < text.len() { fresh.push(text[i..i + 1]) }
             i += 1
         }
-        if own is .Some(_) || fresh == text { return out }
-        return [Patch { from: p.start, to: p.end, text: written(fresh, raw, false) }]
+        if fresh == text || (own is .Some(_) && stays_text(fresh, raw)) { return out }
+        return [Patch { from: p.start, to: p.end, text: written(fresh, if is_quoted(raw) { raw } else { "\"" }, false) }]
     }
     let all = p.places(src) ?? return out
     let names: Vec<str> = []
@@ -181,8 +184,7 @@ priv fn in_value(src: str, p: Prop, old: str, new: str) -> Vec<Patch> {
             now = name
             let raw = src[item.from..item.to].clone()
             let inner = place_of(raw, item.text)
-            // Without quotes the new name could be a number.
-            out.push(if inner is .Some(at) && (is_quoted(raw) || !is_loaded(now)) { Patch { from: item.from + at, to: item.from + at + item.text.len(), text: now.clone() } }
+            out.push(if inner is .Some(at) && stays_text(now, raw) { Patch { from: item.from + at, to: item.from + at + item.text.len(), text: now.clone() } }
                 else { Patch { from: item.from, to: item.to, text: written(now, if is_quoted(raw) { raw } else { "\"" }, true) } })
         }
         let bare = now.strip_prefix("#") ?? now.clone()
@@ -190,7 +192,16 @@ priv fn in_value(src: str, p: Prop, old: str, new: str) -> Vec<Patch> {
     }
     if out.is_empty() || !twice || !p.value.may_change() { return out }
     let .List { .. } = p.value else { return out }
-    if p.write(src, std.text.join(names, ", ")) is .Ok(text) { return [Patch { from: p.start, to: p.end, text }] }
+    // First the names, then those that are there twice go. The rest keep their bytes.
+    let (now, at) = ("", 0u64)
+    for one in out {
+        now.push(src[at..one.from])
+        now.push(one.text)
+        at = one.to
+    }
+    now.push(src[at..])
+    let q = read_props(now, front_end(now)).find({ q => q.start == p.start }) ?? return out
+    if q.write(now, std.text.join(names, ", ")) is .Ok(text) { return [Patch { from: p.start, to: p.end, text }] }
     out
 }
 

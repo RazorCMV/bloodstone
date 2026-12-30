@@ -157,3 +157,45 @@ test "whatever the properties say, a renamed tag reads back as the new one, and 
     }
     assert whole > 500 && moved > 50
 }
+
+/// Every way to write a list or a word with the tag `work` in it.
+const HOLDERS: [str; 14] = [
+    " [work]", " [x, work, y]", "\n  - work", "\n- x\n- work\n- y", " [x, # why\n  work,\n]", "\n  - work # keep\n  -", " work", " work, x", " x work", " \"work\"", " ['work', x]", "\n  - \"w\\u006frk\"", " \"w\\u006frk\"", " [work, job, work]"
+]
+
+/// Whether the values of the tags are text for YAML.
+priv fn are_text(src: str) -> bool {
+    for p in read_props(src, front_end(src)) {
+        let raws: Vec<str> = if p.places(src) is .Some(all) { [src[i.from..i.to].clone() for i in all] } else { [src[p.start..p.end].clone()] }
+        for raw in raws { if !is_quoted(raw) && (!is_bare(raw) || is_loaded(raw)) { return false } }
+        if p.value is .YesNo { .. } | .Date { .. } { return false }
+    }
+    true
+}
+
+test "whatever a tag is called, it is written as text" {
+    let names: Vec<str> = ["1é", "-", "--", "-x", "-5-", "null", "NULL", "true", "False", "yes", "on", "1e3", "0x1F", "1_000_", "2026-12-30", "-/x", "é\u{85}", "job", "1/2"]
+    let parts = ["-", "_", "/", "1", "0", "e", "x", "é", "日", "😀", "null", "true", "no", "-1"]
+    let seed: u64 = 11
+    for _ in 0..1500 {
+        let name = ""
+        for _ in 0..1 + seed / 65536 % 4 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            name.push(parts[seed / 65536 % parts.len()])
+        }
+        if name != "x" && tag_from(name) is .Ok(_) { names.push(name) }
+    }
+    assert names.len() > 700
+    for name in names { for l in HOLDERS {
+        let src = "---\ntags:$l\nz: x\n---\n"
+        let (all, clean) = rename_tag(src, "work", name)
+        let now = done(src, all)
+        let want: Vec<str> = []
+        for t in tags_of(src, front_end(src)) { want.push(if t == "work" { name.clone() } else { t.clone() }) }
+        if l.contains("job") {
+            want = [name.clone()]
+            if name != "job" { want.push("job") }
+        }
+        if !clean || tags_of(now, front_end(now)) != want || !are_text(now) || keys_of(now) != ["tags", "z"] { assert "$name:$now" == "" }
+    } }
+}
