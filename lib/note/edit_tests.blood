@@ -159,3 +159,58 @@ test "tabs are shown as spaces and keep their place" {
     assert shown == "    x" && places == [10, 10, 10, 10, 11, 12]
     assert find_in_text(places, 10) == 0 && find_in_text(places, 11) == 4 && find_in_text(places, 12) == 5
 }
+
+const TYPED: [str; 34] = [
+    "word", "two words", "é", " ", " ", "**bold** ", " *it*", "~~out~~ ", "==mark== ", " `code` ", "[a](https://b.org)", "[[note]]", "[[note|label]]", "[![](https://b.org/c.svg)](https://a.org)", "[![pic](https://b.org/c.svg)](https://a.org)", "%%not%%", "<!-- not -->"
+    "\n\n", "\n\n", "\n\n# ", "\n\n## Head ^name\n\n", "\n\n## Head ##\n\n", "\n\nHead\n===\n\n", "\n\nwords ^name\n\n", "\n\n- item\n- item ^name\n\n", "\n\n- [ ] task\n\n", "\n\n> quote\n\n", "\n\n> [!note] Title\n> in\n\n", "\n\n%%\nnot\n%%\n\n"
+    "\n\n```go\ncode\n```\n\n", "\n\n| a | b |\n|---|---|\n| 1 | **2** |\n\n", "\n", "x", "."
+]
+
+/// The texts of a note, each cell of a table on its own.
+priv fn texts_of(n: Note) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in n.blocks { if b.cells.is_empty() { out.push(b.text.plain.clone()) } else { for c in b.cells { out.push(c.plain.clone()) } } }
+    out
+}
+
+test "what is typed at a place on show changes only the words there" (seed: u64) {
+    let d = Dice { state: seed + 12000 }
+    let bad: Vec<str> = []
+    for _ in 0..60 {
+        let src = ""
+        for _ in 0..d.below(7) + 1 { src.push(TYPED[d.below(34)]) }
+        let n = read(src)
+        let texts = texts_of(n)
+        let k: u64 = 0
+        for b in n.blocks {
+            for c in 0..std.num.max(b.cells.len(), 1) {
+                let at = b.trace(src, c)
+                let plain = texts[k].clone()
+                k += 1
+                if b.is_veiled() || plain.is_empty() { continue }
+                for p in 0..=plain.len() {
+                    if !plain.is_char_boundary(p) { continue }
+                    // Blanks and remarks in front of a line break are not on show, and the break stands behind them.
+                    if p < plain.len() && plain.byte(p) == '\n' && at[p] > 0 && (is_blank(src.byte(at[p] - 1)) || has(src, at[p] - 1, "%") || has(src, at[p] - 1, ">")) { continue }
+                    let next = "${src[0..at[p]]}q${src[at[p]..src.len()]}"
+                    let want = texts.clone()
+                    want[k - 1] = "${plain[0..p]}q${plain[p..plain.len()]}"
+                    let got = texts_of(read(next))
+                    if got != want { bad.push("${src.replace("\n", "/")} @$p/${at[p]} $plain") }
+                }
+            }
+        }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
+
+test "words end in front of what is hidden behind them, and an address on show has its own places" {
+    for (src, end) in [("## Costs ^abc", 8u64), ("## Costs ##", 8), ("Costs\n===", 5), ("a **b** ^c", 7), ("a %%b%%", 1), ("a **b**", 7)] {
+        let at = read(src).blocks[0].trace(src, 0)
+        assert at[at.len() - 1] == end
+    }
+    let src = "[![](https://a.org/b.svg)](https://a.org)"
+    let at = read(src).blocks[0].trace(src, 0)
+    assert at[0] == 27 && at[12] == 39 && at[13] == 41
+}

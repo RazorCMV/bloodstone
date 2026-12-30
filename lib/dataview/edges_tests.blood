@@ -148,3 +148,10 @@ test "Dataview's settings count, and what is not done of them is said" {
     assert ask("LIST", k, w, 0).ends_with("The settings of Dataview could not be read, so the usual ones count here.")
     assert read_look("") == Look {} && read_look("{}") == Look {}
 }
+
+test "items, tasks and fields in private remarks do not count" {
+    let l = read_leaf("%%\n- [ ] no [a:: 1]\n%%\n\n- [ ] yes %%b [c:: 2]%%[d:: 3]\n  %%x%%\nmore\n<!-- e:: 4 -->\n\n%%\n- [ ] open", 0, 0)
+    assert [t.text.clone() for t in l.items] == ["yes [d:: 3]\nmore", "open"] && l.items[0].fields.len() == 1 && l.fields == []
+    assert l.items[0].raw == "- [ ] yes %%b [c:: 2]%%[d:: 3]" && l.items[0].start == 24
+    assert read_leaf(note.without_remarks("- [ ] a\n\n%%\n- [ ] open", true), 0, 0).items.len() == 1
+}
