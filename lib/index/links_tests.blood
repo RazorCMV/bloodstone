@@ -128,3 +128,7 @@ test "links in private remarks follow a rename, and code in them does not" {
     assert closed_parts("a %%name%% name") == [(2, 10)]
     assert closed_parts("%%\nname\n\nname\n%%\nname") == [(0, 16)]
 }
+
+test "a link in code that begins where a remark is taken out is no link" {
+    assert links_in("text `a`%%``%%` [[A]] `` tail\n") == [] && links_in("text `a`%%b%% [[A]] `` tail\n") == ["A"]
+}

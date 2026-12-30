@@ -91,6 +91,26 @@ pub struct Ahead { from: u64, stop: u64
     title_over: bool = false
 }
 
+/// How many backticks stand at `at`, and where they end. A private remark between them is gone for the reader, so they are one sign.
+priv fn backticks(s: str, at: u64, stop: u64) -> (u64, u64) {
+    let (n, end, i) = (0u64, at, at)
+    while i < stop && (s.byte(i) == '`' || s.byte(i) == VEIL) {
+        if s.byte(i) == '`' {
+            n += 1
+            end = i + 1
+        }
+        i += 1
+    }
+    (n, end)
+}
+
+/// Whether the backtick at `at` goes on with a sign from before a private remark.
+priv fn goes_on(s: str, at: u64) -> bool {
+    let i = at
+    while i > 0 && s.byte(i - 1) == VEIL { i -= 1 }
+    i < at && i > 0 && s.byte(i - 1) == '`' && !(i > 1 && s.byte(i - 2) == '\\')
+}
+
 /// Where the code or formula that starts at the sign at `at` ends. Nothing when it has no end: then it is only a sign.
 pub fn Ahead.past_closed(mut a: Ahead, s: str, at: u64) -> Option<u64> {
     if s.byte(at) == '$' {
@@ -103,21 +123,22 @@ pub fn Ahead.past_closed(mut a: Ahead, s: str, at: u64) -> Option<u64> {
         let i = at
         while i < a.stop {
             if s.byte(i) != '`' { i += 1; continue }
-            let m = how_many(s, i, '`')
+            let (m, end) = backticks(s, i, a.stop)
             runs.insert(m, i)
-            i += m
+            i = end
         }
         a.runs = .Some(move runs)
     }
-    let n = how_many(s, at, '`')
+    if goes_on(s, at) { return .None }
+    let (n, behind) = backticks(s, at, a.stop)
     let last: u64 = if a.runs is .Some(runs) { runs.get_cloned(n) ?? 0 } else { 0 }
     if last <= at { return .None }
-    let i = at + n
+    let i = behind
     while i < a.stop {
         if s.byte(i) != '`' { i += 1; continue }
-        let m = how_many(s, i, '`')
-        if m == n { return .Some(i + m) }
-        i += m
+        let (m, end) = backticks(s, i, a.stop)
+        if m == n { return .Some(end) }
+        i = end
     }
     .None
 }
