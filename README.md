@@ -49,7 +49,7 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 | | |
 |---|---|
-| App on disk | 17 MB (9 MB to download) |
+| App on disk | 17 MB (10 MB to download) |
 | First frame | about 0.09 s after start, measured without a window |
 | Memory when idle | 43 MB (peak while starting: 206 MB) |
 | Stress test | 60 s of the app and a script changing the same notes, with 25 renames and 12 changes across many notes: 421 and 158 words written, none lost |
@@ -59,6 +59,8 @@ On one Apple silicon laptop, with the 39 demo notes:
 
 - Screen readers cannot read the notes in the Mac app yet.
 - No Obsidian plugins, themes or sync. Tasks, boards, a calendar, bases and canvases are built in instead.
+- Tables, embeds, formulas, diagrams, queries and code open as plain text when you click in them.
+- Deleting a folder cannot be undone with `Cmd+Z`. It goes to `.trash` in the vault, and can be moved back from there.
 - Repeating tasks know the common rules (`every 2 weeks`, `every month on the 15th`, `every weekday`, `when done`). With any other rule the task is ticked and the app says that no next one was made.
 - Bases have no map view and no `html()` or `icon()`. Their filters and formulas are changed in the file. The graph sees notes only, not canvases or bases.
 - Text in pictures is read on a Mac only. SVG drawings, scanned PDFs without text of their own, locked PDFs, and files over 64 MB are not read, and small or careless handwriting can be misread. On a canvas, **Copy text** shows only in a card that is being written in.
