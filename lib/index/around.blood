@@ -104,37 +104,23 @@ pub fn closed_parts(text: str) -> Vec<(u64, u64)> {
 /// The same in one part of a note, which no code or link reaches out of.
 priv fn closed_between(text: str, start: u64, stop: u64, mut out: Vec<(u64, u64)>) {
     let i = start
+    let ahead = note.Ahead { from: start, stop }
     while i < stop {
         let c = text.byte(i)
         let end: u64 = 0
         if c == '`' || c == '$' {
-            end = note.past_closed(text, i, stop) ?? if c == '`' { i + run_of(text, i, c) } else { 0 }
+            end = ahead.past_closed(text, i) ?? if c == '`' { i + run_of(text, i, c) } else { 0 }
         } else if c == '[' {
             // `[[name]]`, `[text](address)`, or a footnote. A lone bracket closes nothing.
-            let last = std.num.min(line_end(text, i), stop)
-            let deep: u64 = 0
-            let j = i
-            while j < last {
-                if text.byte(j) == '[' { deep += 1 }
-                if text.byte(j) == ']' {
-                    deep -= 1
-                    if deep == 0 { break }
-                }
-                j += 1
+            if ahead.partner(text, i) is .Some(j) {
+                if j + 1 < stop && text.byte(j + 1) == '(' {
+                    end = j + 1
+                    while end < stop && text.byte(end) != ')' && text.byte(end) != '\n' { end += 1 }
+                    if end < stop && text.byte(end) == ')' { end += 1 }
+                } else if text.byte(i + 1) == '[' || text.byte(i + 1) == '^' { end = j + 1 }
             }
-            if j < last {
-                let wiki = text.byte(i + 1) == '['
-                if j + 1 < last && text.byte(j + 1) == '(' {
-                    let k = j + 1
-                    while k < last && text.byte(k) != ')' { k += 1 }
-                    end = std.num.min(k + 1, last)
-                } else if wiki || text.byte(i + 1) == '^' { end = j + 1 }
-            }
-        } else if c == '<' && i + 1 < text.len() && (std.text.is_ascii_alnum(text.byte(i + 1)) || text.byte(i + 1) == '/' || text.byte(i + 1) == '!') {
-            let last = std.num.min(line_end(text, i), stop)
-            let j = i
-            while j < last && text.byte(j) != '>' { j += 1 }
-            if j < last { end = j + 1 }
+        } else if c == '<' && i + 1 < stop && (std.text.is_ascii_alnum(text.byte(i + 1)) || text.byte(i + 1) == '/' || text.byte(i + 1) == '!') {
+            if ahead.angle_from(text, i) is .Some(j) { end = j + 1 }
         } else if c == 'h' && (text[i..].starts_with("http://") || text[i..].starts_with("https://")) || (c == '#' && i + 1 < text.len() && text.byte(i + 1) > 32 && text.byte(i + 1) != '#' && (i == 0 || text.byte(i - 1) <= 32)) {
             end = i
             while end < stop && text.byte(end) > 32 { end += 1 }
