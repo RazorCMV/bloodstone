@@ -28,7 +28,8 @@ test "Moment's signs that Obsidian's users have in their names" {
         ("MMMM Do, YYYY", "December 30th, 2026"), ("YYYY-DDDD", "2026-364"), ("YYYY-[Q]Q", "2026-Q4"), ("dd", "We"), ("h:mm a", "12:00 am"), ("DDD DDDo", "364 364th")
         ("do d e E", "3rd 3 3 3"), ("ww Wo wo", "01 53rd 1st"), ("Mo Qo kk k", "12th 4th 24 24"), ("gg GG YY y yyyy", "27 26 26 2026 2026"), ("YYYYY", "02026")
         ("dddd [the] Do [of] MMMM", "Wednesday the 30th of December"), ("L", "12/30/2026"), ("l", "12/30/2026"), ("LL", "December 30, 2026"), ("ll LT", "Dec 30, 2026 12:00 AM")
-        ("LLLL", "Wednesday, December 30, 2026 12:00 AM"), ("YYYY\\MM\\Do", "2026MMDo"), ("[a] b]YY", "a] b26"), ("f·ß", "f·ß"), ("Hmm", "000")
+        ("LLLL", "Wednesday, December 30, 2026 12:00 AM"), ("YYYY\\MM\\Do", "2026MMDo"), ("[a] b]YY", "a] b26"), ("f·ß", "f·ß"), ("a\\\\YY\\", "am26"), ("Hmm hmm Hmmss hmmss", "000 1200 00000 120000")
+        ("N NN NNN NNNN NNNNN", "AD AD AD Anno Domini AD"), ("YYYY-MM-DD NNN", "2026-12-30 AD"), ("yy yyy yo", "2026 2026 2026th"), ("ML \\LT [LL]", "Dec/30/2026 LT LL")
     ] {
         let shown = date_text(t, format)
         assert shown == want
@@ -40,7 +41,7 @@ test "Moment's signs that Obsidian's users have in their names" {
 }
 
 test "a sign that is not known is named" {
-    for (format, sign) in [("YYYY-MM-DD SSS", "S"), ("X", "X"), ("HH:mm ZZ", "ZZ"), ("x[x]", "x")] { assert unknown_sign(format) == .Some(sign.clone()) }
+    for (format, sign) in [("YYYY-MM-DD SSS", "SSS"), ("X", "X"), ("HH:mm ZZ", "ZZ"), ("x[x]", "x")] { assert unknown_sign(format) == .Some(sign.clone()) }
     assert unknown_sign("[SSS] \\Z") is .None
     let f = Filling { title: "a", seconds: 0 }
     assert fill_template("{{date:SSS}} {{date:YYYY}}", f) == "{{date:SSS}} 1970"

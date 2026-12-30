@@ -40,13 +40,30 @@ pub fn Quick.search(mut q: Quick, text: str, notes: Vec<str>, recent: Vec<str>, 
     let own = [a.clone() for a in others if there.contains(a.path)]
     for a in own { names.push(index.bare(a.name)) }
     let m = fuzzy.Matcher.new(.Smart)
-    for hit in m.rank_lines(words, names, 4 * HITS, .Fuzzy) {
+    // One note may have many names that fit. Each note counts once before there is room for more of them.
+    let room = 4 * HITS
+    let (ranked, spare) = (m.rank_lines(words, names, room, .Fuzzy), 0u64)
+    loop {
+        let firsts: Vec<str> = []
+        for hit in ranked {
+            let path = if hit.index < notes.len() { notes[hit.index].clone() } else { own[hit.index - notes.len()].path.clone() }
+            if firsts.len() < HITS && !firsts.contains(path) { firsts.push(path) }
+        }
+        spare = if each { HITS - firsts.len() } else { 0 }
+        if firsts.len() == HITS || ranked.len() < room { break }
+        room *= 4
+        ranked = m.rank_lines(words, names, room, .Fuzzy)
+    }
+    for hit in ranked {
         if q.hits.len() == HITS { return }
         let (path, label) = if hit.index < notes.len() { (notes[hit.index].clone(), ("", "")) } else {
             let a = own[hit.index - notes.len()]
             (a.path.clone(), (a.name.clone(), std.text.join([t.clone() for t in [file_title(a.path), quick_side(a.path)] if !t.is_empty()], " · ")))
         }
-        if !each && q.hits.contains(path) { continue }
+        if q.hits.contains(path) {
+            if spare == 0 { continue }
+            spare -= 1
+        }
         q.hits.push(path)
         q.labels.push(label)
     }

@@ -66,9 +66,7 @@ pub fn Swap.places(w: Swap, text: str, front: u64) -> Vec<Place> {
     let out: Vec<Place> = []
     if w.words.is_empty() { return out }
     let own = text[front..].clone()
-    for (a, b) in places_of(own, w.words, Loose { case: !w.case }, PLACES_MAX, { a, b => !(w.whole && goes_on(own, a, b)) }) {
-        if own[a..b] != w.with { out.push(Place { from: front + a, to: front + b }) }
-    }
+    for (a, b) in places_of(own, w.words, Loose { case: !w.case }, PLACES_MAX, { a, b => !(w.whole && goes_on(own, a, b)) }, w.with) { out.push(Place { from: front + a, to: front + b }) }
     if out.is_empty() { return out }
     let l: u64 = 0
     let links = links_at(text)

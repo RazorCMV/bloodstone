@@ -42,10 +42,17 @@ priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
 priv fn with_end(n: i64) -> str { "$n${if n % 100 >= 11 && n % 100 <= 13 { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }}" }
 
 /// The signs that stand for a part of a date, as Moment reads them: the first one that fits counts.
-const SIGNS: [str; 74] = [
-    "YYYYYY", "YYYYY", "YYYY", "YY", "Y", "yyyy", "yyy", "yy", "yo", "y", "ggggg", "gggg", "gg", "GGGGG", "GGGG", "GG", "Qo", "Q", "Mo", "MMMM", "MMM", "MM", "M"
-    "Do", "DDDo", "DDDD", "DDD", "DD", "D", "dddd", "ddd", "dd", "do", "d", "wo", "ww", "w", "Wo", "WW", "W", "e", "E", "HH", "H", "hh", "h", "kk", "k", "mm", "m", "ss", "s", "A", "a"
-    "LTS", "LT", "LLLL", "LLL", "LL", "L", "llll", "lll", "ll", "l", "NNNNN", "NNNN", "N", "zz", "z", "S", "ZZ", "Z", "X", "x"
+const SIGNS: [str; 80] = [
+    "Hmmss", "Hmm", "hmmss", "hmm", "Mo", "MMMM", "MMM", "MM", "M", "Do", "DDDo", "DDDD", "DDD", "DD", "D", "dddd", "ddd", "dd", "do", "d"
+    "wo", "ww", "w|", "w", "Wo", "WW", "W|", "W", "Qo", "Q", "NNNNN", "NNNN", "NNN", "NN", "N", "YYYYYY", "YYYYY", "YYYY", "YY", "Y"
+    "yyyy", "yyy", "yy", "yo", "y", "ggggg", "gggg", "gg", "GGGGG", "GGGG", "GG", "e", "E", "a", "A", "hh", "h", "HH", "H", "kk", "k", "mm", "m", "ss", "s"
+    "SSSSSSSSS", "SSSSSSSS", "SSSSSSS", "SSSSSS", "SSSSS", "SSSS", "SSS", "SS", "S", "x", "X", "zz", "z", "ZZ", "Z"
+]
+
+/// The signs that stand for several others, and those. Moment puts them in before it reads the rest.
+const LONG: [(str, str); 10] = [
+    ("LTS", "h:mm:ss A"), ("LT", "h:mm A"), ("LLLL", "dddd, MMMM D, YYYY h:mm A"), ("LLL", "MMMM D, YYYY h:mm A"), ("LL", "MMMM D, YYYY"), ("L", "MM/DD/YYYY")
+    ("llll", "ddd, MMM D, YYYY h:mm A"), ("lll", "MMM D, YYYY h:mm A"), ("ll", "MMM D, YYYY"), ("l", "M/D/YYYY")
 ]
 
 /// Nothing for the signs that need more than a time in whole seconds: parts of a second, the time zone, and seconds since 1970.
@@ -81,6 +88,10 @@ priv fn part_of_date(sign: str, seconds: i64) -> Option<str> {
         "d" | "e" => "${weekday(days)}"
         "do" => with_end(weekday(days))
         "E" => "${(weekday(days) + 6) % 7 + 1}"
+        "Hmm" => "$hour${two(minute)}"
+        "Hmmss" => "$hour${two(minute)}${two(second)}"
+        "hmm" => "$short${two(minute)}"
+        "hmmss" => "$short${two(minute)}${two(second)}"
         "HH" => two(hour)
         "H" => "$hour"
         "hh" => two(short)
@@ -105,18 +116,8 @@ priv fn part_of_date(sign: str, seconds: i64) -> Option<str> {
         "WW" => two(week_of(days, true).1)
         "W" => "${week_of(days, true).1}"
         "Wo" => with_end(week_of(days, true).1)
-        "LTS" => date_text(seconds, "h:mm:ss A")
-        "LT" => date_text(seconds, "h:mm A")
-        "L" => date_text(seconds, "MM/DD/YYYY")
-        "l" => date_text(seconds, "M/D/YYYY")
-        "LL" => date_text(seconds, "MMMM D, YYYY")
-        "ll" => date_text(seconds, "MMM D, YYYY")
-        "LLL" => date_text(seconds, "MMMM D, YYYY h:mm A")
-        "lll" => date_text(seconds, "MMM D, YYYY h:mm A")
-        "LLLL" => date_text(seconds, "dddd, MMMM D, YYYY h:mm A")
-        "llll" => date_text(seconds, "ddd, MMM D, YYYY h:mm A")
         "NNNN" => "Anno Domini"
-        "N" | "NNNNN" => "AD"
+        "N" | "NN" | "NNN" | "NNNNN" => "AD"
         // Moment gives a time of the room no name.
         "z" | "zz" => ""
         _ => return .None
@@ -133,8 +134,38 @@ priv fn bracket_end(format: str, at: u64) -> Option<u64> {
     end
 }
 
+/// The format with the signs of `LONG` written out.
+priv fn spell_out(format: str) -> str {
+    if !format.contains("L") && !format.contains("l") { return format.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < format.len() {
+        let end = i + 1
+        if format.byte(i) == '[' && bracket_end(format, i) is .Some(close) { end = close + 1 } else {
+            let quoted = format.byte(i) == '\\'
+            let found = false
+            for (sign, all) in LONG {
+                if !format[if quoted { end } else { i }..].starts_with(sign) { continue }
+                end = i + sign.len() + if quoted { 1 } else { 0 }
+                if !quoted { out.push(all.clone()) }
+                found = !quoted
+                break
+            }
+            if found {
+                i = end
+                continue
+            }
+        }
+        while !format.is_char_boundary(end) { end += 1 }
+        out.push(format[i..end].clone())
+        i = end
+    }
+    out
+}
+
 /// The date, and the first sign in the format that is not known here.
-priv fn write_date(seconds: i64, format: str) -> (str, Option<str>) {
+priv fn write_date(seconds: i64, wanted: str) -> (str, Option<str>) {
+    let format = spell_out(wanted)
     let out = ""
     let odd: Option<str> = .None
     let i: u64 = 0
@@ -144,9 +175,16 @@ priv fn write_date(seconds: i64, format: str) -> (str, Option<str>) {
             i = end + 1
             continue
         }
-        // After a backslash a sign is only itself.
-        let quoted = format.byte(i) == '\\' && i + 1 < format.len()
-        if quoted { i += 1 }
+        // After a backslash a sign is only itself. No backslash is ever written.
+        let quoted = format.byte(i) == '\\'
+        if quoted {
+            i += 1
+            if i == format.len() { break }
+            if format.byte(i) == '\\' {
+                i += 1
+                continue
+            }
+        }
         let found = ""
         for s in SIGNS { if format[i..].starts_with(s) { found = s.clone(); break } }
         if found.is_empty() {

@@ -1,7 +1,7 @@
 /// The headings and named blocks of a note, offered after `#` in a link that is being typed.
 namespace bloodsidian
 
-/// What a note without a draft has to offer. Only the last one is kept.
+/// What a note has to offer that is read from the disk. Only the last one is kept.
 pub struct Parts { path: str = "", all: Vec<note.Part> = [], ready: bool = false
     /// The note is to be read for the cursor at this place.
     asked: Option<u64> = .None
@@ -39,7 +39,7 @@ fn State.offer_parts(mut s: State, i: u64) -> bool {
     let .Some(path) = s.lib.path_for(s.drafts[i].text()[from..sign].trim(), own) else { return true }
     if !(sheet_of(path) is .Note) { return true }
     let all: Vec<note.Part> = []
-    if s.draft_at(path) is .Some(d) {
+    if s.drafts.find_index({ d => d.path == path && s.is_newest(d) }) is .Some(d) {
         // What was typed and is not saved yet counts. A heading does not link to itself.
         all = [p.clone() for p in s.drafts[d].note.parts() if d != i || at < p.start || at > p.end]
     } else if s.more.parts.path == path && s.more.parts.ready { all = s.more.parts.all.clone() } else {

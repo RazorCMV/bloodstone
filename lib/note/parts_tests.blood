@@ -24,3 +24,9 @@ test "aliases are read from both properties, as a list or as words" {
     let of = ["---\naliases: [Plan B, \"C, D\"]\n---\nx", "---\nalias: One, two\naliases:\n  - Two\n  - One\n---\n", "---\naliases:\n---\n", "aliases: no", "---\nt: alias\n---\n"]
     assert [aliases_of(src, front_end(src)) for src in of] == [["Plan B", "C, D"], ["One", "two", "Two"], [], [], []]
 }
+
+test "a block that a link would not lead to is not listed" {
+    let n = read("First ^Foo\n\nSecond ^foo\n\nThird ^bar\n\nWord[^a]\n\n[^a]: Foot\n")
+    let all = n.parts()
+    assert [p.name.clone() for p in all] == ["^Foo", "^bar"]
+}

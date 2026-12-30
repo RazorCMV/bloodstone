@@ -114,3 +114,19 @@ test "a name is found in any case, and only with its accents" {
     let h = hits[0].lines[0].clone()
     assert [h.text[m.0..m.1].clone() for m in h.marks] == ["Élan", "E\u{301}LAN"] && h.at == 3
 }
+
+test "a long run of flags, accents or joiners takes no longer for each place" {
+    for (piece, words) in [("🇺🇸", "🇸🇺"), ("\u{301}", "\u{301}"), ("\u{200d}", "\u{200d}"), ("👨\u{200d}", "👨")] {
+        let text = "a${piece.repeat(150000)}"
+        assert read_swap(words, "x", false, false).places(text, 0).len() <= 1
+    }
+    assert done("🇺🇸🇺🇸 a🇺🇸", "🇺🇸", false, false) == "XX aX" && done("🇺🇸🇺🇸", "🇸🇺", false, false) == "🇺🇸🇺🇸"
+}
+
+test "places that already say the new words do not use up the limit" {
+    let text = "${"x ".repeat(PLACES_MAX)}X"
+    let found = read_swap("x", "x", false, false).places(text, 0)
+    assert found.len() == 1 && found[0].from == text.len() - 1
+    // They are still passed as a whole.
+    assert read_swap("xx", "xx", false, false).places("xxX", 0).is_empty()
+}

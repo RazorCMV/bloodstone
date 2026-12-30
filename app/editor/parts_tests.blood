@@ -136,3 +136,68 @@ test "after a number sign a link offers headings, and after a caret blocks" {
         }
     }
 }
+
+test "headings, blocks and other names of a note out of sight come from the disk, unless it is unsaved" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/Plan.md", "# Old\n")
+            let s = desk("see ")
+            turn(mut s)
+            s.open("Plan.md", "", false)
+            tell(mut s, .Noted)
+            tell(mut s, .Begin)
+            assert s.draft_at("Plan.md") is .Some(_)
+            s.open("n.md", "", false)
+            tell(mut s, .Noted)
+            put("/e/Plan.md", "---\nalias: Orchard\n---\n# New\n")
+            s.heard(["Plan.md"])
+            tell(mut s, .Begin)
+            let i = s.open_draft() ?? 9
+            assert s.drafts[i].path == "n.md"
+            let end = s.drafts[i].text().len()
+            tell(mut s, .Edit { op: .Select { from: end, to: end } })
+            typed(mut s, "[[Plan#")
+            assert offered(s) == ["New"]
+            typed(mut s, "]] [[orch")
+            assert offered(s) == ["Plan.md"]
+            // What is not saved yet counts more than the disk.
+            let d = s.draft_at("Plan.md") ?? 9
+            let all = s.drafts[d].text().len()
+            s.drafts[d].swap(0, all, "# Typed\n")
+            typed(mut s, "]] [[Plan#")
+            assert offered(s) == ["Typed"]
+        }
+    }
+}
+
+test "a note with many other names leaves room for the rest" {
+    let others = [Alias { path: "A.md", name: "needle${10 + i}" } for i in 0u64..60]
+    others.push(Alias { path: "B.md", name: "needle target" })
+    let q = Quick {}
+    q.search("needle", ["A.md", "B.md"], [], others)
+    assert q.hits == ["A.md", "B.md"]
+    q.search("needle", ["A.md", "B.md"], [], others, true)
+    assert q.hits.len() == HITS && q.hits.contains("B.md")
+}
+
+test "an open quick search follows other names that change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            put("/e/A.md", "---\nalias: Orchard\n---\nx")
+            let s = desk("One")
+            turn(mut s)
+            tell(mut s, .QuickOpen)
+            tell(mut s, .QuickType { text: "orch" })
+            while s.run_offers() {}
+            assert s.quick.hits == ["A.md"]
+            put("/e/A.md", "---\nalias: Forest\n---\nx")
+            s.heard(["A.md"])
+            while s.run_offers() {}
+            assert s.quick.hits.is_empty()
+            put("/e/A.md", "---\nalias: Orchid\n---\nx")
+            s.heard(["A.md"])
+            while s.run_offers() {}
+            assert s.quick.hits == ["A.md"]
+        }
+    }
+}
