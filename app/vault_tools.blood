@@ -159,6 +159,10 @@ priv fn State.capture(mut s: State, text: str, kind: u64) -> bool needs { save.N
 /// Makes a note named after this minute, or after the next one that is free.
 priv fn State.make_unique(mut s: State) -> bool needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = s.vault.unique.clone()
+    if name_trouble(d.format) is .Some(why) {
+        s.notice = why
+        return false
+    }
     for n in 0..60 {
         let name = "${note.date_text(local_seconds() + n.to_i64() * 60, d.format)}.md"
         let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }

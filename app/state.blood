@@ -176,6 +176,7 @@ pub struct State {
     /// Another vault can be chosen, by clicking the vault's name.
     may_switch: bool = false
     quick: Quick = Quick {}
+    aliases: Aliases = Aliases {}
     find: Find = Find {}
     sweep: Sweep = Sweep {}
     tools: Tools = Tools {}
@@ -532,6 +533,7 @@ pub fn State.refresh(mut s: State, move all: vault.Listing) needs { vault.Files 
     s.calendar.stale = true
     s.around.stale = true
     s.bases.check = true
+    s.aliases.check = true
     s.pics.asked = std.Map.new()
     s.here.stale = true
     s.vault = vault.read_settings(s.lib.root)
@@ -667,7 +669,8 @@ fn State.search(mut s: State, text: str) {
     let here = s.path()
     let recent = [p.clone() for p in s.recent if p != here]
     s.quick.on = true
-    s.quick.search(text, notes, recent)
+    s.aliases.wanted = true
+    s.quick.search(text, notes, recent, s.aliases_now())
 }
 
 /// Shows the open note's properties, or hides them.

@@ -25,12 +25,12 @@ priv fn sort_hits(mut all: Vec<Hit>) {
     }
 }
 
-/// The lines around some places in a note. Places in one line share it.
-priv fn Doc.lines_for(d: Doc, places: Vec<(u64, u64)>) -> Hit {
+/// The lines around some places in the text of a note. Places in one line share it.
+priv fn Doc.lines_for(d: Doc, text: str, places: Vec<(u64, u64)>) -> Hit {
     let hit = Hit { path: d.path.clone(), lines: [], total: places.len(), named: false }
     let i: u64 = 0
     while i < places.len() && hit.lines.len() < AROUND_LINES {
-        let end = line_end(d.low, places[i].0)
+        let end = line_end(text, places[i].0)
         let marks: Vec<(u64, u64)> = []
         let first = places[i].0
         while i < places.len() && places[i].0 < end {
@@ -38,7 +38,9 @@ priv fn Doc.lines_for(d: Doc, places: Vec<(u64, u64)>) -> Hit {
             i += 1
         }
         if marks.is_empty() { break }
-        hit.lines.push(d.shown(d.cut(first), first, move marks))
+        marks.sort()
+        let c = cut_line(text, first)
+        hit.lines.push(c.shown(text[c.from..c.to].clone(), first, [(m.0 - c.from, m.1 - c.from) for m in marks if m.0 >= c.from && m.1 <= c.to]))
     }
     hit
 }
@@ -53,8 +55,9 @@ pub fn Books.links_to(l: Books, x: Index, path: str) -> Vec<Hit> {
     for d in l.docs {
         if d.path == path { continue }
         if !d.links.any({ n => x.leads(n, d.path, path, want) }) { continue }
-        let places = [(a.from, a.to) for a in links_at(d.text()) if x.leads(a.name, d.path, path, want)]
-        out.push(d.lines_for(places))
+        let text = d.text()
+        let places = [(a.from, a.to) for a in links_at(text) if x.leads(a.name, d.path, path, want)]
+        out.push(d.lines_for(text, places))
     }
     sort_hits(mut out)
     out
@@ -82,8 +85,8 @@ priv fn may_touch(edge: u8, beside: u8) -> bool { !is_letter(beside) && (beside 
 
 /// Whether the words from `from` to `to` stand alone. Letters of other scripts often have no spaces between words, so they
 /// may touch each other.
-priv fn stands_alone(low: str, from: u64, to: u64) -> bool {
-    (from == 0 || may_touch(low.byte(from), low.byte(from - 1))) && (to == low.len() || may_touch(low.byte(to - 1), low.byte(to)))
+priv fn stands_alone(text: str, from: u64, to: u64) -> bool {
+    (from == 0 || may_touch(text.byte(from), text.byte(from - 1))) && (to == text.len() || may_touch(text.byte(to - 1), text.byte(to)))
 }
 
 /// Where a note's own text cannot take a new link: properties, code, links, web addresses, HTML and tags. In order.
@@ -144,16 +147,12 @@ priv fn closed_between(text: str, start: u64, stop: u64, mut out: Vec<(u64, u64)
 }
 
 /// Where a text names one of `names`, which are in small letters, outside of links and code. Longer names win.
-priv fn named_in(low: str, text: str, names: Vec<str>) -> Vec<(u64, u64)> {
+priv fn named_in(text: str, names: Vec<str>) -> Vec<(u64, u64)> {
     let found: Vec<(u64, u64)> = []
+    let p = plain_of(text, CASE)
     for n in names {
-        let i: u64 = 0
-        while next_match(low, n, i) is .Some(m) {
-            i = m + n.len()
-            if !stands_alone(low, m, i) { continue }
-            let to = i
-            if !found.any({ f => m < f.1 && to > f.0 }) { found.push((m, to)) }
-            if found.len() >= COUNT_MAX { break }
+        for (from, to) in p.places(text, n, CASE, COUNT_MAX, { a, b => stands_alone(text, a, b) }) {
+            if found.len() < COUNT_MAX && !found.any({ f => from < f.1 && to > f.0 }) { found.push((from, to)) }
         }
     }
     if found.is_empty() { return found }
@@ -174,18 +173,20 @@ pub fn Books.mentions(l: Books, path: str, aliases: Vec<str>) -> Vec<Hit> {
     let names: Vec<str> = []
     let title = last_part(path)
     if title.len() > 3 && std.text.ascii_lower_str(title).ends_with(".md") { title = title[0..title.len() - 3].clone() }
-    names.push(std.text.ascii_lower_str(title.trim()))
+    names.push(in_small(title.trim()))
     for a in aliases {
-        let n = std.text.ascii_lower_str(a.trim())
+        let n = in_small(a.trim())
         if !names.contains(n) { names.push(n) }
     }
     names.retain() { n => n.len() >= NAME_LEAST }
     names.sort_by { a, b => std.Ord.cmp(b.len(), a.len()) }
+    let without = [plain(n) for n in names]
     let out: Vec<Hit> = []
     for d in l.docs {
-        if d.path == path || !names.any({ n => d.low.contains(n) }) { continue }
-        let places = named_in(d.low, d.text(), names)
-        if !places.is_empty() { out.push(d.lines_for(places)) }
+        if d.path == path || !without.any({ n => d.low.contains(n) }) { continue }
+        let text = d.text()
+        let places = named_in(text, names)
+        if !places.is_empty() { out.push(d.lines_for(text, places)) }
     }
     sort_hits(mut out)
     out
