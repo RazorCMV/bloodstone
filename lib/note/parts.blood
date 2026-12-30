@@ -112,9 +112,11 @@ pub fn Note.parts(n: Note) -> Vec<Part> {
     for i in 0..n.blocks.len() {
         let b = n.blocks.get_view(i) ?? break
         if n.is_embedded(b) { continue }
-        if !b.id.is_empty() && !b.is_foot() && !seen.contains("^${b.id}") {
-            seen.insert("^${b.id}", true)
-            out.push(Part { name: "^${b.id}", shown: b.text.plain.replace("\n", " "), level: 0, start: b.start, end: b.end })
+        // As `find_part` does: of two names that differ only in case, the first one counts.
+        let id = std.text.lower("^${b.id}")
+        if !b.id.is_empty() && !seen.contains(id) {
+            seen.insert(id, true)
+            if !b.is_foot() { out.push(Part { name: "^${b.id}", shown: b.text.plain.replace("\n", " "), level: 0, start: b.start, end: b.end }) }
         }
         let .Heading { level } = b.kind else { continue }
         let own = link_words(b.text.plain)
