@@ -1,0 +1,114 @@
+/// Answers for a page that others will see. In them no note says what its private remarks say, nor what follows one without a clear end.
+namespace bloodsidian
+
+/// What the queries read of a note.
+@derive(Eq)
+priv struct Reading { at: u64, leaf: dataview.Leaf, fact: base.Fact }
+
+/// The answers of a page, those that the same vault gives with other letters in its remarks, and whether some note was cut short.
+struct Answers { own: std.Map<str, dataview.Answer> = std.Map.new(), other: std.Map<str, dataview.Answer> = std.Map.new(), cut: bool = false }
+
+/// Works out all of `asks` at once. The queries in the app know the vault as before when this is done.
+fn State.answers_for_others(mut s: State, asks: Vec<Asked>) -> Answers needs { vault.Files } {
+    let out = Answers {}
+    if asks.is_empty() { return out }
+    if !s.queries.on {
+        s.queries.on = true
+        s.bases.heard("")
+    }
+    while s.read_facts() {}
+    s.take_drafts()
+    s.bases.world.now = std.num.max(s.bases.clock, s.bases.world.now)
+    s.tie_queries()
+    s.queries.job = .None
+    if asks.any({ a => a.kind == "query" }) {
+        loop {
+            let _ = s.read_books()
+            if s.find.unread.is_empty() { break }
+        }
+        s.sync_books()
+    }
+    let (own, other, unsure) = s.readings()
+    let changed = own != other
+    let known = s.swap_readings(own)
+    let (mine, theirs, docs) = s.books_for_others()
+    s.put_docs(mine)
+    out.own = s.work_out_all(asks)
+    if changed || mine != theirs {
+        let _ = s.swap_readings(other)
+        s.put_docs(theirs)
+        out.other = s.work_out_all(asks)
+    } else { for a in asks { if out.own.get_cloned(a.key()) is .Some(v) { out.other.insert(a.key(), v) } } }
+    let _ = s.swap_readings(known)
+    s.put_docs(docs)
+    s.queries.tied = 0
+    if unsure {
+        for a in asks { if s.lib.answers.get_cloned(a.key()) is .Some(was) && out.own.get_cloned(a.key()) is .Some(now) && was.blocks != now.blocks { out.cut = true } }
+    }
+    out
+}
+
+/// What the notes with remarks say to others, the same with other letters in the remarks, and whether one has no clear end.
+priv fn State.readings(mut s: State) -> (Vec<Reading>, Vec<Reading>, bool) needs { vault.Files } {
+    let (own, other, unsure): (Vec<Reading>, Vec<Reading>, bool) = ([], [], false)
+    for at in 0..std.num.min(s.lib.notes, s.bases.world.files.len()) {
+        let was = s.bases.world.files[at].clone()
+        if s.queries.veiled.get_cloned(was.path) != .Some(true) { continue }
+        let text: str = if s.draft_at(was.path) is .Some(i) && s.drafts[i].is_dirty() { s.drafts[i].doc.to_str() } else { match vault.read_note(s.lib.root, was.path) { .Ok(t) => t, .Err(_) => "" } }
+        let n = note.read(text, true)
+        if n.cut is .Some(_) { unsure = true }
+        for (src, mine) in [(text.clone(), true), (n.disguised(text), false)] {
+            let said = note.without_remarks(src, true)
+            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said, at) }
+            let one = Reading { at, leaf: dataview.read_leaf(said, at, s.bases.zone), fact: move fact }
+            if mine { own.push(move one) } else { other.push(move one) }
+        }
+    }
+    (own, other, unsure)
+}
+
+/// Lets the queries know these readings, and returns what they knew before.
+priv fn State.swap_readings(mut s: State, all: Vec<Reading>) -> Vec<Reading> {
+    let was: Vec<Reading> = []
+    for r in all {
+        let k = s.queries.slots.get_cloned(r.fact.path) ?? continue
+        was.push(Reading { at: r.at, leaf: s.queries.known.leaves[k].clone(), fact: s.bases.world.files[r.at].clone() })
+        s.queries.known.leaves[k] = r.leaf.clone()
+        s.bases.world.files[r.at] = r.fact.clone()
+    }
+    s.queries.known.tie(s.bases.world)
+    was
+}
+
+/// The same for the notes as a search knows them: their paths and texts, and their texts as they are.
+priv fn State.books_for_others(s: State) -> (Vec<(str, str)>, Vec<(str, str)>, Vec<(str, str)>) {
+    let (own, other, was): (Vec<(str, str)>, Vec<(str, str)>, Vec<(str, str)>) = ([], [], [])
+    for i in 0..s.books.docs.len() {
+        let d = s.books.docs.get_view(i) ?? break
+        if !note.may_veil(d.low) { continue }
+        let text = d.text()
+        own.push((d.path.clone(), note.without_veil(note.without_remarks(text, true))))
+        other.push((d.path.clone(), note.without_veil(note.without_remarks(note.read(text, true).disguised(text), true))))
+        was.push((d.path.clone(), text))
+    }
+    (own, other, was)
+}
+
+priv fn State.put_docs(mut s: State, all: Vec<(str, str)>) { for (path, text) in all { s.books.put(path, text, note.tags_of(text, note.front_end(text))) } }
+
+priv fn State.work_out_all(mut s: State, asks: Vec<Asked>) -> std.Map<str, dataview.Answer> needs { vault.Files } {
+    let out: std.Map<str, dataview.Answer> = std.Map.new()
+    for a in asks {
+        let answer = s.begin_query(a, s.bases.rev)
+        while answer is .None {
+            let job: Option<QueryJob> = .None
+            std.mem.swap(mut job, mut s.queries.job)
+            let .Some(j) = move job else { break }
+            answer = s.work_on(mut j)
+            if answer is .None { s.queries.job = .Some(move j) }
+        }
+        if answer is .Some(found) { out.insert(a.key(), checked(found, a.path, s.lib)) }
+    }
+    s.queries.job = .None
+    out
+}

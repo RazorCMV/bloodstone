@@ -37,7 +37,7 @@ test "a remark without an end is text in the app, and hides the rest for others"
         ("x\n%%\nsecret\n\n# H", "x"), ("a %%b\n\nc", "a"), ("100%% sure, %%secret%%", "100"), ("100%% sure\nand %%secret%%", "100")
         ("a <!-- b\n\nc", "a"), ("> %%\n> c\n\nafter %%x%%", ""), ("- a ` b %%\n- c ` d\n\ne", "a ` b")
         ("text\n      ```\n%%\nx", "text\n```"), ("- ```\n  %%\ny %%\nz", "%%/y")
-        ("%%", ""), ("a %%", "a")
+        ("%%", ""), ("a %%", "a"), ("%%\n~~~\nb\n%%\nsecret\n%%", ""), ("%%\nb\n%%secret%%", "")
     ]
     let bad: Vec<str> = []
     for (src, want) in all { if shown(src, true) != want || read(src, true).cut is .None { bad.push("$src => ${shown(src, true)}") } }

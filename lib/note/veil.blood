@@ -13,7 +13,7 @@ struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false }
 struct Veils { all: Vec<Veil> = [], cut: Option<u64> = .None }
 
 /// Whether the text may hold remarks.
-fn may_veil(src: view str) -> bool { src.contains("%%") || src.contains("<!--") }
+pub fn may_veil(src: view str) -> bool { src.contains("%%") || src.contains("<!--") }
 
 /// How many times the byte at `at` stands there in a row.
 fn run_here(s: view str, at: u64) -> u64 {
@@ -258,15 +258,14 @@ priv fn words_stop(src: view str, at: u64) -> u64 {
 }
 
 /// The end of a remark that `n` signs opened on a line of their own at `at`. Obsidian ends it at the first `n` signs. Signs in code
-/// inside the remark are passed over in a strict reading, when there are others.
+/// inside the remark are passed over in a strict reading, and it is not sure of an end with a sign too many behind it on its line.
 priv fn shut(src: view str, at: u64, n: u64, to: u64, strict: bool) -> Option<u64> {
-    let first: Option<u64> = .None
-    let (fence, ticks) = (false, false)
+    let fence = false
+    let stop: u64 = 0
     let i = at + n
     while i < to {
         let c = src.byte(i)
         if c == '\n' {
-            ticks = false
             let j = i + 1
             while j < to && (is_blank(src.byte(j)) || src.byte(j) == '>') { j += 1 }
             if has(src, j, "```") || has(src, j, "~~~") {
@@ -275,16 +274,21 @@ priv fn shut(src: view str, at: u64, n: u64, to: u64, strict: bool) -> Option<u6
                 continue
             }
         }
-        if c == '`' { ticks = !ticks }
+        if strict && c == '`' {
+            let k = run_here(src, i)
+            if i >= stop { stop = line_around(src, i).1 }
+            i = code_end(src, i, k, stop) ?? i + k
+            continue
+        }
         if c != '%' { i += 1; continue }
         let run = run_here(src, i)
         if run >= n {
-            if !strict || !(fence || ticks) { return .Some(i + n) }
-            if first is .None { first = .Some(i + n) }
+            if !strict { return .Some(i + n) }
+            if !fence { return if odd_signs(src, i + n, line_around(src, i).1) { .None } else { .Some(i + n) } }
         }
         i += run
     }
-    first
+    .None
 }
 
 /// Whether a remark of the other kind starts in this one and does not end in it. Then it is not sure where either ends.
