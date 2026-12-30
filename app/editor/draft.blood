@@ -717,7 +717,8 @@ pub fn Draft.take_save(mut d: Draft, now: u64, at_once: bool) -> Option<SaveJob>
     if d.sending is .Some(_) || d.clash is .Some(_) || !(at_once || (d.due_ns > 0 && now >= d.due_ns)) { return .None }
     d.due_ns = 0
     d.since_ns = 0
-    if !d.is_dirty() { return .None }
+    // After trouble it is tried again also when nothing is left to write: a change of another program may still wait for its place.
+    if !d.is_dirty() && d.trouble.is_empty() { return .None }
     let text = d.doc.to_str()
     // A note that became much shorter is kept as it was at once.
     let keep = d.keep || now >= d.kept_ns + KEEP_NS || d.disk.len() > text.len() + SHORTER

@@ -59,12 +59,9 @@ test "a new note is made, written and saved" {
 test "a property that another program changed while its box is open is not written over" {
     provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
         provide { save.Notes.Disk("/e", "/b") } {
-            let s = desk("---\nstatus: open\nother: x\n---\ntext\n")
-            turn(mut s)
-            // Changed, moved to another line, and gone.
-            for theirs in ["---\nstatus: closed\nother: x\n---\ntext\n", "---\nother: x\nstatus: open\n---\ntext\n", "text\n"] { for late in [false, true] {
-                put("/e/n.md", "---\nstatus: open\nother: x\n---\ntext\n")
-                s.refresh(vault.list_all("/e"))
+            // Changed, also on another line, and gone.
+            for (theirs, says) in [("---\nstatus: closed\nother: x\n---\ntext\n", "closed"), ("---\nother: x\nstatus: closed\n---\ntext\n", "closed"), ("text\n", "")] { for late in [false, true] {
+                let s = desk("---\nstatus: open\nother: x\n---\ntext\n")
                 turn(mut s)
                 tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
                 assert s.ask.text == "open"
@@ -74,12 +71,16 @@ test "a property that another program changed while its box is open is not writt
                 put("/e/n.md", theirs)
                 s.refresh(vault.list_all("/e"))
                 if late { turn(mut s) } else { tell(mut s, .AskEnter) }
-                assert s.ask.on is .None && s.notice.contains("mine") && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == theirs
-                s.notice = ""
+                assert draft_text(s) == theirs
+                // What was typed stays in the box, which says what the note says now.
+                assert s.ask.on is .Some(.Property { .. }) && s.ask.text == "mine" && s.ask.trouble.contains(if says.is_empty() { "no longer" } else { says })
+                tell(mut s, .AskEnter)
+                // The user has seen the new value, so it may be replaced now.
+                if says.is_empty() { assert draft_text(s) == theirs && s.ask.text == "mine" } else { assert s.ask.on is .None && draft_text(s) == theirs.replace(says, "mine") }
+                tell(mut s, .AskClose)
             } }
             // Without a change it is written.
-            put("/e/n.md", "---\nstatus: open\n---\n")
-            s.refresh(vault.list_all("/e"))
+            let s = desk("---\nstatus: open\n---\n")
             turn(mut s)
             tell(mut s, .Ask { question: .Property { at: 0, name: "status" } })
             tell(mut s, .AskType { text: "mine" })
@@ -87,6 +88,20 @@ test "a property that another program changed while its box is open is not writt
             assert s.notice.is_empty() && s.draft_at("n.md") is .Some(i) && s.drafts[i].doc.to_str() == "---\nstatus: mine\n---\n"
         }
     }
+}
+
+test "after trouble a save is tried again, also when the file says the same by now" {
+    let d = Draft.new("n.md", "base")
+    d.swap(0, 4, "mine")
+    d.touch(1)
+    let .Some(job) = d.take_save(1, true) else { assert false }
+    d.saved(job, .Failed { why: "full" }, 10)
+    let _ = d.hear(.Some("mine"))
+    assert !d.is_dirty() && d.needs_care() && d.take_save(11, false) is .None
+    let .Some(again) = d.take_save(10 + RETRY_NS, false) else { assert false }
+    // What had to wait has its place now.
+    d.saved(again, .Changed { theirs: .Some("rival") }, 20 + RETRY_NS)
+    assert d.clash is .Some(c) && c.theirs == .Some("rival")
 }
 
 test "renaming saves first, and keeps the text, the undo and the tabs" {

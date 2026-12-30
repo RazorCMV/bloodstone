@@ -44,8 +44,18 @@ pub shareable service Notes {
 
 /// `root` must be the vault's real path, and `backup` a folder outside it.
 pub layer Notes.On(root: str, backup: str): Notes needs { Disk, std.sys.Fs, std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<Vec<Held>>> = std.sync.Shared.new_mutex<Vec<Held>>(none_held())
+    defer let_go(move state)
+
     fn write(path: str, base: str, text: str, keep: bool) -> Outcome {
-        try { write_note(root, backup, Swap { path: path.clone(), base: base.clone(), text: text.clone(), keep })? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
+        let held: Vec<Held> = []
+        // What an earlier save could not store comes first. Until then nothing counts as saved.
+        for h in std.sync.Shared.with_mutex<Vec<Held>, Vec<Held>>(state, |mut all: Vec<Held>| std.mem.take(mut all)) { let _ = settle(root, backup, h, mut held) }
+        let done: Outcome = if !held.is_empty() { .Failed { why: HELD_BACK } } else {
+            try { write_note(root, backup, Swap { path: path.clone(), base: base.clone(), text: text.clone(), keep }, mut held)? } catch { std.sys.IoError { kind, .. } => .Failed { why: say_why(kind) } }
+        }
+        for h in held { std.sync.Shared.with_mutex<Vec<Held>, ()>(state, |mut all: Vec<Held>| all.push(h.clone())) }
+        done
     }
     fn create(path: str, text: str) -> Outcome {
         try {
@@ -271,7 +281,46 @@ fn drop_file(at: str) -> bool needs { std.sys.Fs } {
 /// `text` is to replace `base`; `keep` gives `base` a dated backup.
 priv struct Swap { path: str, base: str, text: str, keep: bool }
 
-priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+/// What another program wrote into the note at `path` at the last moment, and what has no place on any disk yet. With `ours`, the
+/// note says that instead, and may be replaced.
+priv struct Held { path: str, ours: Option<Vec<u8>>, theirs: Vec<u8> }
+
+priv fn let_go(move all: std.sync.Shared<std.sync.Mutex<Vec<Held>>>) { std.sync.Shared.release_mutex<Vec<Held>>(move all) }
+
+priv fn none_held() -> Vec<Held> { [] }
+
+const HELD_BACK: str = "what another program wrote at the same moment cannot be stored. Make room on the disk, and leave the app open"
+
+/// Stores it in the backup folder and in its note. True when it is in the note. In `held` when it is in neither.
+priv fn settle(root: str, backup: str, h: Held, mut held: Vec<Held>) -> bool needs { Disk, std.sys.Fs, std.sys.Clock } {
+    let kept = try {
+        keep_bytes(backup, h.path, h.theirs.view_of())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let back = false
+    if h.ours is .Some(ours) {
+        try {
+            let at = real_file(root, h.path)?
+            let spare = spare_name(folder_of(at))
+            defer { let _ = drop_file(spare) }
+            put_bytes(spare, h.theirs.view_of(), .CreateNew)?
+            Disk.keep_extras(at, spare)
+            match take_place(spare, at, ours.view_of())? {
+                .Done => { back = true }
+                .No => ()
+                .Over { theirs } => {
+                    back = true
+                    let _ = settle(root, backup, Held { path: h.path.clone(), ours: .None, theirs }, mut held)
+                }
+            }
+            sync_folder(folder_of(at))?
+        } catch { std.sys.IoError { .. } => () }
+    }
+    if !kept && !back { held.push(h.clone()) }
+    back
+}
+
+priv fn write_note(root: str, backup: str, swap: Swap, mut held: Vec<Held>) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let Swap { path, base, text, keep } = swap.clone()
     if !is_plain(path) && !is_plain_base(path) { fail std.sys.io(.Invalid, path) }
     let at = try { real_file(root, path)? } catch {
@@ -301,7 +350,7 @@ priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { Disk, 
             std.sys.IoError { kind, .. } => if is_missing(kind) { can = false } else { fail std.sys.io(kind, at) }
         }
     }
-    if !can { return replace_note(backup, swap, spare, at)? }
+    if !can { return replace_note(root, backup, swap, spare, at, mut held)? }
     // From here on `spare` is the version that was replaced, and must not be dropped unread.
     swapped = true
     let old = try { text_at(spare)? } catch { std.sys.IoError { .. } => .None }
@@ -319,7 +368,7 @@ priv fn write_note(root: str, backup: str, swap: Swap) -> Outcome needs { Disk, 
 }
 
 /// The last part of a save on a disk that cannot swap. `spare` holds the new text.
-priv fn replace_note(backup: str, swap: Swap, spare: str, at: str) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn replace_note(root: str, backup: str, swap: Swap, spare: str, at: str, mut held: Vec<Held>) -> Outcome needs { Disk, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let path = swap.path.clone()
     Disk.keep_extras(at, spare)
     // The old version is safe before the note changes, so nothing has to be put right after a crash.
@@ -334,12 +383,10 @@ priv fn replace_note(backup: str, swap: Swap, spare: str, at: str) -> Outcome ne
         }
         .No => ()
         .Over { theirs } => {
-            // Safe in the backup folder first, and then back in its place.
-            keep_bytes(backup, path, theirs.view_of())?
-            put_bytes(spare, theirs.view_of(), .CreateNew)?
-            Disk.keep_extras(at, spare)
-            if take_place(spare, at, std.bytes.of_str(swap.text).view_of())? is .Over { theirs: more } { keep_bytes(backup, path, more.view_of())? }
-            sync_folder(folder_of(at))?
+            let back = settle(root, backup, Held { path, ours: .Some(std.bytes.of_str(swap.text).view_of().to_vec()), theirs }, mut held)
+            if !held.is_empty() { return .Failed { why: HELD_BACK } }
+            // Some later version may be in the note by now.
+            if !back && text_at(at)? is .Some(now) && now == swap.text { return .Failed { why: "another program changed it at the same moment. What it wrote is with the older versions" } }
         }
     }
     .Changed { theirs: text_at(at)? }
@@ -458,11 +505,18 @@ priv fn give_name(old: str, new: str) -> Outcome needs { Disk, std.sys.Fs } fail
     confirmed([folder_of(new), folder_of(old)])
 }
 
-/// Whether both names lead to the same entry of a folder, so that a new name can replace nothing. Two links to one file are two entries.
+/// Whether both names are the same entry of a folder, so that a new name can replace nothing. A link is another entry than what it
+/// leads to, and two names of one file are two entries.
 priv fn is_respelled(old: str, new: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if old == new || !is_same(old, new) || !(folder_of(old) == folder_of(new) || is_same(folder_of(old), folder_of(new))) { return false }
+    if old == new || !is_same(old, new) { return false }
+    let dir = std.sys.Fs.resolve(folder_of(new))?
+    if !is_same(std.sys.Fs.resolve(folder_of(old))?, dir) { return false }
     let name = std.path.file_name(new) ?? ""
-    !std.sys.Fs.list(folder_of(new))?.any({ e => e.name == name })
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir)?]
+    if names.contains(name) { return false }
+    let same: u64 = 0
+    for n in names { if is_same("$dir/$n", new) { same += 1 } }
+    same == 1
 }
 
 priv fn trash_note(root: str, path: str) -> Outcome needs { Disk, std.sys.Fs } fails { std.sys.IoError } {
@@ -551,10 +605,10 @@ priv fn clear_folder(root: str, backup: str, from: str, to: str) -> Option<str> 
     .Some("$to $n")
 }
 
-/// Whether two names are one folder. On most Macs that is so when only capitals differ, or how an accent is written.
+/// Whether two names are one file or folder, and not a link to it. On most Macs that is so when only capitals differ, or how an accent is written.
 priv fn is_same(a: str, b: str) -> bool needs { std.sys.Fs } {
     try {
-        let (x, y) = (std.sys.Fs.stat(a)?, std.sys.Fs.stat(b)?)
+        let (x, y) = (std.sys.Fs.lstat(a)?, std.sys.Fs.lstat(b)?)
         x.inode == y.inode && x.dev == y.dev
     } catch { std.sys.IoError { .. } => false }
 }
