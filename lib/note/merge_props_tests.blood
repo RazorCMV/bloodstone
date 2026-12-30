@@ -1,0 +1,11 @@
+namespace note
+
+test "missing properties keep their lines and an unusual list stays put" {
+    let src = "---\ntags: [plan]\naliases: [Alpha]\nstatus: done # why\n---\nA"
+    let (all, left) = merge_props("B", src, [])
+    assert left.is_empty() && done("B", all) == "---\ntags: [plan]\naliases: [Alpha]\nstatus: done # why\n---\nB"
+    let there = "---\ntags:\n  - x # why\n\"status\": draft\n---\n"
+    let (some, missed) = merge_props(there, src, [])
+    assert missed == ["tags", "status"]
+    assert done(there, some) == "---\ntags:\n  - x # why\n\"status\": draft\naliases: [Alpha]\n---\n"
+}

@@ -1,0 +1,20 @@
+namespace bloodsidian
+
+test "a merge joins lists and says which properties stayed behind" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let there = "---\ntags: [a, b] # keep\naliases: One\nstatus: draft\n---\nB"
+            let src = "---\naliases: [One, Two, Two]\ntags:\n  - B\n  - c\nstatus: done\nodd: |\n  text\nref: \"[[from]]\"\n---\nA"
+            let s = desk(there)
+            put("/e/from.md", src)
+            s.refresh(vault.list_all("/e"))
+            settle_all(mut s)
+            s.jobs.push(.Vault { job: .Merge { from: "from.md", to: "n.md" } })
+            settle_all(mut s)
+            assert on_disk("/e/n.md") == .Some("---\ntags: [a, b, c] # keep\naliases: [One, Two]\nstatus: draft\nref: \"[[n]]\"\n---\nB\n\nA\n")
+            assert s.notice.contains("status") && s.notice.contains("odd")
+            ask_and_wait(mut s, .Unrename)
+            assert on_disk("/e/n.md") == .Some(there) && on_disk("/e/from.md") == .Some(src)
+        }
+    }
+}

@@ -149,7 +149,7 @@ test "two notes become one, with all links, and one step makes them two again" {
             assert s.ask.on is .Some(_) && on_disk("/e/n.md") is .Some(_)
             ask_and_wait(mut s, .AskEnter)
             assert on_disk("/e/n.md") is .None && on_disk("/e/.trash/n.md") is .Some(_)
-            assert on_disk("/e/deep/to.md") is .Some(t) && t == "First\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
+            assert on_disk("/e/deep/to.md") is .Some(t) && t == "---\r\ntags: x\r\n---\r\nFirst\r\n\r\n# Part\r\nSee [o](other.md)\r\n"
             assert on_disk("/e/links.md") is .Some(t) && t == "[[to]] [[to#Part|p]] `[[n]]`"
             assert on_disk("/e/b.canvas") is .Some(t) && t.contains("\"file\":\"deep/to.md\"") && t.contains("see [[to]]")
             assert s.path() == "deep/to.md" && s.tree.find("n.md") is .None
@@ -175,7 +175,7 @@ test "a merged note is whole although a link in its properties got shorter" {
             settle_all(mut s)
             s.jobs.push(.Vault { job: .Merge { from: "LongName.md", to: "B.md" } })
             settle_all(mut s)
-            assert on_disk("/e/B.md") == .Some("B\n\nFIRST LINE \u{e4}\n") && on_disk("/e/LongName.md") is .None
+            assert on_disk("/e/B.md") == .Some("---\nref: \"[[B]]\"\n---\nB\n\nFIRST LINE \u{e4}\n") && on_disk("/e/LongName.md") is .None
         }
     }
 }

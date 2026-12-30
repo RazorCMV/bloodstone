@@ -218,6 +218,11 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     body = body[first..].clone()
     while body.ends_with("\n") || body.ends_with("\r") { body = body[0..body.len() - 1].clone() }
     let edits = m.edits(there, to, to)
+    let (props, left) = note.merge_props(there, led, [(e.from, e.to) for e in edits])
+    if !props.is_empty() {
+        edits.append_move(as_edits(props))
+        edits.sort_by { a, b => std.Ord.cmp(a.from, b.from) }
+    }
     if !body.is_empty() { edits.push(at_end(there, if there[note.front_end(there)..].trim_view().is_empty() || there.ends_with("\n\n") || there.ends_with("\r\n\r\n") { body } else { "\n$body" })) }
     let done: Vec<Followed> = []
     if !edits.is_empty() {
@@ -278,6 +283,7 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     s.refresh(vault.list_all(s.lib.root))
     s.open(to, "", false)
     let told = "${file_title(from)} is now at the end of ${file_title(to)}${if links > 0 { ", and ${count_of(links, "link")} changed" } else { "" }}."
+    if !left.is_empty() { told.push(" Properties left out: ${std.text.join(left, ", ")}.") }
     told.push(unsure(outcome))
     if !gone { told = "$told The old note could not be moved to the folder .trash." }
     if !missed.is_empty() { told = "$told These notes could not be changed: ${some_names(missed)}." }

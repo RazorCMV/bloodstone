@@ -1,0 +1,80 @@
+/// Properties that can follow a note into another one.
+namespace note
+
+priv fn merge_items(v: Value, tags: bool) -> Option<Vec<str>> {
+    match v {
+        .List { items } => .Some(items.clone())
+        .Text { text } => {
+            if text.is_empty() { return .Some([]) }
+            if !tags { return .Some([text.clone()]) }
+            .Some([t.clone() for t in text.replace(",", " ").split(" ") if !t.is_empty()])
+        }
+        _ => .None
+    }
+}
+
+priv fn joined_value(old: Value, added: Value, tags: bool) -> Option<str> {
+    let items = merge_items(old, tags) ?? return .None
+    items.append_move(merge_items(added, tags) ?? return .None)
+    let seen: std.Map<str, bool> = std.Map.new()
+    let out: Vec<str> = []
+    for item in items {
+        let key = if tags { std.text.lower(item.strip_prefix("#") ?? item.clone()) } else { item.clone() }
+        if seen.contains(key) { continue }
+        seen.insert(key, true)
+        out.push(written(item, "", true))
+    }
+    let flow = "[${std.text.join(out, ", ")}]"
+    if flow_items(flow) is .None { return .None }
+    .Some(flow)
+}
+
+priv fn key_of(p: Prop) -> str {
+    if !p.name.is_empty() { return p.name.clone() }
+    let .Raw { text } = p.value else { return "?" }
+    let colon = text.find_byte_from(0, |c: u8| c == ':' || c == '\n') ?? return "?"
+    let key = text[0..colon].trim()
+    scalar(key) ?? key
+}
+
+/// The added note already has its links for the new folder. Keep the other note's own links clear of these changes.
+pub fn merge_props(there: str, added: str, links: Vec<(u64, u64)>) -> (Vec<Patch>, Vec<str>) {
+    let front = front_end(there)
+    let old = read_props(there, front)
+    let props = read_props(added, front_end(added))
+    let out: Vec<Patch> = []
+    let left: Vec<str> = []
+    let lines = ""
+    let eol = if there.contains("\r\n") { "\r\n" } else { "\n" }
+    for p in props {
+        let name = key_of(p)
+        let key = std.text.lower(name)
+        let found = [i for i in 0..old.len() if std.text.lower(key_of(old[i])) == key]
+        if p.value is .Raw { .. } || found.len() > 1 || props.any({ q => q.start != p.start && std.text.lower(key_of(q)) == key }) {
+            if !left.contains(name) { left.push(name.clone()) }
+            continue
+        }
+        if found.is_empty() {
+            let from = line_around(added, p.start).0
+            let to = line_around(added, p.end).1
+            lines.push(added[from..to].clone().replace("\r\n", "\n").replace("\n", eol))
+            lines.push(eol)
+            continue
+        }
+        let was = old[found[0]].clone()
+        if was.value == p.value { continue }
+        if (key == "tags" || key == "aliases") && !links.any({ l => l.0 < was.end && l.1 > was.start }) {
+            if joined_value(was.value, p.value, key == "tags") is .Some(flow) {
+                let gap = if was.start > 0 && there.byte(was.start - 1) == ':' { " " } else { "" }
+                out.push(Patch { from: was.start, to: was.end, text: "$gap$flow" })
+                continue
+            }
+        }
+        left.push(name.clone())
+    }
+    if !lines.is_empty() {
+        let at = if front > 0 { line_around(there, front - 1).0 } else if there.starts_with("\u{feff}") { 3u64 } else { 0u64 }
+        out.push(Patch { from: at, to: at, text: if front == 0 { "---$eol$lines---$eol" } else { lines } })
+    }
+    (out, left)
+}
