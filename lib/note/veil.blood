@@ -62,7 +62,7 @@ priv fn name_shut(s: view str, at: u64, mut none: Vec<u64>) -> Option<u64> {
     let e = at + 1
     while e < s.len() && s.byte(e) > ' ' && s.byte(e) != last { e += 1 }
     if e < s.len() && s.byte(e) == last {
-        return if last != '>' || s[at..e].contains(":") || s[at..e].contains("@") { .Some(e) } else { .None }
+        if last != '>' || s[at..e].contains(":") || s[at..e].contains("@") { return .Some(e) }
     }
     none[kind] = e
     .None
