@@ -258,9 +258,16 @@ fn State.text_from(mut s: State, template: str, path: str, day: Option<i64> = .N
     }
 }
 
+/// Why no note can be named with this format. Another name than Obsidian's would make a second note for the same day.
+fn name_trouble(format: str) -> Option<str> {
+    let sign = note.unknown_sign(format) ?? return .None
+    .Some("The date format “$format” in Obsidian's settings has “$sign”, which is not known here, so no note was opened or made.")
+}
+
 /// The path of the note of this day or week, which is made when there is none. True when it was made.
 fn State.make_diary(mut s: State, week: bool, day: Option<i64> = .None) -> Result<(str, bool), str> needs { save.Notes, vault.Files, std.sys.Clock } {
     let d = if week { s.vault.week.clone() } else { s.vault.day.clone() }
+    if name_trouble(d.format) is .Some(why) { return .Err(why) }
     let name = "${note.date_text(seconds_of(day), d.format)}.md"
     let path = if d.folder.is_empty() { name } else { "${d.folder}/$name" }
     if s.tree.find(path) is .Some(_) {
