@@ -102,10 +102,10 @@ priv fn value_end(line: view str) -> u64 {
 }
 
 /// One item of a list: where its value stands, and what it says.
-priv struct Item { from: u64, to: u64, text: str }
+struct Item { from: u64, to: u64, text: str }
 
 /// The items of `[a, "b, c"]`.
-priv fn flow_items(s: view str) -> Option<Vec<Item>> {
+fn flow_items(s: view str) -> Option<Vec<Item>> {
     if s.len() < 2 || s.byte(0) != '[' || s.byte(s.len() - 1) != ']' { return .None }
     let out: Vec<Item> = []
     let end = s.len() - 1
@@ -140,7 +140,7 @@ priv fn item_in(s: view str, from: u64, to: u64) -> Option<Item> {
 }
 
 /// The items of a list with one item a line, which starts at the end of the line above it. All must be moved in as far as the first.
-priv fn line_items(s: view str) -> Option<Vec<Item>> {
+fn line_items(s: view str) -> Option<Vec<Item>> {
     let out: Vec<Item> = []
     let indent: Option<u64> = .None
     let at = s.find_byte_from(0, |c: u8| c == '\n') ?? return .None
@@ -223,7 +223,7 @@ pub fn read_props(src: str, front: u64) -> Vec<Prop> {
 }
 
 /// Text as a value. `was` is how it is written now: quotes of one kind stay.
-priv fn written(text: str, was: view str, in_list: bool) -> str {
+fn written(text: str, was: view str, in_list: bool) -> str {
     let single = was.starts_with("'")
     let double = was.starts_with("\"")
     // Yes in place of no, or a number that reads as another one: 007 would be 7.
@@ -351,7 +351,7 @@ priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, below: bool) ->
 pub struct Patch { from: u64, to: u64, text: str }
 
 /// Names whose value is always a list, as Obsidian wants it.
-priv fn is_list_name(name: str) -> bool { name == "tags" || name == "aliases" || name == "cssclasses" }
+fn is_list_name(name: str) -> bool { name == "tags" || name == "aliases" || name == "cssclasses" }
 
 /// Adds the property `name` as the last one, or says why it cannot be added. A note without properties gets a block for them.
 pub fn add_prop(src: str, front: u64, name: str, text: str) -> Result<Patch, str> {
