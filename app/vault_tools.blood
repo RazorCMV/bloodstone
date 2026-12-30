@@ -206,7 +206,7 @@ priv fn State.merge_notes(mut s: State, from: str, to: str) -> bool needs { save
     s.find.used = s.now
     while s.read_books() {}
     s.sync_books()
-    let (.Some(m), .Some(src), .Some(there)) = (index.Merge.new(s.lib.index.paths, from, to), s.says(from), s.says(to)) else {
+    let (.Some(m), .Some(src), .Some(there)) = (index.Merge.new(s.lib.index.paths, from, to, s.lib.hidden), s.says(from), s.says(to)) else {
         s.notice = "One of the notes cannot be read, so they were not merged."
         return false
     }

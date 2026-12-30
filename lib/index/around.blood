@@ -61,12 +61,14 @@ pub fn Books.links_to(l: Books, x: Index, path: str) -> Vec<Hit> {
 }
 
 /// Where the note at `path` leads, each place once, in the order of the note. Pictures and other files are left out.
-pub fn Books.ways_from(l: Books, x: Index, notes: u64, path: str) -> Vec<Way> {
+/// `rest` has the files that the app does not show.
+pub fn Books.ways_from(l: Books, x: Index, notes: u64, path: str, rest: Index = Index {}) -> Vec<Way> {
     let out: Vec<Way> = []
     let i = l.docs.find_index() { d => d.path == path } ?? return out
     for name in l.docs[i].links {
         let found = x.find(name, path)
         if found is .Some(f) && (f >= notes || x.paths[f] == path) { continue }
+        if found is .None && last_part(name).contains(".") && rest.find(name, path) is .Some(_) { continue }
         let to: Option<str> = match found { .Some(f) => .Some(x.paths[f].clone()), .None => .None }
         let same = out.find_index() { w => if to is .Some(p) { w.path == .Some(p.clone()) } else { w.path is .None && title_of(w.name) == title_of(name) } }
         if same is .Some(s) { out[s].count += 1 } else { out.push(Way { name: name.clone(), path: to, count: 1 }) }
@@ -87,68 +89,29 @@ priv fn stands_alone(low: str, from: u64, to: u64) -> bool {
 /// Where a note's own text cannot take a new link: properties, code, links, web addresses, HTML and tags. In order.
 pub fn closed_parts(text: str) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
-    let i: u64 = 0
-    if text.starts_with("---\n") || text.starts_with("---\r\n") {
-        let at = line_end(text, 0) + 1
-        while at < text.len() {
-            let end = line_end(text, at)
-            if text[at..end].trim_view() == "---" {
-                out.push((0, end))
-                i = end
-                break
-            }
-            at = end + 1
-        }
+    let front = note.front_end(text)
+    if front > 0 { out.push((0, if text.byte(front - 1) == '\n' { front - 1 } else { front })) }
+    for g in note.stretches(text, front) {
+        // Between the blocks only the addresses of links have words.
+        if g.kind is .Words { closed_between(text, g.from, g.to, mut out) } else if g.kind is .Code | .Html || text[g.from..g.to].contains("]:") { out.push((g.from, g.to)) }
     }
-    let fresh = i == 0
-    while i < text.len() {
+    out
+}
+
+/// The same in one part of a note, which no code or link reaches out of.
+priv fn closed_between(text: str, start: u64, stop: u64, mut out: Vec<(u64, u64)>) {
+    let i = start
+    while i < stop {
         let c = text.byte(i)
-        if fresh {
-            fresh = false
-            let at = i
-            while at < text.len() && (text.byte(at) == ' ' || text.byte(at) == '>') { at += 1 }
-            let mark: u8 = if at < text.len() && text.byte(at) == '~' { '~' } else { '`' }
-            let n = run_of(text, at, mark)
-            if n >= 3 {
-                let from = i
-                i = line_end(text, at) + 1
-                while i < text.len() {
-                    let a = i
-                    while a < text.len() && (text.byte(a) == ' ' || text.byte(a) == '>') { a += 1 }
-                    let closes = run_of(text, a, mark) >= n
-                    i = line_end(text, a) + 1
-                    if closes { break }
-                }
-                i = std.num.min(i, text.len())
-                out.push((from, i))
-                fresh = true
-                continue
-            }
-        }
-        if c == '\n' {
-            fresh = true
-            i += 1
-            continue
-        }
         let end: u64 = 0
-        if c == '`' {
-            let n = run_of(text, i, '`')
-            let j = i + n
-            while j < text.len() && !(text.byte(j) == '\n' && j + 1 < text.len() && text.byte(j + 1) == '\n') {
-                let m = run_of(text, j, '`')
-                if m == n {
-                    end = j + m
-                    break
-                }
-                j += std.num.max(m, 1)
-            }
-            if end == 0 { end = i + n }
+        if c == '`' || c == '$' {
+            end = note.past_closed(text, i, stop) ?? if c == '`' { i + run_of(text, i, c) } else { 0 }
         } else if c == '[' {
             // `[[name]]`, `[text](address)`, or a footnote. A lone bracket closes nothing.
-            let stop = line_end(text, i)
+            let last = std.num.min(line_end(text, i), stop)
             let deep: u64 = 0
             let j = i
-            while j < stop {
+            while j < last {
                 if text.byte(j) == '[' { deep += 1 }
                 if text.byte(j) == ']' {
                     deep -= 1
@@ -156,29 +119,28 @@ pub fn closed_parts(text: str) -> Vec<(u64, u64)> {
                 }
                 j += 1
             }
-            if j < stop {
+            if j < last {
                 let wiki = text.byte(i + 1) == '['
-                if j + 1 < stop && text.byte(j + 1) == '(' {
+                if j + 1 < last && text.byte(j + 1) == '(' {
                     let k = j + 1
-                    while k < stop && text.byte(k) != ')' { k += 1 }
-                    end = std.num.min(k + 1, stop)
+                    while k < last && text.byte(k) != ')' { k += 1 }
+                    end = std.num.min(k + 1, last)
                 } else if wiki || text.byte(i + 1) == '^' { end = j + 1 }
             }
         } else if c == '<' && i + 1 < text.len() && (std.text.is_ascii_alnum(text.byte(i + 1)) || text.byte(i + 1) == '/' || text.byte(i + 1) == '!') {
-            let stop = line_end(text, i)
+            let last = std.num.min(line_end(text, i), stop)
             let j = i
-            while j < stop && text.byte(j) != '>' { j += 1 }
-            if j < stop { end = j + 1 }
+            while j < last && text.byte(j) != '>' { j += 1 }
+            if j < last { end = j + 1 }
         } else if c == 'h' && (text[i..].starts_with("http://") || text[i..].starts_with("https://")) || (c == '#' && i + 1 < text.len() && text.byte(i + 1) > 32 && text.byte(i + 1) != '#' && (i == 0 || text.byte(i - 1) <= 32)) {
             end = i
-            while end < text.len() && text.byte(end) > 32 { end += 1 }
+            while end < stop && text.byte(end) > 32 { end += 1 }
         }
         if end > i {
             out.push((i, end))
             i = end
         } else { i += 1 }
     }
-    out
 }
 
 /// Where a text names one of `names`, which are in small letters, outside of links and code. Longer names win.

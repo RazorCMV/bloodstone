@@ -5,6 +5,8 @@ namespace bloodsidian
 pub struct Library { root: str = "", index: index.Index = index.Index {}, notes: u64 = 0, others: Vec<str> = [], answers: std.Map<str, dataview.Answer> = std.Map.new(), look: dataview.Look = dataview.Look {}
     /// Files that neither the tree nor a tab shows, such as PDFs. Links to them must follow when something moves.
     hidden: Vec<str> = []
+    /// The same files as links find them. They are apart from `index`, so that no list of notes has them.
+    rest: index.Index = index.Index {}
 }
 
 pub fn Library.new(root: str, all: vault.Listing) -> Library {
@@ -14,7 +16,7 @@ pub fn Library.new(root: str, all: vault.Listing) -> Library {
     for p in all.pictures { paths.push(p.clone()) }
     let others = [e.path.clone() for e in all.entries if e.kind is .File]
     for p in others { paths.push(p.clone()) }
-    Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone() }
+    Library { root: root.clone(), index: index.Index.new(paths), notes, others, hidden: all.others.clone(), rest: index.Index.new(all.others) }
 }
 
 /// The path a link leads to, or nothing.
@@ -24,6 +26,15 @@ pub fn Library.path_for(lib: Library, name: str, from: str) -> Option<str> {
     let i = lib.index.find(name, from) ?? return .None
     .Some(lib.index.paths[i].clone())
 }
+
+/// The file that no tab shows, such as a PDF, that a link leads to. What a tab can show comes first, and a file without an
+/// ending is none: such a name asks for a note.
+pub fn Library.outside_for(lib: Library, name: str, from: str) -> Option<str> {
+    if name.is_empty() || !(std.path.file_name(name) ?? "").contains(".") || lib.index.find(name, from) is .Some(_) { return .None }
+    .Some(lib.rest.paths[lib.rest.find(name, from)?].clone())
+}
+
+fn Library.has(lib: Library, name: str, from: str) -> bool { lib.path_for(name, from) is .Some(_) || lib.outside_for(name, from) is .Some(_) }
 
 /// A group of blocks that came from the note at `path`.
 priv struct Source { group: u64, path: str }
@@ -49,12 +60,12 @@ fn check_links(mut t: note.Text, from: str, lib: Library) {
         m.link = match m.link {
             .Web { url } => match index.aim_of(url) {
                 .Web { url: safe } => .Web { url: safe }
-                .File { target } => if lib.path_for(target.name, from) is .Some(_) { note_link(target) } else { .Missing }
+                .File { target } => if lib.has(target.name, from) { note_link(target) } else { .Missing }
                 .Refused { .. } => .Missing
             }
             .Note { target } => {
                 let to = index.split_target(target)
-                if lib.path_for(to.name, from) is .Some(_) { note_link(to) } else { .Missing }
+                if lib.has(to.name, from) { note_link(to) } else { .Missing }
             }
             .Missing => .Missing
             .None => .None
@@ -67,7 +78,7 @@ priv fn note_link(t: index.Target) -> note.Link {
 }
 
 /// What an embed turns out to be.
-priv enum Found { Picture { path: str }, Other { path: str, part: str }, Note { path: str, part: str }, Nothing { why: str } }
+priv enum Found { Picture { path: str }, Other { path: str, part: str }, Note { path: str, part: str }, Outside { path: str }, Nothing { why: str } }
 
 priv fn find_embed(target: str, from: str, lib: Library) -> Found {
     match index.aim_of(target) {
@@ -81,9 +92,16 @@ priv fn find_embed(target: str, from: str, lib: Library) -> Found {
                     .Canvas => .Nothing { why: "${file_title(path)} is a canvas. A link opens it." }
                 }
             }
-            .None => .Nothing { why: "There is no file called ${t.name} in this vault." }
+            .None => if lib.outside_for(t.name, from) is .Some(path) { .Outside { path } } else { .Nothing { why: "There is no file called ${t.name} in this vault." } }
         }
     }
+}
+
+/// Replaces an embed of a file that is not shown here by its name, which opens it in its own app.
+priv fn name_instead(mut b: note.Block, path: str) {
+    let name = std.path.file_name(path) ?? path.clone()
+    b.target = ""
+    b.text = note.Text { plain: "$name opens in its own app.", marks: [note.Inline { start: 0, end: name.len(), link: .Note { target: path.clone() } }] }
 }
 
 /// Replaces an embed by a line that says why it cannot be shown. An embed without a target is only its text.
@@ -164,6 +182,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
                     b.target = ""
                     b.text = note.Text { plain: "${file_title(p)} is not shown here: notes are shown inside notes only one level deep.", marks: [link] }
                 }
+                .Outside { path: p } => name_instead(mut b, p)
                 .Nothing { why } => say_instead(mut b, why)
             }
         }
@@ -271,6 +290,10 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
                 page.note.blocks.push(move b)
             }
             .Note { path: p, part } => put_note(mut page, b, p, part, lib, mut inside)
+            .Outside { path: p } => {
+                name_instead(mut b, p)
+                page.note.blocks.push(move b)
+            }
             .Nothing { why } => {
                 say_instead(mut b, why)
                 page.note.blocks.push(move b)

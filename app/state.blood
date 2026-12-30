@@ -443,7 +443,7 @@ priv fn State.follow_link(mut s: State, row: u64, cell: u64, mark: u64, tab: boo
         .Web { url } => { s.errands.url = url }
         .Note { target } => {
             let t = index.split_target(target)
-            let .Some(path) = s.lib.path_for(t.name, from) else { return }
+            let .Some(path) = s.lib.path_for(t.name, from) else { return s.want_outside(t.name, from) }
             if !vault.is_picture(path) { s.open(path, t.part, tab) }
         }
         .Missing => s.want_missing(row, cell, mark)
