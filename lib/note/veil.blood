@@ -5,9 +5,9 @@ namespace note
 /// Stands for each byte of a remark while Markdown is read, so that all other bytes keep their places.
 priv const VEIL: u8 = 2
 
-/// A remark at `from..to`. `alone` is true when nothing else stands on its lines.
+/// A remark at `from..to`. `alone` is true when nothing else stands on its lines, and `step` when it says `step`.
 @derive(Copy, Eq, Show)
-struct Veil { from: u64, to: u64, alone: bool = false }
+struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false }
 
 /// The remarks of a note in order. `cut` is where a remark starts of which the end is not sure: `strict` hides all that follows it.
 struct Veils { all: Vec<Veil> = [], cut: Option<u64> = .None }
@@ -275,6 +275,8 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
     if !may_veil(src) { return v }
     let l = Lines {}
     let from = front
+    // Where the paragraph being read ends.
+    let para: u64 = 0
     if from == 0 && has(src, 0, "\u{feff}") { from = 3 }
     while from < src.len() {
         let line = l.read(src, from)
@@ -292,7 +294,8 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             if c == '[' && i >= link && link_shut(src, i) is .Some(e) { link = e }
             if c == '`' && i >= link {
                 let n = run_here(src, i)
-                i = code_end(src, i, n, words_stop(src, i)) ?? i + n
+                if i >= para { para = words_stop(src, i) }
+                i = code_end(src, i, n, para) ?? i + n
                 continue
             }
             let own = i == at
@@ -320,7 +323,8 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             let rest = e
             while rest < src.len() && is_blank(src.byte(rest)) { rest += 1 }
             let whole = src[i..e].contains("\n") || c == '<' || fresh
-            v.all.push(Veil { from: i, to: e, alone: own && whole && ends_line(src, rest) && e >= i + 5 })
+            let step = c == '%' && std.text.lower(src[i..e].clone().replace("%", "").trim()) == "step"
+            v.all.push(Veil { from: i, to: e, step, alone: own && whole && ends_line(src, rest) && e >= i + 5 })
             if own && ends_line(src, rest) && whole { l.words = false }
             i = e
         }
@@ -396,6 +400,31 @@ fn shows_remark(s: view str) -> bool {
         i += 1
     }
     false
+}
+
+/// Whether a text on show has the sign of a remark in it, other than in code, that its source did not escape.
+fn Text.shows_remark(t: Text, source: view str) -> bool {
+    if !may_veil(t.plain) { return false }
+    let words = ""
+    let at: u64 = 0
+    for m in t.marks {
+        if !m.style.code && !m.style.math { continue }
+        words.push(t.plain[at..std.num.max(m.start, at)])
+        words.push(" ")
+        at = m.end
+    }
+    words.push(t.plain[at..t.plain.len()])
+    if !may_veil(words) { return false }
+    let (rest, i) = ("", 0u64)
+    while i < source.len() {
+        let from = i
+        if source.byte(i) == '\\' { i += 1; from = std.num.min(i + 1, source.len()) }
+        i = from
+        while i < source.len() && source.byte(i) != '\\' { i += 1 }
+        if source.is_char_boundary(from) { rest.push(source[from..i]) }
+        rest.push(" ")
+    }
+    may_veil(rest)
 }
 
 /// A block of which nothing is on show, because all of it is private.

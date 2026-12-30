@@ -70,6 +70,17 @@ test "whatever the text, a strict reading never shows a sign that could be a rem
     }
 }
 
+test "a remark says where the next step begins" {
+    let n = read("a\n\n%% Step %%\n\nb\n\n%%\nstep by step\n%%")
+    assert n.blocks[1].is_veiled() && n.blocks[1].info == "step" && n.blocks[3].is_veiled() && n.blocks[3].info.is_empty()
+}
+
+test "a backtick in a tag or an address is no code to hide behind" {
+    for src in ["Seen <b title=\"`\">%%SECRET%%</b title=\"`\">", "<https://a.org/`> %%SECRET%% <https://b.org/`>", "| <https://a.org/`> %%SECRET%% <https://b.org/`> |\n|--|", "> [!tip] <https://a.org/`> <!-- SECRET --> <https://b.org/`>"] {
+        assert !shown(src, true).contains("SECRET")
+    }
+}
+
 test "a remark can be written in, and the rest keeps its places" {
     let src = "Seen %%not seen%% text"
     let b = read(src).blocks[0].clone()

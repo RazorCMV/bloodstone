@@ -64,7 +64,7 @@ pub struct Block {
     /// What an embed shows: a link target or an address.
     target: str = ""
     /// The word after a code fence, such as `go`, or the width given for an image. A formula between `$$` is code of
-    /// the kind `math`.
+    /// the kind `math`, and a remark that begins the next step of the note is of the kind `step`.
     info: str = ""
     marker: Marker = .None
     /// The letter in the box of a task that is neither open nor done, such as `/`.

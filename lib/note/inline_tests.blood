@@ -103,7 +103,7 @@ test "a task can have no words, and any state" {
         assert at > 0 && src.byte(at - 1) == '['
         if !words.is_empty() { assert src.byte(b.trace(src, 0)[0]) == 'a' }
     }
-    for src in ["- [a](b)", "- [ab] c", "- [x]d", "- [[a]] b", "[/] a", "- [] a", "- [^1] a", "- [ ]"] { assert !(read(src).blocks[0].marker is .Task { .. }) }
+    for src in ["- [a](b)", "- [ab] c", "- [x]d", "- [[a]] b", "[/] a", "- [] a", "- [^1] a", "- [ ]", "- [1] a\n\n[1]: https://a.org"] { assert !(read(src).blocks[0].marker is .Task { .. }) }
     assert read("- [ ] \n- b").blocks.len() == 2 && read("- [/] a\n    - [x] b").blocks[1].marker == .Task { done: true }
 }
 

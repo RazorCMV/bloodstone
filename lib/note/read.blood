@@ -83,6 +83,8 @@ priv fn Reader.put_veiled(mut r: Reader, src: md.Span) {
     let (marker, item, fresh) = (r.marker, r.item, r.fresh)
     r.marker = .None
     r.put(Block { kind: .Para, start: 0, end: 0, tight: true }, src)
+    let last = r.blocks.len() - 1
+    if r.veil < r.veils.len() && r.veils[r.veil].step { r.blocks[last].info = "step" }
     r.marker = marker
     r.item = item
     r.fresh = fresh
@@ -92,7 +94,14 @@ priv fn Reader.put_veiled(mut r: Reader, src: md.Span) {
 priv fn Reader.words(mut r: Reader, mut inl: md.Inlines, bytes: [u8], cell: bool, src: md.Span) -> Text {
     let s = std.text.from_utf8_lossy(bytes)
     r.look_for(s, src)
-    if s.contains("\u{2}") { read_inline(mut inl, unveil(s).trim(), cell) } else { read_inline(mut inl, bytes, cell) }
+    if s.contains("\u{2}") { r.inline(mut inl, unveil(s).trim(), cell, src) } else { r.inline(mut inl, s, cell, src) }
+}
+
+/// Reads words from which the remarks were taken out. A sign of one that is still on show was taken for code by mistake.
+priv fn Reader.inline(mut r: Reader, mut inl: md.Inlines, s: view str, cell: bool, src: md.Span) -> Text {
+    let t = read_inline(mut inl, s, cell)
+    if r.strict && r.leak is .None && t.shows_remark(s) { r.leak = .Some(src.start + r.front) }
+    t
 }
 
 priv fn Reader.look_for(mut r: Reader, s: view str, src: md.Span) {
@@ -249,7 +258,7 @@ priv fn line_stop(s: view str, at: u64) -> u64 { next_of(s, "\n", at) ?? s.len()
 priv fn callout_head(line: view str) -> Option<(str, bool, bool, u64)> {
     if !line.starts_with("[!") { return .None }
     let .Some(end) = next_of(line, "]", 2) else { return .None }
-    let style = std.text.lower(line[2..end].clone())
+    let style = std.text.lower(unveil(line[2..end]))
     if next_of(style, "|", 0) is .Some(bar) { style = style[0..bar].clone() }
     if style.trim().is_empty() { return .None }
     let at = end + 1
@@ -271,6 +280,9 @@ priv fn piece(b: md.Batch, span: md.Span, src: md.Span, from: u64, to: u64, last
     md.Span { start, end: if to >= last { src.end } else { std.num.min(s.end, src.end) } }
 }
 
+/// Whether `[sign]` is a link, because the note says elsewhere where it leads.
+priv fn leads(mut inl: md.Inlines, sign: str) -> bool { std.text.is_ascii_alnum(sign.byte(0)) && sign != "x" && sign != "X" && !read_inline(mut inl, "[$sign]", false).marks.is_empty() }
+
 /// Reads a paragraph: it may open a callout, carry a `^name`, and hold embeds, which become blocks of their own.
 priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, tight: bool, src: md.Span, all: view str) {
     let whole = std.text.from_utf8_lossy(span.slice(b.text))
@@ -288,7 +300,7 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     let at: u64 = 0
     if r.item is .Some(_) && r.marker is .Bullet | .Number { .. } {
         let to = b.source_span(span).end
-        if box_at(whole, to < all.len() && is_blank(all.byte(to))) is .Some((sign, words)) {
+        if box_at(whole, to < all.len() && is_blank(all.byte(to))) is .Some((sign, words)) && !leads(mut inl, sign) {
             r.marker = .Task { done: sign == "x" || sign == "X" }
             if sign != " " && sign != "x" && sign != "X" { r.state = sign }
             at = words
@@ -297,7 +309,7 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     if r.fresh && callout_head(whole) is .Some((style, folds, open, title)) {
         let line = next_of(whole, "\n", 0) ?? whole.len()
         let words = unveil(whole[std.num.min(title, line)..line]).trim()
-        let t = read_inline(mut inl, if words.is_empty() { title_of(style) } else { words }, false)
+        let t = r.inline(mut inl, if words.is_empty() { title_of(style) } else { words }, false, src)
         if r.innermost() is .Some(g) { r.groups[g].kind = .Callout { style, folds, open } }
         let used = b.source_span(md.Span { start: span.start, end: span.start + line })
         r.put(Block { kind: .Title, start: 0, end: 0, text: move t }, md.Span { start: src.start, end: std.num.min(used.end, src.end) })
@@ -325,7 +337,7 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
         let shown = next_shown(whole[0..end], at)
         let stop = match shown { .Some(s) => s.start, .None => end }
         if !says_nothing(whole[at..stop]) || (shown is .None && r.blocks.len() == first) {
-            let t = read_inline(mut inl, unveil(whole[at..stop]).trim(), false)
+            let t = r.inline(mut inl, unveil(whole[at..stop]).trim(), false, src)
             r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight }, piece(b, span, src, at, stop, end))
         }
         let .Some(s) = shown else { break }
@@ -350,7 +362,7 @@ priv fn Reader.put_feet(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.I
     for (name, from, to) in definitions_in(whole) {
         // A later paragraph of a footnote starts with the sign alone.
         let more = name.is_empty() && from < last && whole.byte(from) == 1
-        let t = read_inline(mut inl, unveil(whole[from + if more { 1 } else { 0 }..to]).trim(), false)
+        let t = r.inline(mut inl, unveil(whole[from + if more { 1 } else { 0 }..to]).trim(), false, src)
         if t.plain.is_empty() && name.is_empty() { continue }
         let place = piece(b, span, src, if from > 0 { from - name.len() - 4 } else { 0 }, to, last)
         r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight: true }, place)
