@@ -46,6 +46,8 @@ pub struct Ask {
     /// The text when the box opened.
     was: str = ""
     trouble: str = ""
+    /// Whether `trouble` warns of something that Enter would do, and was not on the screen yet.
+    unseen: bool = false
     /// The templates for a new note; the first one is empty and stands for none. `kind` is the chosen one.
     kinds: Vec<str> = []
     kind: u64 = 0
@@ -156,8 +158,12 @@ fn State.prop_place(mut s: State, i: u64, at: u64, name: str) -> Option<u64> {
     s.ask.trouble = "Another program changed it to “$now”. Enter writes yours over it."
     s.ask.on = .Some(.Property { at: place, name: name.clone() })
     s.ask.was = now
+    s.ask.unseen = true
     .None
 }
+
+/// The window shows all that was drawn.
+pub fn State.was_shown(mut s: State) { s.ask.unseen = false }
 
 /// The answer was given. True when the box may close.
 fn State.answer(mut s: State) -> bool {
@@ -192,6 +198,8 @@ fn State.answer(mut s: State) -> bool {
     if q is .Property { at, name } {
         let i = s.open_draft() ?? return true
         let src = s.drafts[i].doc.to_str()
+        // Pressed before the warning could be read.
+        if s.ask.unseen { return false }
         let at = s.prop_place(i, at, name) ?? return false
         if note.read_props(src, s.drafts[i].note.front).get_view(at) is .Some(p) && p.write(src, s.ask.text) is .Err(why) {
             s.ask.trouble = why.clone()

@@ -672,22 +672,58 @@ pub fn State.save_done(mut s: State, job: SaveJob, outcome: save.Outcome) {
     if s.draft_at(job.path) is .Some(i) { s.drafts[i].saved(job, outcome, now) }
 }
 
-/// How a save went, on its way back from the thread that did it.
-pub struct SaveAnswer { job: SaveJob, outcome: save.Outcome }
+/// How a save went, or where late changes of other programs are now, on its way back from the thread that did it.
+pub enum SaveAnswer { Saved { job: SaveJob, outcome: save.Outcome }, Late { found: Vec<save.Late> } }
+
+/// How often a place is looked for again for what could not be stored.
+pub const LATE_NS: u64 = 5_000_000_000
 
 /// Runs on its own thread, because a disk can be slow: writes one note after another until the channel closes.
-pub fn write_notes(jobs: std.sync.Channel<SaveJob>, done: std.sync.Channel<SaveAnswer>) needs { save.Notes } {
+pub fn write_notes(jobs: std.sync.Channel<SaveJob>, done: std.sync.Channel<SaveAnswer>, every: u64) needs { save.Notes } {
+    let next = std.perf.now_ns() + every
     loop {
-        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
-        let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
-        if done.send(SaveAnswer { job: move job, outcome: move outcome }) is .Err(_) { return }
+        let now = std.perf.now_ns()
+        if now >= next {
+            next = now + every
+            let found = save.Notes.retry()
+            if !found.is_empty() && done.send(.Late { found }) is .Err(_) { return }
+        }
+        match jobs.recv_timeout(std.num.max(next, now + 1) - now) {
+            .Ok(job) => {
+                let outcome = save.Notes.write(job.path, job.base, job.text, job.keep)
+                if done.send(.Saved { job: job.clone(), outcome: move outcome }) is .Err(_) { return }
+            }
+            .Err(.Timeout) => ()
+            .Err(.Closed) => return
+        }
+    }
+}
+
+pub fn State.hear_save(mut s: State, a: SaveAnswer) {
+    match a {
+        .Saved { job, outcome } => s.save_done(job, outcome)
+        .Late { found } => for l in found {
+            // Said once while it waits, and once when it has a place.
+            if l.at is .Nowhere && s.late_waits { continue }
+            s.late_waits = l.at is .Nowhere
+            s.notice = say_late(l)
+        }
+    }
+}
+
+priv fn say_late(l: save.Late) -> str {
+    let what = "What another program wrote into ${file_title(l.path)} while it was being saved"
+    match l.at {
+        .Versions => "$what is with the older versions of that note."
+        .Beside { path } => "$what is now in ${file_title(path)}."
+        .Nowhere => "$what cannot be stored. Make room on the disk, and leave the app open."
     }
 }
 
 /// Before the app closes: whatever could not be saved in its place becomes a note next to it, or at least a backup.
 /// Returns what to tell the user.
 pub fn State.rescue(mut s: State) -> Vec<str> needs { save.Notes } {
-    let out: Vec<str> = []
+    let out: Vec<str> = [say_late(l) for l in save.Notes.retry()]
     for d in s.drafts {
         if !d.is_dirty() { continue }
         let text = d.doc.to_str()
