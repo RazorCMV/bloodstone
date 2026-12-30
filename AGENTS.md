@@ -113,7 +113,9 @@
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
 - **Who may write:** `lib/save/save.blood`, with `disk.blood` beside it, alone changes notes. It compares, swaps and checks, and never replaces a
   version it has not seen. On disks that cannot swap (ExFAT, FAT, HFS+) `take_place` in
-  `lib/save/disk.blood` renames the new file over the note right after a last look, so there is nothing to repair at the next start. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
+  `lib/save/disk.blood` renames the new file over the note right after a last look, so there is nothing to repair at the next start.
+  Known and accepted there: text is lost when another program puts a new file in the note's place in that moment or pauses in the middle of writing into it, and on ExFAT a new
+  name can replace a file that another program makes in the same moment. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
