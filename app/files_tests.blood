@@ -221,3 +221,70 @@ test "after a change from outside the cursor stands between letters" {
     d.type_text("x")
     assert d.text().contains("x")
 }
+
+/// How the text can change under an open list without the user writing it.
+@derive(Copy, Eq, Show)
+priv enum Outside { Disk, Agent, Undo, OtherSide }
+
+/// Opens a list by typing `typed` behind `before`, lets the text become `after` in one of these ways, and chooses the first entry.
+priv fn chosen_late(before: str, typed: str, how: Outside, after: str) -> str needs { std.sys.Fs, std.sys.Clock, vault.Files, Ruler, Board, save.Notes } {
+    put("/e/t.md", "#garden")
+    put("/e/tpl/Day.md", "From a template")
+    let s = desk(before)
+    s.vault.templates = "tpl"
+    turn(mut s)
+    if how is .OtherSide { s.split() }
+    turn(mut s)
+    tell(mut s, .Begin)
+    tell(mut s, .Edit { op: .Select { from: before.len(), to: before.len() } })
+    if typed == "templates" { tell(mut s, .Edit { op: .Templates }) } else { type_in(mut s, typed) }
+    while s.run_offers() {}
+    if !s.names.on { return "nothing offered" }
+    s.save_soon()
+    tell(mut s, .Edit { op: .Release })
+    if !s.names.on { return "the list went by itself" }
+    let i = s.open_draft() ?? return "no draft"
+    match how {
+        .Disk => {
+            put("/e/n.md", after)
+            s.refresh(vault.list_all("/e"))
+        }
+        .Agent => {
+            let end = s.drafts[i].doc.len()
+            s.drafts[i].agent_swap(0, end, after)
+        }
+        .OtherSide => {
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .All })
+            s.ops.push(Wish { right: !s.right, path: "n.md", op: .Put { text: after.clone() } })
+            turn(mut s)
+        }
+        .Undo => s.drafts[i].undo()
+    }
+    s.prepare()
+    let open = if s.names.on { " (and the list stays)" } else { "" }
+    // Enter that was pressed on the old list arrives late.
+    s.names.on = true
+    tell(mut s, .Edit { op: .PutName { hit: 0 } })
+    s.save_soon()
+    tell(mut s, .Edit { op: .Release })
+    "${on_disk("/e/n.md") ?? ""}$open"
+}
+
+test "a list closes when the text under it changes, and an old choice writes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let after = "[[Budget approved]] today"
+            for typed in ["[[oth", "/head", "#gar", "templates"] {
+                for how in [Outside.Disk, .Agent, .OtherSide] { assert "$typed $how: ${chosen_late("", typed, how, after)}" == "$typed $how: $after" }
+            }
+            assert chosen_late("See ", "[[oth", .Undo, "") == "See "
+        }
+    }
+}
+
+test "a list of templates opened before anything was typed closes on a reload too" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        // The text of a note that was read anew counts its changes from the start again.
+        provide { save.Notes.Disk("/e", "/b") } { assert chosen_late("One two", "templates", .Disk, "Other words") == "Other words" }
+    }
+}

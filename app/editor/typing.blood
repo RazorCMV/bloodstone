@@ -136,7 +136,7 @@ fn key_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
 
 /// The keys that names on offer take for themselves.
 priv fn name_op(s: State, key: ui.KeyIn, m: ui.Mods) -> Option<Op> {
-    if !s.names.on || m.cmd || m.opt || m.shift { return .None }
+    if !s.names_fit() || m.cmd || m.opt || m.shift { return .None }
     match key {
         .Up => .Some(.StepName { down: false })
         .Down => .Some(.StepName { down: true })
@@ -449,6 +449,7 @@ const STILL: f32 = 4.0
 priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, Board } {
     let rev = s.drafts[i].doc.rev()
     let offers = op is .Type { .. } || op is .Erase { .. }
+    s.check_names()
     if !offers && !(op is .PutName { .. } || op is .StepName { .. } || op is .Save || op is .Release) { s.names.on = false }
     match op {
         .PutName { hit } => s.put_name(i, hit)
