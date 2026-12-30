@@ -171,10 +171,9 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
     let code = note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }
     if a.kind == "=" { return .Some(s.queries.known.show_inline(s.bases.world, a.src, this)) }
     if a.kind == "query" {
-        if dataview.strange_search(a.src) is .Some(part) { return .Some(dataview.refused("This search cannot be shown: $part is not supported here.", code)) }
         s.find.used = s.now
         s.sync_books()
-        return .Some(show_hits(s.books.search(index.read_query(a.src))))
+        return .Some(searched(a, s.books))
     }
     try {
         let job = QueryJob { ask: a.clone(), rev }
@@ -187,6 +186,12 @@ fn State.begin_query(mut s: State, a: Asked, rev: u64) -> Option<dataview.Answer
         s.queries.job = .Some(move job)
         .None
     } catch { dataview.Unclear { why } => .Some(dataview.refused("This query cannot be shown: $why.", code)) }
+}
+
+/// The answer to a search in these books.
+fn searched(a: Asked, books: index.Books) -> dataview.Answer {
+    if dataview.strange_search(a.src) is .Some(part) { return dataview.refused("This search cannot be shown: $part is not supported here.", note.Block { kind: .Code, start: 0, end: 0, text: note.Text { plain: a.src.clone() }, info: a.kind.clone() }) }
+    show_hits(books.search(index.read_query(a.src)))
 }
 
 /// The notes that a search found, with their lines.
