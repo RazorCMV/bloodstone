@@ -12,8 +12,16 @@ struct Veil { from: u64, to: u64, alone: bool = false, step: bool = false }
 /// The remarks of a note in order. `cut` is where a remark starts of which the end is not sure: `strict` hides all that follows it.
 struct Veils { all: Vec<Veil> = [], cut: Option<u64> = .None }
 
-/// Whether the text may hold remarks.
-fn may_veil(src: view str) -> bool { src.contains("%%") || src.contains("<!--") }
+/// Whether the text may hold remarks. Every note is asked at the start, so it looks only at each second byte: one of them is in every sign.
+fn may_veil(src: view str) -> bool {
+    let i: u64 = 1
+    while i < src.len() {
+        let c = src.byte(i)
+        if (c == '%' && (src.byte(i - 1) == '%' || has(src, i, "%%"))) || (c == '<' && has(src, i, "<!--")) || (c == '!' && has(src, i - 1, "<!--")) { return true }
+        i += 2
+    }
+    false
+}
 
 /// How many times the byte at `at` stands there in a row.
 fn run_here(s: view str, at: u64) -> u64 {
@@ -38,9 +46,10 @@ fn code_end(s: view str, at: u64, n: u64, to: u64) -> Option<u64> {
 fn link_shut(s: view str, at: u64) -> Option<u64> {
     if !has(s, at, "[[") { return .None }
     let e = next_of(s, "]]", at + 2) ?? return .None
-    let inside = s[at + 2..e]
-    if inside.trim_view().is_empty() || inside.contains("\n") || inside.contains("[[") { .None } else { .Some(e) }
+    if is_link_text(s[at + 2..e]) { .Some(e) } else { .None }
 }
+
+priv fn is_link_text(inside: view str) -> bool { !(inside.contains("[[") || inside.contains("\n") || inside.trim_view().is_empty()) }
 
 /// A place in a line. `spare` are columns of a tab that were not used yet.
 @derive(Copy)
@@ -83,7 +92,7 @@ priv fn Spot.over(p: Spot, src: view str, n: u64) -> Spot {
 priv fn ends_line(src: view str, at: u64) -> bool { at >= src.len() || src.byte(at) == '\n' || src.byte(at) == '\r' }
 
 /// The quotes (0) and list items (how far their text stands in) that are open, and what kind of line came last.
-priv struct Lines { boxes: Vec<u64> = [], words: bool = false, fence: Option<(u8, u64, u64)> = .None }
+priv struct Lines { boxes: Vec<u64> = [], words: bool = false, fence: Option<(u8, u64, u64)> = .None, ends: u64 = 0, ends_for: u64 = 0 }
 
 /// How many of the open boxes the line at `p` goes on with, and where it goes on inside them.
 priv fn Lines.within(l: Lines, src: view str, p: Spot) -> (u64, Spot) {
@@ -212,9 +221,17 @@ priv fn Spot.indent_after(p: Spot, src: view str, n: u64) -> u64 {
     i
 }
 
-/// Where the boxes that are open now end, seen from the line after `at`.
-priv fn Lines.end_of(l: Lines, src: view str, at: u64) -> u64 {
+/// Where the boxes that are open now end, seen from the line after `at`. What was found last holds as long as as many are open.
+priv fn Lines.end_of(mut l: Lines, src: view str, at: u64) -> u64 {
     if l.boxes.is_empty() { return src.len() }
+    if l.ends_for != l.boxes.len() || at >= l.ends {
+        l.ends = l.look_for_end(src, at)
+        l.ends_for = l.boxes.len()
+    }
+    l.ends
+}
+
+priv fn Lines.look_for_end(l: Lines, src: view str, at: u64) -> u64 {
     let i = next_line(src, at)
     while i < src.len() {
         if l.within(src, Spot { at: i }).0 < l.boxes.len() { return i }
@@ -277,6 +294,8 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
     let from = front
     // Where the paragraph being read ends.
     let para: u64 = 0
+    // What was looked for in vain is not looked for again: the end of a run of `%`, the next `]]` on the line, and the next `-->`.
+    let (run_to, shut_at, open_to) = (0u64, 0u64, 0u64)
     if from == 0 && has(src, 0, "\u{feff}") { from = 3 }
     while from < src.len() {
         let line = l.read(src, from)
@@ -292,7 +311,10 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
         while i < src.len() && src.byte(i) != '\n' {
             let c = src.byte(i)
             if c == '\\' && !ends_line(src, i + 1) { i += 2; continue }
-            if c == '[' && i >= link && link_shut(src, i) is .Some(e) { link = e }
+            if c == '[' && i >= link && has(src, i, "[[") {
+                if i + 2 > shut_at { shut_at = next_of(src[0..next], "]]", i + 2) ?? next }
+                if shut_at < next && is_link_text(src[i + 2..shut_at]) { link = shut_at }
+            }
             if c == '`' && i >= link {
                 let n = run_here(src, i)
                 if i >= para { para = words_stop(src, i) }
@@ -301,8 +323,9 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             }
             let own = i == at
             let end: Option<u64> = .None
-            if c == '%' && run_here(src, i) >= 2 {
-                let n = run_here(src, i)
+            if c == '%' && i >= run_to { run_to = i + run_here(src, i) }
+            if c == '%' && run_to - i >= 2 {
+                let n = run_to - i
                 if i >= stop { stop = line_around(src, i).1 }
                 let more = src.find_byte_from(i + n, |c: u8| c == '%') ?? stop
                 if own && more >= stop { end = shut(src, i, n, l.end_of(src, i), strict) } else {
@@ -312,8 +335,12 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
                 }
                 if end is .None && !strict { i += n; continue }
             } else if has(src, i, "<!--") {
-                let to = if own { l.end_of(src, i) } else { words_stop(src, i) }
-                end = match next_of(src[0..to], "-->", i + 2) { .Some(e) => .Some(e + 3), .None => .None }
+                if !own && i >= para { para = words_stop(src, i) }
+                let to = if own { l.end_of(src, i) } else { para }
+                if to > open_to {
+                    end = match next_of(src[0..to], "-->", i + 2) { .Some(e) => .Some(e + 3), .None => .None }
+                    if end is .None { open_to = to }
+                }
                 if end is .None && !strict { i += 4; continue }
             } else { i += 1; continue }
             let .Some(e) = end else {
