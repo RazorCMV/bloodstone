@@ -186,7 +186,7 @@ These are in the command palette (`Cmd+P`).
 - **New unique note** makes a note named after this minute, such as `202612291045`.
 - **Sort notes** puts the newest or oldest change on top, or goes by name either way.
 - **Unused attachments and notes without links** lists them and moves the ticked ones to `.trash`.
-- **Merge this note into another** adds its text there and points all links there. `Cmd+Z` makes them two again.
+- **Merge this note into another** adds its text and properties there and points all links there. Where both have a property with another value, the other note keeps its own. `Cmd+Z` makes them two again.
 
 ![Searching the vault for lease](docs/images/search.png)
 
