@@ -3,4 +3,5 @@ Package {
     name: "save"
     version: "0.1.0"
     caps: [.Fs, .Clock]
+    test_caps: [.Env]
 }
