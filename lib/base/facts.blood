@@ -2,9 +2,11 @@
 namespace base
 
 /// Reads a note that is file `home` of the vault.
-pub fn read_note(path: str, text: str, home: u64) -> Fact {
+/// What private remarks say does not count.
+pub fn read_note(path: str, whole: str, home: u64) -> Fact {
+    let text = note.without_remarks(whole).replace("\u{2}", " ")
     let front = note.front_end(text)
-    let f = Fact { path: path.clone(), size: text.len() }
+    let f = Fact { path: path.clone(), size: whole.len() }
     for p in note.read_props(text, front) { f.props.push((p.name.clone(), read_prop(p, text, home))) }
     for t in note.tags_of(text, front) {
         add_once(mut f.tags, "#$t")
@@ -46,4 +48,9 @@ test "a note's facts are read, and follow it to another place" {
     f.move_to(7)
     assert f.props[0].1 is .Link { home, .. } && home == 7
     assert f.props[1].1 == Value.Num { n: 12.0 }
+}
+
+test "what private remarks say is no fact" {
+    let f = read_note("a.md", "#one %%#two [[A]]%% <!-- [[B]] -->\n\n%%\n#three\n%%\n\n`%%#four%%` [[C]]\n\n%% #five", 0)
+    assert f.tags == ["#one", "#five"] && f.links == ["C"]
 }
