@@ -327,7 +327,10 @@ priv fn SightWork.save(mut w: SightWork, place: SightPlace) needs { std.sys.Fs, 
     w.saved = std.sys.Clock.now()
     if !w.dirty { return }
     w.dirty = false
-    if place.folder is .Some(folder) { provide { state.Shelf.Disk(folder) } { let _ = try { state.Shelf.save(sight_name(place.root), std.json.encode(w.known))? } catch { std.sys.IoError { .. } => () } } }
+    // What is still to be read again keeps its count.
+    let all = w.known.clone()
+    for i in w.next..w.paths.len() { if w.late[i] > 0 { all.seen.push(eyes.Seen { path: w.paths[i].clone(), size: w.queue[i].size, changed: w.queue[i].changed, late: w.late[i] }) } }
+    if place.folder is .Some(folder) { provide { state.Shelf.Disk(folder) } { let _ = try { state.Shelf.save(sight_name(place.root), std.json.encode(all))? } catch { std.sys.IoError { .. } => () } } }
 }
 
 priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool, ends: std.sync.Channel<u64>) -> eyes.Answer needs { vault.Files, std.sys.Process, std.sys.Clock } {
@@ -388,10 +391,12 @@ pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>
                 ""
             }
             .Stopped => {
+                w.next -= 1
                 w.save(place)
                 break
             }
             .NoReader => {
+                w.next -= 1
                 w.save(place)
                 let _ = said.send(.Over { trouble: "The text in pictures cannot be read here." })
                 continue

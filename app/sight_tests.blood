@@ -122,6 +122,10 @@ test "a picture that took too long on a busy day is read at the next start" {
                     }
                     state.Shelf.save(sight_name("/p"), std.json.encode(known))?
                 }
+                // Without a reader nothing is learned, and the count stays.
+                let none = sight_desk()
+                seek(mut none, "hilltop", sight_fake("/no/such/program"))
+                provide { state.Shelf.Disk("/state") } { assert eyes.read_known(state.Shelf.load(sight_name("/p"))?).seen.any({ k => k.path == "receipt.png" && k.late == late }) }
                 let s = sight_desk()
                 seek(mut s, "hilltop", sight_fake())
                 assert s.find.hits.len() == hits
