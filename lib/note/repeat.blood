@@ -282,7 +282,7 @@ pub fn Task.next_line(t: Task, today: i64) -> Option<str> {
     let (days, gone) = dates_in(t.raw, words)?
     let base = t.signs.due ?? t.signs.planned ?? t.signs.begins ?? today
     let next = rule.after(if rule.when_done { today } else { base })?
-    let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + 1, " ")]
+    let edits: Vec<(u64, u64, str)> = [(t.mark - t.start, t.mark - t.start + t.letter.len(), " ")]
     for d in days {
         let day = if d.sign is .Made { today } else { d.day + next - base }
         // A day that cannot be written would be a wrong one.

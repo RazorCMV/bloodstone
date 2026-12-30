@@ -206,7 +206,7 @@ test "what is typed at a place on show changes only the words there" (seed: u64)
 }
 
 test "words end in front of what is hidden behind them, and an address on show has its own places" {
-    for (src, end) in [("## Costs ^abc", 8), ("## Costs ##", 8), ("Costs\n===", 5), ("a **b** ^c", 7), ("a %%b%%", 1), ("a **b**", 7)] {
+    for (src, end) in [("## Costs ^abc", 8u64), ("## Costs ##", 8), ("Costs\n===", 5), ("a **b** ^c", 7), ("a %%b%%", 1), ("a **b**", 7)] {
         let at = read(src).blocks[0].trace(src, 0)
         assert at[at.len() - 1] == end
     }

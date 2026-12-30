@@ -204,7 +204,7 @@ priv fn address_in(s: view str) -> str {
 
 /// The box of a task at the start of an item: the letter in it, and where the words start. Markdown itself knows only `[ ]` and `[x]`
 /// with words behind them. `more` is whether a space follows the paragraph in the file.
-priv fn box_at(s: view str, more: bool) -> Option<(str, u64)> {
+fn box_at(s: view str, more: bool) -> Option<(str, u64)> {
     if !s.starts_with("[") || s.len() < 3 { return .None }
     let to: u64 = 2
     while to < s.len() && !s.is_char_boundary(to) { to += 1 }

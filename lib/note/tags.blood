@@ -59,10 +59,18 @@ priv fn how_many(src: str, at: u64, c: u8) -> u64 {
 
 /// Every tag in the text of a note, from byte `front` on. What stands in code, formulas, links and addresses is no tag.
 pub fn tags_at(src: str, front: u64) -> Vec<TagAt> {
+    if src[front..].contains("#") { tags_in(src, front, stretches(src, front)) } else { [] }
+}
+
+/// The same when the parts of the note are known.
+fn tags_in(src: str, front: u64, parts: Stretches) -> Vec<TagAt> {
     let out: Vec<TagAt> = []
-    if !src[front..].contains("#") { return out }
-    for g in stretches(src, front) { if g.kind is .Words | .Html { tags_between(src, front, g.from, g.to, mut out) } }
+    if parts.veiled.is_empty() { tags_through(src, front, parts.all, mut out) } else { tags_through(parts.veiled, front, parts.all, mut out) }
     out
+}
+
+priv fn tags_through(src: str, front: u64, all: Vec<Stretch>, mut out: Vec<TagAt>) {
+    for g in all { if g.kind is .Words | .Html { tags_between(src, front, g.from, g.to, mut out) } }
 }
 
 /// The tags in one part of a note, which no code or link reaches out of.
@@ -78,7 +86,9 @@ priv fn tags_between(src: str, front: u64, start: u64, stop: u64, mut out: Vec<T
         }
         let next: u8 = if i + 1 < stop { src.byte(i + 1) } else { 0 }
         if (c == '[' && next == '[') || (c == ']' && next == '(') || c == '<' {
-            let end = if c == '<' { ahead.angle_from(src, i + 1) } else if c == ']' { ahead.partner(src, i + 1) } else { ahead.double_from(src, i + 1) }
+            let end: Option<u64> = if c == '<' { ahead.angle_from(src, i + 1) } else if c == '[' { ahead.double_from(src, i + 1) } else {
+                match ahead.address(src, i + 1) { .Some((_, close)) => .Some(close), .None => .None }
+            }
             // Without an end it is only a sign.
             i = if end is .Some(e) { if c == '[' { e + 2 } else { e + 1 } } else { i + 1 }
             continue

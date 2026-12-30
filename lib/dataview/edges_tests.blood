@@ -5,7 +5,7 @@ priv fn small() -> (Known, base.World) {
     vault_of([
             ("Read.md", "---\nkind: book\n---\n# Book [rating:: 5]\n\n# Size:: 3\n\n- [ ] ${std.text.join(["a" for _ in 0..70000], "")}\n  more [due:: 2026-12-29]\n")
             ("Many.md", std.text.join(["- [ ] t$i" for i in 0..101], "\n"))
-            ("Odd.md", "---\nown: {\"\": 1, \"\u{1}file\": 2}\n\"\u{1}item\": 4\n---\n- [✓] Reviewed\n- [x] Read\n- [ ] 📅 2026-12-16\n")
+            ("Odd.md", "---\nown: {\"\": 1, \"\u{1}file\": 2}\n\"\u{1}item\": 4\n---\n- [^] Reviewed\n- [x] Read\n- [ ] 📅 2026-12-16\n")
     ])
 }
 
@@ -100,7 +100,7 @@ test "a box that no click can change is shown as it is written, and says why" {
     let a = k.show(w, f, 1)
     assert a.ticks.len() == 3
     let (odd, read, bare) = (a.ticks[0].clone(), a.ticks[1].clone(), a.ticks[2].clone())
-    assert odd.why.contains("its letter [✓] is not a plain one") && a.blocks[odd.block].marker is .Bullet && a.blocks[odd.block].text.plain.starts_with("[✓] Reviewed")
+    assert odd.why.contains("its letter [^] is not a plain one") && a.blocks[odd.block].marker is .Bullet && a.blocks[odd.block].text.plain.starts_with("[^] Reviewed")
     assert read.raw == "- [x] Read" && read.why.is_empty() && a.blocks[read.block].marker is .Task { .. }
     assert bare.why.contains("has no words")
     // Dataview takes this letter for open, and the Tasks plugin was told that it is done.

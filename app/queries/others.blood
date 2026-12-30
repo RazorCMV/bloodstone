@@ -59,7 +59,7 @@ priv fn State.readings(mut s: State) -> (Vec<Reading>, Vec<Reading>, bool) needs
         if n.cut is .Some(_) { unsure = true }
         for (src, mine) in [(text.clone(), true), (n.disguised(text), false)] {
             let said = note.without_remarks(src, true)
-            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said, at) }
+            let fact = base.Fact { size: was.size, made: was.made, changed: was.changed, ..base.read_note(was.path, said.replace("\u{2}", " "), at) }
             let one = Reading { at, leaf: dataview.read_leaf(said, at, s.bases.zone), fact: move fact }
             if mine { own.push(move one) } else { other.push(move one) }
         }

@@ -73,6 +73,8 @@
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
 - **Code or words:** `lib/note/stretch.blood` (`stretches`) alone says what in a note is code, with the parser that `read` uses. Links, tags, tasks and
   `closed_parts` ask it; never look for fences anywhere else. `stretch_tests` compares it with `read` on random notes.
+  It hides private remarks with `veil.blood`, as `read` does: tags and tasks in one do not count, and links in one do, so that a
+  rename keeps them.
 - **Links and tags:** `lib/index/around.blood` finds what links to a note, what only names it, and all tags; `app/around.blood` draws them in
   the panel beside the note, `app/peek.blood` the card at a link, `app/grow.blood` makes missing notes. `--show links|tags|peek` draws them.
 - **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
@@ -111,8 +113,11 @@
   `Outcome.Unsure` means moved, but not confirmed by the disk: ask `is_done()` after a move. `State.as_on_disk` gives folders the disk's spelling.
 - **Two sides:** `State.pane` is always the side with the keyboard, `State.other` the second one. To work on the other one,
   call `s.flip()`, do it, and flip back. Drafts are shared by both sides; what is typed is an `Op` for one side.
-- **Who may write:** `lib/save/save.blood` alone changes notes. It compares, swaps and checks, and never replaces a
-  version it has not seen. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
+- **Who may write:** `lib/save/save.blood`, with `disk.blood` beside it, alone changes notes. It compares, swaps and checks, and never replaces a
+  version it has not seen. On disks that cannot swap (ExFAT, FAT, HFS+) `take_place` in
+  `lib/save/disk.blood` renames the new file over the note right after a last look, so there is nothing to repair at the next start.
+  Known and accepted there: text is lost when another program puts a new file in the note's place in that moment or pauses in the middle of writing into it, and on ExFAT a new
+  name can replace a file that another program makes in the same moment. Set `BLOODSTONE_TEST_DISK` to a folder on such a disk and run `disks_tests.blood`. `lib/state/saved.blood` writes only the app's state in `~/.local/state/bloodstone/`, and
   `app/browser.blood` alone may start a program. The app reads the vault only through `vault.Files`. `just check` fails
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
