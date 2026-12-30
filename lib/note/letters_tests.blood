@@ -52,3 +52,16 @@ test "letters of any length anywhere between signs are never cut" (seed: u64) {
         ask_all(s)
     }
 }
+
+const LETTERED: [str; 20] = ["- [a] one\n", "- [A] two\n", "- [b] three\n", "- [é] four\n", "- [🔥] five\n", "[a]: u\n", "[B]: u\n", "> [b]: u\n", "- [a]: u\n", "[c]: u \"[a]: u\"\n", "```\n", "~~~\n", "    [a]: u\n", "words\n", "\n", "\n", "\n# Head\n", "\n%%\n", "<!-- [a]: u -->\n", "`[a]: u`\n"]
+
+test "tasks with a letter are those that the reader shows" (seed: u64) {
+    let d = Dice { state: seed + 5 }
+    for _ in 0..3000 {
+        let s = ""
+        for _ in 0..d.below(10) { s.push(LETTERED[d.below(20)]) }
+        let shown = [b.state.clone() for b in read(s).blocks if b.marker is .Task { .. }]
+        let found = [t.letter.clone() for t in tasks_of(s)]
+        if shown != found { std.test.fail_msg("$shown for the reader, $found found in:\n$s") }
+    }
+}

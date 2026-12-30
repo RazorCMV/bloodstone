@@ -189,8 +189,25 @@ priv fn may_have_tasks(src: view str) -> bool {
     false
 }
 
-/// Whether the note says where `[letter]` leads. Then such a box is a link, also for `read`.
-priv fn leads_away(src: str, letter: str) -> bool { std.text.is_ascii_alnum(letter.byte(0)) && letter != "x" && letter != "X" && (src.contains("[${std.text.lower(letter)}]:") || src.contains("[${std.text.upper(letter)}]:")) }
+/// The letters that the note says an address for, `[a]: address`, as small letters. Such a box is a link, also for `read`.
+priv fn letters_that_lead(src: str, parts: Vec<Stretch>) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for g in parts {
+        if !(g.kind is .Between) { continue }
+        // An address stands first in its line, behind signs of lists and quotes at most.
+        let i = g.from
+        while i < g.to {
+            while i < g.to && src.byte(i) != '[' && src.byte(i) != '\n' { i += 1 }
+            if i < g.to && src.byte(i) == '[' {
+                let at = past_white(src, i + 1, g.to)
+                if at < g.to && std.text.is_ascii_alnum(src.byte(at)) && has(src, past_white(src, at + 1, g.to), "]:") { out.insert(std.text.lower(src[at..at + 1])) }
+            }
+            while i < g.to && src.byte(i) != '\n' { i += 1 }
+            i += 1
+        }
+    }
+    out
+}
 
 /// All tasks of a note, in order. Code, private remarks and properties are left out, and so are tasks without words.
 pub fn tasks_of(src: str) -> Vec<Task> {
@@ -200,8 +217,8 @@ pub fn tasks_of(src: str) -> Vec<Task> {
     let parts = stretches(src, i)
     let hidden = [(g.from, g.to) for g in parts.all if g.kind is .Code || (g.kind is .Html && has(src, past_spaces(src, g.from), "<!--"))]
     let (h, c): (u64, u64) = (0, 0)
-    // What was asked about a letter already.
-    let links: std.Map<str, bool> = std.Map.new()
+    // Looked for only when a task asks.
+    let links: Option<std.Set<str>> = .None
     while i < src.len() {
         let from = i
         while i < src.len() && src.byte(i) != '\n' { i += 1 }
@@ -209,8 +226,9 @@ pub fn tasks_of(src: str) -> Vec<Task> {
             while h < hidden.len() && hidden[h].1 <= t.mark { h += 1 }
             while c < parts.remarks.len() && parts.remarks[c].1 <= t.mark { c += 1 }
             let shut = (h < hidden.len() && hidden[h].0 <= t.mark) || (c < parts.remarks.len() && parts.remarks[c].0 <= t.mark)
-            if !shut && t.letter != " " && !links.contains(t.letter) { links.insert(t.letter.clone(), leads_away(src, t.letter)) }
-            if !shut && !(links.get_cloned(t.letter) ?? false) { out.push(move t) }
+            if !shut && t.letter != " " && !t.done && links is .None { links = .Some(letters_that_lead(if parts.veiled.is_empty() { src } else { parts.veiled }, parts.all)) }
+            let leads = !t.done && links is .Some(known) && known.contains(std.text.lower(t.letter))
+            if !shut && !leads { out.push(move t) }
         }
         i += 1
     }
