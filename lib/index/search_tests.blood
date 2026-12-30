@@ -65,3 +65,10 @@ test "a note is kept once, and still known as it was written" {
     l.close()
     assert l.docs.is_empty() && l.rev > rev
 }
+
+test "a tag finds its own spelling with large letters outside A to Z" {
+    let l = Books {}
+    l.put("School.md", "#Școală", ["Școală"])
+    assert hits_of(l, "tag:#Școală") == ["School.md"]
+    assert hits_of(l, "tag:școală") == ["School.md"]
+}
