@@ -57,6 +57,7 @@ test "tasks are lost to no fence that is none, and code and comments hold none" 
     assert listed("a\\\n```\n- [ ] no\n\n- [ ] no\n```\n- [ ] yes") == "yes"
     assert listed("> ~~~\n> - [ ] no\n> ~~~\n\n    - [ ] no\n\n- [ ] a\n    - [ ] b\n\t- [ ] c") == "a,b,c"
     assert listed("  <!--\n- [ ] no\n-->\n%%\n- [ ] no\n\n- [ ] no\n%%\n- [ ] do %%this%% now\n<!--\n- [ ] no\n-->\n- [ ] too") == "do %%this%% now,too"
+    assert listed("%%\n```\n%%\n- [ ] yes\n- a %% - [ ] b %%\n%% c\n- [ ] no %%\n- [ ] too\n\n<!-- ``` -->\n\n- [ ] three") == "yes,too,three"
     // A comment without an end hides nothing.
     assert listed("%%\n- [ ] yes") == "yes"
 }

@@ -89,3 +89,10 @@ test "a property gets another name, and nothing else changes" {
     assert key_from("a: b") is .Err(_) && key_from(" due date ") == .Ok("due date")
     assert tag_from("#a/b") == .Ok("a/b") && tag_from("a b") is .Err(_) && tag_from("12") is .Err(_) && tag_from("a/") is .Err(_)
 }
+
+test "a private remark has no tags, and a fence in it hides none" {
+    assert tags_of("%%\n#no\n\n```\n%%\n\n#yes %%#no%% <!-- #no --> #two\n\n<!--\n~~~\n#no\n-->\n#three", 0) == ["yes", "two", "three"]
+    // Without an end it hides nothing.
+    assert tags_of("a %% #yes\n\n%%\n#two", 0) == ["yes", "two"]
+    assert tags_of("[a](b.md \"( #no\") #yes [a](b.md \"x) #no\")", 0) == ["yes"]
+}
