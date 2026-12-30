@@ -300,11 +300,14 @@ priv fn callout_head(line: view str) -> Option<(str, bool, bool, u64)> {
 }
 
 /// "made-up-type" becomes "Made up type".
-priv fn title_of(style: str) -> str {
-    let words = style.replace("-", " ")
+priv fn title_of(style: str) -> str { with_capital(style.replace("-", " ")) }
+
+/// The text with its first letter large, however many bytes that has.
+pub fn with_capital(text: str) -> str {
+    if text.is_empty() { return "" }
     let first: u64 = 1
-    while !words.is_char_boundary(first) { first += 1 }
-    "${std.text.upper(words[0..first].clone())}${words[first..words.len()]}"
+    while !text.is_char_boundary(first) { first += 1 }
+    "${std.text.upper(text[0..first].clone())}${text[first..]}"
 }
 
 /// The source range of a paragraph's text from `from` to `to`. Its first and last piece reach to the paragraph's own ends.

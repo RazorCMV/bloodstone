@@ -159,7 +159,7 @@ fn line_items(s: view str) -> Option<Vec<Item>> {
         let line = s[from..next]
         let deep = indent ?? (line.len() - line.trim_start_view().len())
         indent = .Some(deep)
-        if line.len() < deep + 2 || !line[deep..].starts_with("- ") || !line[0..deep].trim_view().is_empty() { return .None }
+        if line.len() < deep + 2 || !line.is_char_boundary(deep) || !line[deep..].starts_with("- ") || !line[0..deep].trim_view().is_empty() { return .None }
         let item = item_in(s, from + deep + 2, next) ?? return .None
         // A comment behind an item would go with it.
         if value_end(s[item.from..item.to]) != item.to - item.from { return .None }
