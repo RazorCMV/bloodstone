@@ -96,6 +96,7 @@ On one Apple silicon laptop, with the 39 demo notes:
   block quotes; code blocks with syntax highlighting.
 - Frontmatter properties at the top of notes. Click a property to edit it — only its value changes, so comments, order
   and quoting stay. "Add a property" adds a row.
+  A line break in a value is typed as `\n`. Tags and aliases are also read from lists with comments or over several lines, which are not edited here.
 - **Tasks** (`Cmd+Shift+X`): every `- [ ]` of the vault, as overdue, today, next and without a date. It reads the signs of the
   Tasks plugin (📅 ⏳ 🛫 ✅ 🔁 ⏫) and `[due:: 2026-12-31]`. Ticking changes one line, and `Cmd+Z` takes it back.
   A task with 🔁 leaves its next one above it, with its dates moved on, wherever it was ticked. `Cmd+N` in the list adds a task to today's note,
