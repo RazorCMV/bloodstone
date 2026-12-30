@@ -127,9 +127,11 @@ pub fn rename_tag(src: str, old: str, new: str) -> (Vec<Patch>, bool) {
     let out: Vec<Patch> = []
     let clean = true
     for p in read_props(src, front) {
-        if p.name != "tags" && p.name != "tag" { continue }
+        if !p.name.is_empty() && p.name != "tags" && p.name != "tag" { continue }
         if p.value is .Raw { text } {
-            if std.text.lower(text).contains(std.text.lower(old)) { clean = false }
+            let names = raw_tags(p) ?? continue
+            for t in names { if part_of_tag(t.strip_prefix("#") ?? t.clone(), old) { clean = false } }
+            if names.is_empty() && std.text.lower(text).contains(std.text.lower(old)) { clean = false }
             continue
         }
         if p.value is .Text { .. } || p.value is .List { .. } { out.append_move(in_value(src, p, old, new)) }

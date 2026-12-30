@@ -1,0 +1,10 @@
+namespace note
+
+test "tags can be read even when the list cannot be changed" {
+    for value in ["tags: [a, b,]", "tags: [a,\n  b]", "tags:\n  - a # why\n  - b", "tags:\n  - a\n  -\n  - b", "tags:\n- a\n\n- b", "\"tags\": [a, b]", "'tag': [a, b]"] {
+        let src = "---\n$value\n---\n#body"
+        assert tags_of(src, front_end(src)) == ["a", "b", "body"]
+        assert rename_tag(src, "a", "c") == ([], false)
+        assert rename_tag(src, "other", "c") == ([], true)
+    }
+}

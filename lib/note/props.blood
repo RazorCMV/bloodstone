@@ -293,10 +293,54 @@ pub fn Value.may_change(v: Value) -> bool {
     }
 }
 
+/// Read the simple items of a list even when writing it back would lose comments or spacing.
+fn raw_tags(p: Prop) -> Option<Vec<str>> {
+    let .Raw { text } = p.value else { return .None }
+    let value = text.clone()
+    if p.name.is_empty() {
+        let colon = text.find_byte_from(0, |c: u8| c == ':') ?? return .None
+        let key = std.text.ascii_lower_str(scalar(text[0..colon].trim_view()) ?? return .None)
+        if key != "tags" && key != "tag" { return .None }
+        value = text[colon + 1..].trim()
+    } else {
+        let key = std.text.ascii_lower_str(p.name)
+        if key != "tags" && key != "tag" { return .None }
+    }
+    let lines: Vec<str> = []
+    for line in value.split("\n") {
+        let part = line.trim_view()
+        let item = part[0..value_end(part)]
+        if !item.is_empty() { lines.push(item.clone()) }
+    }
+    let out: Vec<str> = []
+    if lines.is_empty() { return .Some(out) }
+    if lines[0].starts_with("[") {
+        let flow = std.text.join(lines, " ")
+        if flow.ends_with("]") {
+            let before = flow[0..flow.len() - 1].trim_end_view()
+            if before.ends_with(",") { flow = "${before[0..before.len() - 1]}]" }
+        }
+        return .Some(flow_items(flow) ?? out)
+    }
+    for line in lines {
+        if line == "-" { continue }
+        if line.starts_with("- ") {
+            if scalar(line[2..].trim_view()) is .Some(t) && !t.is_empty() { out.push(t.clone()) }
+        } else if lines.len() == 1 && scalar(line) is .Some(t) {
+            for word in t.replace(",", " ").split(" ") { if !word.is_empty() { out.push(word.clone()) } }
+        }
+    }
+    .Some(out)
+}
+
 /// All tags of a note: those in its properties and those in its text, without `#`.
 pub fn tags_of(src: str, front: u64) -> Vec<str> {
     let out: Vec<str> = []
     for p in read_props(src, front) {
+        if raw_tags(p) is .Some(names) {
+            for t in names { out.push(t.strip_prefix("#") ?? t.clone()) }
+            continue
+        }
         if p.name != "tags" && p.name != "tag" { continue }
         match p.value {
             .List { items } => { for t in items { out.push(t.strip_prefix("#") ?? t.clone()) } }
