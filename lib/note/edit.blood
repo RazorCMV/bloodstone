@@ -202,9 +202,8 @@ priv fn skip_signs(src: view str, b: Block) -> u64 {
             while i < b.end && is_blank(src.byte(i)) { i += 1 }
         }
     }
-    if b.is_foot() && has(src, i, "[^") {
-        while i < b.end && src.byte(i) != ']' { i += 1 }
-        i = std.num.min(i + 2, b.end)
+    if b.is_foot() && !(b.marker is .None) && colon_of(src, i) is .Some(c) {
+        i = std.num.min(c + 1, b.end)
         while i < b.end && is_blank(src.byte(i)) { i += 1 }
     }
     if b.kind is .Heading { .. } {
@@ -323,8 +322,11 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
             // A footnote's number stands for all that calls it.
             while s < to && !has(src, s, "[^") && !has(src, s, "^[") { s += 1 }
             for _ in p..marks[m].end { out.push(s) }
+            // The same one called again right behind it is one mark with it.
+            let calls = 1 + plain[p..marks[m].end].count("\u{2009}")
+            if has(plain, p, "\u{2009}") { calls -= 1 }
             p = marks[m].end
-            s = std.num.min(match closing(src[0..to], std.num.min(s + if s < to && src.byte(s) == '^' { 2 } else { 1 }, to)) { .Some(e) => e + 1, .None => to }, to)
+            for _ in 0..calls { s = std.num.min(match closing(src[0..to], std.num.min(s + if s < to && src.byte(s) == '^' { 2 } else { 1 }, to)) { .Some(e) => e + 1, .None => to }, to) }
             continue
         }
         if m < marks.len() && marks[m].start == p && marks[m].style.given {

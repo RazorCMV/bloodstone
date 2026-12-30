@@ -20,7 +20,7 @@ pub fn Block.is_foot(b: Block) -> bool { b.id.starts_with(FOOT) }
 fn may_have_feet(src: view str) -> bool { src.contains("^[") || src.contains("[^") }
 
 /// Where the name of the definition that starts at `at` ends: the place of its colon.
-priv fn colon_of(s: view str, at: u64) -> Option<u64> {
+fn colon_of(s: view str, at: u64) -> Option<u64> {
     if at + 4 > s.len() || s.byte(at) != '[' || s.byte(at + 1) != '^' { return .None }
     let i = at + 2
     while i < s.len() && s.byte(i) > 32 && s.byte(i) != ']' && s.byte(i) != '[' { i += 1 }

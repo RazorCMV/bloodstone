@@ -391,13 +391,20 @@ priv fn Reader.para(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlin
     if !id.is_empty() && r.blocks.len() > first { r.blocks[first].id = id }
 }
 
+/// A footnote's text without the signs that stand for the indent of its later lines, and without the rest of that indent.
+priv fn lines_in(text: str) -> str {
+    if !text.contains("\n\u{1}") { return text.clone() }
+    let all = text.split("\n\u{1}")
+    std.text.join([if i == 0 { all[i].clone() } else { all[i].trim_start() } for i in 0..all.len()], "\n")
+}
+
 /// Reads a paragraph with definitions of footnotes. Each becomes a block of its own.
 priv fn Reader.put_feet(mut r: Reader, b: md.Batch, span: md.Span, mut inl: md.Inlines, whole: str, src: md.Span) {
     let last = whole.len()
     for (name, from, to) in definitions_in(whole) {
         // A later paragraph of a footnote starts with the sign alone.
         let more = name.is_empty() && from < last && whole.byte(from) == 1
-        let t = r.inline(mut inl, unveil(whole[from + if more { 1 } else { 0 }..to]).trim(), false, src)
+        let t = r.inline(mut inl, lines_in(unveil(whole[from + if more { 1 } else { 0 }..to])).trim(), false, src)
         if t.plain.is_empty() && name.is_empty() { continue }
         let place = piece(b, span, src, if from > 0 { from - name.len() - 4 } else { 0 }, to, last)
         r.put(Block { kind: .Para, start: 0, end: 0, text: move t, tight: true }, place)
