@@ -630,7 +630,7 @@ pub fn draw_ask(s: State, q: Question, mut v: ui.View<Msg>) {
         .Delete { path } => ("Delete ${file_title(path)}?", "Enter moves it to the folder .trash in the vault. Escape keeps it.")
         .Property { at, name } => ("Change $name", s.prop_hint(at))
         .Capture => ("Add to today's note", "Enter adds it at the end. The arrow keys choose what it is.")
-        .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", "Enter adds its text at the end and points the links there.")
+        .MergeInto { from, to } => ("Merge ${file_title(from)} into ${file_title(to)}?", if s.ask.counted.is_empty() { MERGE_HINT } else { s.ask.counted.clone() })
         .Throw { paths } => ("Move ${count_of(paths.len(), "file")} to the trash?", "Enter does it. The folder .trash in the vault keeps what goes there.")
         .Spotlight => ("Show the notes of this vault in Spotlight?", "Enter copies their names and text into this Mac's own search. They stay on this Mac.")
         .Lane { lane, was, cards, .. } => lane_words(lane, was, cards)
