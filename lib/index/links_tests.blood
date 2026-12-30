@@ -71,3 +71,22 @@ test "around a note is only what is near" {
     assert two.paths == ["A.md", "B.md", "C.md"] && two.near[2] == [1]
     assert w.around("D.md", 2).paths == ["D.md"] && w.around("Nothing.md", 2) == Web {}
 }
+
+priv fn crowd(sign: str, size: u64) -> str {
+    let s = "x "
+    while s.len() < size { s.push(sign) }
+    "$s [[yes]]\n"
+}
+
+test "a long line full of signs is read at once by links and closed parts" {
+    for sign in ["<", "< ", "<a ", "[", "[a", "[[", "[[a ", "[ ", "] ", "](", "](( ", "a](b ", "(", "`", "` ``", "\\`", "$$", "$$a ", "$$$$", "%%", "<!--", "~~~", " #a", "[a]: <", "[^a]: ", "http:/", "<[[](`$$", "[[ ](( < ", "\n[a]: b", "\n[a]: <b", "\n[a]: b\n\"", "\n[a]: b (", "[^"] {
+        let s = crowd(sign, 200000)
+        let _ = links_at(s)
+        let _ = closed_parts(s)
+    }
+    // Brackets in brackets, all of them closed.
+    let deep = ""
+    for _ in 0..60000 { deep.push("[ ") }
+    for _ in 0..60000 { deep.push("] ") }
+    assert closed_parts(deep).is_empty() && links_at(deep).is_empty()
+}

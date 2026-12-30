@@ -68,26 +68,19 @@ pub fn tags_at(src: str, front: u64) -> Vec<TagAt> {
 /// The tags in one part of a note, which no code or link reaches out of.
 priv fn tags_between(src: str, front: u64, start: u64, stop: u64, mut out: Vec<TagAt>) {
     let i = start
+    let ahead = Ahead { from: start, stop }
     while i < stop {
         let c = src.byte(i)
         if c == '\\' { i += 2; continue }
         if c == '`' || c == '$' {
-            i = past_closed(src, i, stop) ?? i + how_many(src, i, c)
+            i = ahead.past_closed(src, i) ?? i + how_many(src, i, c)
             continue
         }
-        if (c == '[' && i + 1 < stop && src.byte(i + 1) == '[') || (c == ']' && i + 1 < stop && src.byte(i + 1) == '(') || c == '<' {
-            let j = i + 1
-            let deep: u64 = 0
-            while j < stop && src.byte(j) != '\n' {
-                let d = src.byte(j)
-                if c == '<' { if d == '>' { break } } else if c == '[' { if d == ']' && src.byte(j - 1) == ']' { break } } else if d == '(' { deep += 1 } else if d == ')' {
-                    deep -= 1
-                    if deep == 0 { break }
-                }
-                j += 1
-            }
+        let next: u8 = if i + 1 < stop { src.byte(i + 1) } else { 0 }
+        if (c == '[' && next == '[') || (c == ']' && next == '(') || c == '<' {
+            let end = if c == '<' { ahead.angle_from(src, i + 1) } else if c == ']' { ahead.partner(src, i + 1) } else { ahead.double_from(src, i + 1) }
             // Without an end it is only a sign.
-            i = if j < stop && src.byte(j) != '\n' { j + 1 } else { i + 1 }
+            i = if end is .Some(e) { if c == '[' { e + 2 } else { e + 1 } } else { i + 1 }
             continue
         }
         if c == '#' && (i == front || after_space(src, i)) {

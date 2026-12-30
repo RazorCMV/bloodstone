@@ -55,6 +55,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
     let i = start
     // Up to here no `[[` can end, so that a line full of them is read once.
     let open = start
+    let ahead = note.Ahead { from: start, stop }
     while i < stop {
         let c = text.byte(i)
         if c == '\\' {
@@ -63,7 +64,7 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
         }
         if c == '`' || c == '$' {
             // Without an end it is no code.
-            i = note.past_closed(text, i, stop) ?? i + run_of(text, i, c)
+            i = ahead.past_closed(text, i) ?? i + run_of(text, i, c)
             continue
         }
         if c == '[' && i + 1 < stop && text.byte(i + 1) == '[' && i + 2 >= open {
@@ -80,8 +81,8 @@ priv fn links_between(text: str, start: u64, stop: u64, between: bool, mut out: 
             }
             open = j
         }
-        if between && c == '[' && address_below(text, i, stop) is .Some((from, to)) {
-            let pointed = from > 0 && text.byte(from - 1) == '<'
+        if between && c == '[' && address_below(text, i, stop, mut ahead) is .Some((from, to)) {
+            let pointed = text.byte(from - 1) == '<'
             put_address(text, from, to, if pointed { .Pointed } else { .Address }, mut out)
             i = to
             continue
@@ -130,7 +131,7 @@ priv fn put_address(text: str, from: u64, to: u64, how: LinkKind, mut out: Vec<L
 }
 
 /// Where the address in `[name]: address` stands, when that starts at `at`. It may be on the next line. A footnote is none.
-priv fn address_below(text: str, at: u64, stop: u64) -> Option<(u64, u64)> {
+priv fn address_below(text: str, at: u64, stop: u64, mut ahead: note.Ahead) -> Option<(u64, u64)> {
     let i = at + 1
     if i >= stop || text.byte(i) == '^' { return .None }
     while i < stop && text.byte(i) != ']' {
@@ -145,11 +146,8 @@ priv fn address_below(text: str, at: u64, stop: u64) -> Option<(u64, u64)> {
         i += 1
     }
     if i >= stop { return .None }
+    if text.byte(i) == '<' { return .Some((i + 1, ahead.angle_from(text, i)?)) }
     let to = i
-    if text.byte(i) == '<' {
-        while to < stop && text.byte(to) != '>' && text.byte(to) != '\n' { to += 1 }
-        return if to < stop && text.byte(to) == '>' { .Some((i + 1, to)) } else { .None }
-    }
     while to < stop && text.byte(to) > 32 { to += 1 }
     .Some((i, to))
 }
