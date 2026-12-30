@@ -14,6 +14,13 @@ priv fn foot_names(src: view str) -> Vec<str> {
     out
 }
 
+/// Whether the sign at `at` is only text: of the backslashes in front, each second one is itself only a sign.
+priv fn is_escaped(s: str, at: u64) -> bool {
+    let k = at
+    while k > 0 && s.byte(k - 1) == '\\' { k -= 1 }
+    (at - k) % 2 == 1
+}
+
 /// Where the footnotes of a note have their names: in the places that call them and in front of their texts. Code, remarks and what is
 /// only text have none.
 priv fn feet_at(src: str) -> Vec<(u64, u64)> {
@@ -33,7 +40,7 @@ priv fn feet_at(src: str) -> Vec<(u64, u64)> {
                 let (name, at) = (target[2 + FOOT.len()..].clone(), places[m.start])
                 // One mark stands for all calls of the same footnote in a row. A sign that is escaped is only text elsewhere.
                 while has(src, at, "[^$name]") {
-                    if at == 0 || src.byte(at - 1) != '\\' { out.push((at + 2, at + 2 + name.len())) }
+                    if !is_escaped(src, at) { out.push((at + 2, at + 2 + name.len())) }
                     at += 3 + name.len()
                 }
             }
@@ -52,8 +59,9 @@ priv fn feet_at(src: str) -> Vec<(u64, u64)> {
         while k < parts.all.len() && parts.all[k].to <= to { k += 1 }
         while r < parts.remarks.len() && parts.remarks[r].1 <= to { r += 1 }
         if (k < parts.all.len() && parts.all[k].kind is .Code | .Html) || (r < parts.remarks.len() && parts.remarks[r].0 <= to) { continue }
+        // A name may have a `^` in it, but no bracket.
         let from = to
-        while from > n.front && src.byte(from - 1) != '^' { from -= 1 }
+        while from > n.front && !has(src, from - 2, "[^") { from -= 1 }
         if known.contains(src[from..to].clone()) { out.push((from, to)) }
     }
     out.sort()
@@ -191,6 +199,12 @@ priv fn items_of(src: str, p: Prop) -> Option<Vec<(str, str)>> {
     }
 }
 
+/// An item as it is written in a row, where some signs have a meaning that they do not have on a line of their own.
+priv fn in_row(raw: str, text: str) -> str {
+    let odd = raw.contains(",") || raw.contains("[") || raw.contains("]") || raw.contains("{") || raw.contains("}")
+    if odd && !raw.starts_with("\"") && !raw.starts_with("'") { written(text, "", true) } else { raw.clone() }
+}
+
 /// The value `q` of `there` with what `p` of `src` says more. Nothing when both say something different that does not go together.
 priv fn both_values(src: str, p: Prop, there: str, q: Prop, eol: str) -> Option<str> {
     let was = there[q.start..q.end]
@@ -198,7 +212,13 @@ priv fn both_values(src: str, p: Prop, there: str, q: Prop, eol: str) -> Option<
     let gap: str = if q.start > 0 && there.byte(q.start - 1) == ':' { " " } else { "" }
     if q.value is .Raw { .. } { return .None }
     let own = src[p.start..p.end].clone().replace("\r\n", "\n")
-    if was.is_empty() { return .Some(if own.starts_with("\n") { own.replace("\n", eol) } else { "$gap$own" }) }
+    if was.is_empty() {
+        let list = own.starts_with("\n")
+        if q.end == there.len() || there.byte(q.end) != '#' { return .Some(if list { own.replace("\n", eol) } else { "$gap$own" }) }
+        // In front of a remark only a list in one row has room, and a space keeps the two apart.
+        if !list { return .Some("$gap$own ") }
+        return .Some("$gap[${std.text.join([in_row(t.0, t.1) for t in items_of(src, p)?], ", ")}] ")
+    }
     let (Option.Some(old), Option.Some(new)) = (items_of(there, q), items_of(src, p)) else {
         return if p.value == q.value { .Some(was.clone()) } else { .None }
     }
@@ -209,9 +229,7 @@ priv fn both_values(src: str, p: Prop, there: str, q: Prop, eol: str) -> Option<
         let key = said_as(p.name, text)
         if seen.contains(key) { continue }
         seen.push(key)
-        // In a row, some signs have a meaning that they do not have on a line of their own.
-        let odd = raw.contains(",") || raw.contains("[") || raw.contains("]") || raw.contains("{") || raw.contains("}")
-        more.push(if odd && !below && !raw.starts_with("\"") && !raw.starts_with("'") { written(text, "", true) } else { raw.clone() })
+        more.push(if below { raw.clone() } else { in_row(raw, text) })
     }
     if more.is_empty() { return .Some(was.clone()) }
     if below {
