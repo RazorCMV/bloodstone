@@ -347,19 +347,22 @@ pub fn read_prop(p: note.Prop, src: str, home: u64) -> Value {
     match p.value {
         .YesNo { on } => .Yes { on }
         .Date { text } => read_word(text, home)
-        .List { items } => .List { all: [read_plain(one, home) for one in items] }
+        .List { items } => if read_whole(p, src, home) is .Some(.List { all }) { .List { all } } else { .List { all: [read_plain(one, home) for one in items] } }
         .Text { text } => {
             if text.is_empty() { return .Nothing }
             // In quotes it is text, whatever it looks like.
             let c = src.byte(std.num.min(p.start, src.len() - 1))
             if c == '"' || c == '\'' { read_word(text, home) } else { read_plain(text, home) }
         }
-        .Raw { text } => match read_yaml(text) {
-            .Ok(node) => of_node(node, home)
-            // A list over several lines is no YAML of a base.
-            .Err(_) => match p.value.items() { .Some(all) => .List { all: [read_plain(one, home) for one in all] }, .None => .Text { text: text.clone() } }
-        }
+        .Raw { text } => read_whole(p, src, home) ?? .Text { text: text.clone() }
     }
+}
+
+/// A list, or what else is no single word, as YAML has it: each word in quotes is text, and one that says nothing keeps its place.
+priv fn read_whole(p: note.Prop, src: str, home: u64) -> Option<Value> {
+    if read_yaml(src[p.start..p.end]) is .Ok(node) { return .Some(of_node(node, home)) }
+    let line = p.in_one_line(src) ?? return .None
+    if read_yaml(line) is .Ok(node) { .Some(of_node(node, home)) } else { .None }
 }
 
 priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Some(n) => .Num { n }, .None => read_word(text, home) } }
@@ -367,7 +370,13 @@ priv fn read_plain(text: str, home: u64) -> Value { match number_of(text) { .Som
 priv fn of_node(n: Node, home: u64) -> Value {
     match n.shape {
         .Nothing => .Nothing
-        .Word { text, quoted } => if quoted { read_word(text, home) } else if text == "true" { .Yes { on: true } } else if text == "false" { .Yes { on: false } } else { read_plain(text, home) }
+        .Word { text, quoted: true } => read_word(text, home)
+        .Word { text, .. } => match text {
+            "true" | "True" | "TRUE" => .Yes { on: true }
+            "false" | "False" | "FALSE" => .Yes { on: false }
+            "Null" | "NULL" => .Nothing
+            _ => read_plain(text, home)
+        }
         .Items { all } => .List { all: [of_node(one, home) for one in all] }
         .Table { keys, all } => .Object { keys: keys.clone(), all: [of_node(one, home) for one in all] }
     }

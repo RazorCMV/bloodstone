@@ -55,16 +55,9 @@ priv fn quoted(s: str, line: u64) -> Result<(str, u64), Trouble> {
         }
         if c == '\\' && mark == '"' && i + 1 < s.len() {
             out.push(s[from..i])
-            match s.byte(i + 1) {
-                'n' => out.push("\n")
-                't' => out.push("\t")
-                'r' => out.push("\r")
-                '"' => out.push("\"")
-                '/' => out.push("/")
-                '\\' => out.push("\\")
-                _ => return .Err(Trouble { line, why: "a \\ in double quotes stands before a sign it cannot be used with" })
-            }
-            i += 2
+            let .Some((code, end)) = note.escape_at(s, i) else { return .Err(Trouble { line, why: "a \\ in double quotes stands before a sign it cannot be used with" }) }
+            out.push(std.text.from_scalar(std.text.Char(code)))
+            i = end
             from = i
             continue
         }
