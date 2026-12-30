@@ -290,7 +290,7 @@ const SIGHT_MOST_NS: u64 = 3_600_000_000_000
 priv fn sight_name(root: str) -> str { "pictures-${state.name_for(root)}" }
 
 /// What is still to be done in one vault.
-priv struct SightWork { known: eyes.Known = eyes.Known {}, queue: Vec<vault.About> = [], paths: Vec<str> = [], next: u64 = 0, kept: u64 = 0, begun: u64 = 0, saved: u64 = 0, dirty: bool = false }
+priv struct SightWork { known: eyes.Known = eyes.Known {}, queue: Vec<vault.About> = [], paths: Vec<str> = [], late: Vec<u64> = [], next: u64 = 0, kept: u64 = 0, begun: u64 = 0, saved: u64 = 0, dirty: bool = false }
 
 /// Looks through the vault: what is known and still true, and what has to be read.
 priv fn SightWork.survey(place: SightPlace) -> SightWork needs { vault.Files, std.sys.Fs, std.sys.Clock } {
@@ -308,12 +308,15 @@ priv fn SightWork.survey(place: SightPlace) -> SightWork needs { vault.Files, st
     for p in files {
         if w.known.seen.len() + w.paths.len() >= eyes.MOST_FILES { break }
         let about = try { vault.Files.about("${place.root}/$p")? } catch { std.sys.IoError { .. } => continue }
-        if at.get_cloned(p) is .Some(i) && old.seen[i].size == about.size && old.seen[i].changed == about.changed && w.kept + old.seen[i].text.len() <= eyes.MOST_KEPT {
+        let same = at.get_cloned(p)
+        if same is .Some(i) && (old.seen[i].size != about.size || old.seen[i].changed != about.changed) { same = .None }
+        if same is .Some(i) && !old.seen[i].is_open() && w.kept + old.seen[i].text.len() <= eyes.MOST_KEPT {
             w.kept += old.seen[i].text.len()
             w.known.seen.push(old.seen[i].clone())
         } else {
             w.paths.push(p.clone())
             w.queue.push(about)
+            w.late.push(if same is .Some(i) { old.seen[i].late } else { 0 })
         }
     }
     w.dirty = w.known.seen.len() != old.seen.len()
@@ -328,7 +331,7 @@ priv fn SightWork.save(mut w: SightWork, place: SightPlace) needs { std.sys.Fs, 
 }
 
 priv fn read_words(mut e: eyes.Eyes, place: SightPlace, path: str, urgent: bool, ends: std.sync.Channel<u64>) -> eyes.Answer needs { vault.Files, std.sys.Process, std.sys.Clock } {
-    match vault.read_picture(place.root, path) { .Ok(b) => e.read(b.view_of(), vault.is_pdf(path), urgent, ends), .Err(_) => .Unreadable }
+    match vault.read_picture(place.root, path) { .Ok(b) => e.read(b.view_of(), vault.is_pdf(path), urgent, ends, if urgent { eyes.MOST_MS } else { eyes.CALM_MS }), .Err(_) => .Unreadable }
 }
 
 /// What was asked and not done yet. Only the last picture is still waited for.
@@ -375,11 +378,15 @@ pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>
             let _ = said.send(.Over { trouble: "" })
             continue
         }
-        let (path, about) = (w.paths[w.next].clone(), w.queue[w.next])
+        let (path, about, late) = (w.paths[w.next].clone(), w.queue[w.next], 0u64)
         w.next += 1
         let text: str = match read_words(mut e, place, path, false, ends) {
             .Text { text: t } => t
             .Unreadable => ""
+            .Late => {
+                late = w.late[w.next - 1] + 1
+                ""
+            }
             .Stopped => {
                 w.save(place)
                 break
@@ -397,7 +404,7 @@ pub fn serve_sight(asks: std.sync.Channel<SightAsk>, ends: std.sync.Channel<u64>
         }
         w.kept += text.len()
         w.dirty = true
-        w.known.seen.push(eyes.Seen { path: path.clone(), size: about.size, changed: about.changed, text: text.clone() })
+        w.known.seen.push(eyes.Seen { path: path.clone(), size: about.size, changed: about.changed, text: text.clone(), late })
         let _ = said.send(.Seen { path, text, left: w.paths.len() - w.next })
         if now > w.saved + SIGHT_SAVE_NS { w.save(place) }
         work = .Some(move w)

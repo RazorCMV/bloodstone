@@ -24,7 +24,7 @@ while True:
 
 priv fn fake() -> Reader { Reader { program: "/usr/bin/env", args: ["python3", "-c", FAKE] } }
 
-priv fn words(a: Answer) -> str { match a { .Text { text } => text.clone(), .Unreadable => "unreadable", .NoReader => "no reader", .Stopped => "stopped" } }
+priv fn words(a: Answer) -> str { match a { .Text { text } => text.clone(), .Unreadable => "unreadable", .Late => "late", .NoReader => "no reader", .Stopped => "stopped" } }
 
 priv fn ask(mut e: Eyes, what: str, ends: std.sync.Channel<u64>, most_ms: u64 = 10_000) -> str needs { std.sys.Process, std.sys.Clock } {
     words(e.read(std.bytes.of_str(what).view_of(), false, false, ends, most_ms))
@@ -58,7 +58,7 @@ test "a file that breaks or holds up the reader costs only itself" {
             assert ask(mut e, bad, ends) == "unreadable"
             assert ask(mut e, "bean", ends) == "I BEAN"
         }
-        assert ask(mut e, "hang", ends, 300) == "unreadable" && ask(mut e, "bean", ends) == "I BEAN"
+        assert ask(mut e, "hang", ends, 300) == "late" && ask(mut e, "bean", ends) == "I BEAN"
         assert ask(mut e, "none", ends) == "no reader"
         ends.close()
         assert ask(mut e, "bean", ends) == "stopped"
@@ -81,4 +81,15 @@ test "what was kept comes back, and a damaged file is as good as none" {
     let k = Known { seen: [Seen { path: "a \"b\".png", size: 3, changed: -5, text: "Grüße\n\u{c}\n🌱" }] }
     assert read_known(std.json.encode(k)) == k
     for bad in ["", "{", "[]", "{\"version\":2,\"seen\":[]}", "{\"seen\":[{\"path\":1}]}"] { assert read_known(bad).seen.is_empty() }
+}
+
+test "a file that was late is tried again, but not for ever" {
+    let s = Seen { path: "a.png", size: 1, changed: 2 }
+    assert !s.is_open()
+    for (late, open) in [(1u64, true), (MOST_LATE - 1, true), (MOST_LATE, false)] {
+        s.late = late
+        assert s.is_open() == open
+    }
+    // What was kept before this was known.
+    assert read_known("{\"version\":1,\"seen\":[{\"path\":\"a.png\",\"size\":1,\"changed\":2,\"text\":\"\"}]}").seen == [Seen { path: "a.png", size: 1, changed: 2 }]
 }

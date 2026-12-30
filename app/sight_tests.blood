@@ -107,6 +107,29 @@ test "what was read is kept outside the vault, and read again only after a chang
     }
 }
 
+test "a picture that took too long on a busy day is read at the next start" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {
+            let first = sight_desk()
+            seek(mut first, "hilltop", sight_fake())
+            for (late, hits) in [(1u64, 1u64), (eyes.MOST_LATE, 0)] {
+                provide { state.Shelf.Disk("/state") } {
+                    let known = eyes.read_known(state.Shelf.load(sight_name("/p"))?)
+                    for k in mut known.seen {
+                        if k.path != "receipt.png" { continue }
+                        k.text = ""
+                        k.late = late
+                    }
+                    state.Shelf.save(sight_name("/p"), std.json.encode(known))?
+                }
+                let s = sight_desk()
+                seek(mut s, "hilltop", sight_fake())
+                assert s.find.hits.len() == hits
+            }
+        }
+    }
+}
+
 test "the chosen row stays while more is read" {
     provide { std.sys.Host } {
         provide { std.sys.MemFs, vault.Files.Disk, HalfWide } {

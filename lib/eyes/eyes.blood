@@ -8,16 +8,22 @@ pub struct Reader { program: str, args: Vec<str> }
 
 pub enum Answer {
     Text { text: str }
-    /// The file is damaged, locked, too large, or took too long.
+    /// The file is damaged, locked, or too large.
     Unreadable
+    /// It took too long. The computer may only be busy, so this says nothing about the file.
+    Late
     /// There is no reader.
     NoReader
     /// The app closes.
     Stopped
 }
 
-/// Longer than any file should take. The first one also waits for the system to load what reads it.
+/// Longer than any file should take while somebody waits. The first one also waits for the system to load what reads it.
 pub const MOST_MS: u64 = 30_000
+/// When nobody waits, the reader comes after everything else that the computer does.
+pub const CALM_MS: u64 = 120_000
+/// A file that was late this often is not tried again until it changes.
+pub const MOST_LATE: u64 = 10
 
 /// The reader never says more than this about one file.
 const MOST_TEXT: u64 = 2_000_000
@@ -94,7 +100,7 @@ priv fn talk(mut c: std.sys.IoChild, file: [u8], pdf: bool, urgent: bool, ends: 
     let got = std.bytes.Bytes.new()
     loop {
         if ends.is_closed() { return Said { answer: .Stopped } }
-        if std.sys.Clock.now() >= until { return Said { answer: .Unreadable } }
+        if std.sys.Clock.now() >= until { return Said { answer: .Late } }
         let over = false
         let n = try { c.read_stdout_within(mut got, 100_000_000)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -120,7 +126,10 @@ priv fn talk(mut c: std.sys.IoChild, file: [u8], pdf: bool, urgent: bool, ends: 
 
 /// What is known about one file. It counts as long as the file has this size and time.
 @derive(Eq, Show, std.Json)
-pub struct Seen { path: str, size: u64, changed: i64, text: str = "" }
+pub struct Seen { path: str, size: u64, changed: i64, text: str = "", late: u64 = 0 }
+
+/// Whether the file has to be read again although it is the same.
+pub fn Seen.is_open(s: Seen) -> bool { s.late > 0 && s.late < MOST_LATE }
 
 /// Everything known about a vault, as it is kept between two starts.
 @derive(Eq, Show, std.Json)
