@@ -71,6 +71,8 @@
 - **The look:** `lib/theme/settings.blood` names every setting that may change and refuses what could not be read or used; add new
   colours and sizes there as well. `app/look.blood` wears, undoes and lists changes; `lib/state/look_file.blood` alone writes
   `~/.config/bloodstone/look.json`. Runs without a window touch it only when `XDG_CONFIG_HOME` is set. `--show look` draws the list.
+- **Code or words:** `lib/note/stretch.blood` (`stretches`) alone says what in a note is code, with the parser that `read` uses. Links, tags, tasks and
+  `closed_parts` ask it; never look for fences anywhere else. `stretch_tests` compares it with `read` on random notes.
 - **Links and tags:** `lib/index/around.blood` finds what links to a note, what only names it, and all tags; `app/around.blood` draws them in
   the panel beside the note, `app/peek.blood` the card at a link, `app/grow.blood` makes missing notes. `--show links|tags|peek` draws them.
 - **Looks:** Blood is the default (`Colors` in `lib/theme/theme.blood`); `lib/theme/looks.blood` has Dark and Light as changes of it. `--show light|dark`,
