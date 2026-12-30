@@ -47,6 +47,63 @@ priv fn is_word_of_yaml(s: view str) -> bool {
     false
 }
 
+/// The letter after a backslash in a double quoted value, and where reading goes on.
+priv fn escaped_at(s: view str, at: u64) -> Option<(u32, u64)> {
+    if at >= s.len() - 1 { return .None }
+    let c = s.byte(at)
+    let count: u64 = match c { 'x' => 2, 'u' => 4, 'U' => 8, _ => 0 }
+    let end = at + 1 + count
+    if end > s.len() - 1 { return .None }
+    if count == 0 {
+        let ch: u32 = match c {
+            '0' => 0, 'a' => 7, 'b' => 8, 't' | '\t' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, 'e' => 27
+            ' ' | '"' | '/' | '\\' => c.to_u32()
+            'N' => 0x85, '_' => 0xa0, 'L' => 0x2028, 'P' => 0x2029
+            _ => return .None
+        }
+        return .Some((ch, end))
+    }
+    let ch: u32 = 0
+    for i in at + 1..end {
+        let d = s.byte(i)
+        let digit = if d >= '0' && d <= '9' { d - '0' } else if d >= 'a' && d <= 'f' { d - 'a' + 10 } else if d >= 'A' && d <= 'F' { d - 'A' + 10 } else { return .None }
+        ch = ch * 16 + digit.to_u32()
+    }
+    if ch > 0x10ffff || (ch >= 0xd800 && ch <= 0xdfff) { return .None }
+    .Some((ch, end))
+}
+
+priv fn needs_escape(ch: u32) -> bool { ch < 32 || (ch >= 127 && ch <= 159) || ch == 0x2028 || ch == 0x2029 }
+
+priv fn fits_field(text: str) -> bool {
+    for ch in text.chars() { if needs_escape(ch) { return false } }
+    text == text.trim_view()
+}
+
+priv fn double_quoted(text: str) -> str {
+    let out = "\""
+    let hex = "0123456789ABCDEF"
+    for ch in text.chars() {
+        match ch {
+            34 => out.push("\\\"")
+            92 => out.push("\\\\")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            13 => out.push("\\r")
+            0x2028 => out.push("\\L")
+            0x2029 => out.push("\\P")
+            _ => {
+                if needs_escape(ch) {
+                    let (a, b) = (ch.to_u64() / 16, ch.to_u64() % 16)
+                    out.push("\\x${hex[a..a + 1]}${hex[b..b + 1]}")
+                } else { out.push_char(ch) }
+            }
+        }
+    }
+    out.push("\"")
+    out
+}
+
 /// Reads one plain or quoted value that takes up all of `s`.
 priv fn scalar(s: view str) -> Option<str> {
     if s.is_empty() { return .Some("") }
@@ -61,10 +118,12 @@ priv fn scalar(s: view str) -> Option<str> {
                 if i + 1 >= s.len() - 1 || s.byte(i + 1) != '\'' { return .None }
                 i += 1
             } else if c == '"' && b == '\\' {
-                // Only the simplest escapes.
-                if i + 1 >= s.len() - 1 || !(s.byte(i + 1) == '"' || s.byte(i + 1) == '\\') { return .None }
-                i += 1
-                b = s.byte(i)
+                let (ch, next) = escaped_at(s, i + 1) ?? return .None
+                let letter = ""
+                letter.push_char(std.text.Char(ch))
+                out.push_str_range(letter, 0, letter.len())
+                i = next
+                continue
             } else if b == c { return .None }
             out.push(b)
             i += 1
@@ -96,11 +155,14 @@ priv fn flow_items(s: view str) -> Option<Vec<str>> {
     let out: Vec<str> = []
     if inside.trim_view().is_empty() { return .Some(out) }
     let quote: u8 = 0
+    let escaped = false
     let from: u64 = 0
     for i in 0..=inside.len() {
         if i < inside.len() {
             let c = inside.byte(i)
             if quote != 0 {
+                if escaped { escaped = false; continue }
+                if quote == '"' && c == '\\' { escaped = true; continue }
                 if c == quote { quote = 0 }
                 continue
             }
@@ -198,13 +260,16 @@ priv fn written(text: str, was: view str, in_list: bool) -> str {
     let double = was.starts_with("\"")
     let bare = is_bare(text) && !(in_list && (text.contains(",") || text.contains("[") || text.contains("]") || text.contains("{") || text.contains("}")))
     if text.is_empty() && !single && !double { return "" }
+    if !fits_field(text) { return double_quoted(text) }
     if single { return "'${text.replace("'", "''")}'" }
-    if double || !bare { return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+    if double || !bare { return double_quoted(text) }
     text.clone()
 }
 
 /// The new bytes for `p`'s value, or why it cannot be that. Lists are given as `a, b, c`.
 pub fn Prop.write(p: Prop, src: str, text: str) -> Result<str, str> {
+    if !(p.value is .Raw { .. }) && text == p.value.shown() { return .Ok(src[p.start..p.end].clone()) }
+    if !p.value.may_change() { return .Err("Change this value in the note.") }
     let clean = text.trim()
     for i in 0..clean.len() { if clean.byte(i) < 32 { return .Err("A property has one line.") } }
     let was = src[p.start..p.end]
@@ -285,8 +350,9 @@ pub fn Value.shown(v: Value) -> str {
 pub fn Value.may_change(v: Value) -> bool {
     match v {
         .Raw { .. } => false
+        .Text { text } => fits_field(text)
         .List { items } => {
-            for t in items { if t.contains(",") { return false } }
+            for t in items { if t.contains(",") || !fits_field(t) { return false } }
             true
         }
         _ => true

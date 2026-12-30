@@ -1,0 +1,23 @@
+namespace note
+
+test "double quoted properties read YAML escapes and keep their meaning" {
+    let src = "---\nname: \"caf\\u00e9\"\ntags: [\"caf\\xE9\", \"a\\/b\"]\naddress: \"one\\ntwo\\t\\U0001F331\\n\"\n---\n"
+    let props = read_props(src, front_end(src))
+    assert props[0].value.shown() == "café" && props[0].value.may_change()
+    assert tags_of(src, front_end(src)) == ["café", "a/b"]
+    assert props[1].value.may_change()
+    let p = props[2].clone()
+    assert p.value.shown() == "one\ntwo\t🌱\n" && !p.value.may_change()
+    assert p.write(src, p.value.shown()) is .Ok(t) && t == src[p.start..p.end]
+    assert p.write(src, "one two") is .Err(_)
+    assert !rename_tag(src, "café", "tea").1
+    for bad in ["\\q", "\\x0", "\\u000Z", "\\uD800", "\\U00110000", "\\UFFFFFFFF"] {
+        assert scalar("\"$bad\"") is .None
+    }
+    let all = scalar("\"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\ \\N\\_\\L\\P\"") ?? "bad"
+    assert all == "\u{0}\u{7}\u{8}\t\n\u{b}\u{c}\r\u{1b} \u{85}\u{a0}\u{2028}\u{2029}"
+    assert scalar(written(all, "", false)) == .Some(all)
+    let list = "---\nx: [\"a\\\", b\", \"c\\n\"]\n---\n"
+    let v = read_props(list, front_end(list))[0].value.clone()
+    assert v == Value.List { items: ["a\", b", "c\n"] } && !v.may_change()
+}

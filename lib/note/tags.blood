@@ -132,6 +132,11 @@ pub fn rename_tag(src: str, old: str, new: str) -> (Vec<Patch>, bool) {
             if std.text.lower(text).contains(std.text.lower(old)) { clean = false }
             continue
         }
+        // A letter written as an escape has no single range of tag bytes.
+        if src[p.start..p.end].contains("\\") {
+            if std.text.lower(p.value.shown()).contains(std.text.lower(old)) { clean = false }
+            continue
+        }
         if p.value is .Text { .. } || p.value is .List { .. } { out.append_move(in_value(src, p, old, new)) }
     }
     for t in tags_at(src, front) {
