@@ -18,9 +18,9 @@ pub enum Aim {
     Refused { scheme: str }
 }
 
-/// The name as links compare it: lower case, and without `.md`.
+/// The name as links compare it: lower case, each letter written in the same way, and without `.md`.
 fn key_of(path: str) -> str {
-    let low = std.text.lower(path)
+    let low = in_small(path)
     if low.ends_with(".md") { low[0..low.len() - 3].clone() } else { low }
 }
 
