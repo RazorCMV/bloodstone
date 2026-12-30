@@ -342,10 +342,13 @@ test "a link and what it leads to are never the same name with other capitals" {
                 // In the trash each keeps a name of its own.
                 assert Notes.trash("ALIAS.md") is .Done && Notes.rename("target.md", "alias.md") == .Done && Notes.trash("alias.md") is .Done
                 assert says_now("$v/.trash/alias 2.md") == "words" && std.sys.Fs.lstat("$v/.trash/ALIAS.md")?.kind is .Symlink
-                // Two names of one file, which differ only in more than capitals from the new one.
+                // Two names of one file, where the disk has that.
                 put("$v/x.md", "x")?
-                std.sys.Fs.link_os(std.path.OsPath.from_str("$v/x.md"), std.path.OsPath.from_str("$v/y.md"))?
-                assert Notes.rename("x.md", "Y.md") is .Failed { .. } && listed(v)?.contains("x.md") && listed(v)?.contains("y.md")
+                let two = try {
+                    std.sys.Fs.link_os(std.path.OsPath.from_str("$v/x.md"), std.path.OsPath.from_str("$v/y.md"))?
+                    true
+                } catch { std.sys.IoError { .. } => false }
+                if two { assert Notes.rename("x.md", "Y.md") is .Failed { .. } && listed(v)?.contains("x.md") && listed(v)?.contains("y.md") }
             }
         }
         clear(at)
