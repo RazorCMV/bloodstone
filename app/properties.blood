@@ -85,7 +85,8 @@ priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, mut v: ui.View<Ms
                 }
                 .List { items } => {
                     let left = x
-                    for t in items {
+                    for item in items {
+                        let t = note.property_line(item)
                         let w = width_of(t, size.size, s) + 16.0
                         // What does not fit is cut off with a sign.
                         if left + w > x + room {
@@ -98,7 +99,7 @@ priv fn draw_prop(s: State, p: note.Prop, i: u64, at: ui.Rect, mut v: ui.View<Ms
                     }
                 }
                 .Raw { .. } => { let _ = v.paint_text(p.value.shown(), mark_at(x, room, theme.TextSize { size: size.size * look.text.inline_code, line: size.line }, rgb(c.muted), .Code)) }
-                _ => { let _ = v.paint_text(p.value.shown(), mark_at(x, room, size, rgb(c.text), .Body)) }
+                _ => { let _ = v.paint_text(note.property_line(p.value.shown()), mark_at(x, room, size, rgb(c.text), .Body)) }
             }
             if may {
                 if p.value is .YesNo { on } { v.on_click(.Edit { op: .SetProp { at: i, name: p.name.clone(), text: if on { "false" } else { "true" } } }) }

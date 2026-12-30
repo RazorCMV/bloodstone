@@ -80,6 +80,12 @@ priv fn fits_field(text: str) -> bool {
     text == text.trim_view()
 }
 
+/// Show line breaks in a property row where there is room for only one line.
+pub fn property_line(text: str) -> str {
+    for ch in text.chars() { if needs_escape(ch) { return double_quoted(text) } }
+    text.clone()
+}
+
 priv fn double_quoted(text: str) -> str {
     let out = "\""
     let hex = "0123456789ABCDEF"

@@ -8,6 +8,8 @@ test "double quoted properties read YAML escapes and keep their meaning" {
     assert props[1].value.may_change()
     let p = props[2].clone()
     assert p.value.shown() == "one\ntwo\t🌱\n" && !p.value.may_change()
+    assert property_line(p.value.shown()) == "\"one\\ntwo\\t🌱\\n\""
+    assert property_line("café") == "café"
     assert p.write(src, p.value.shown()) is .Ok(t) && t == src[p.start..p.end]
     assert p.write(src, "one two") is .Err(_)
     assert !rename_tag(src, "café", "tea").1
