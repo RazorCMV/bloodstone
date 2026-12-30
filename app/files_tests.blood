@@ -145,6 +145,8 @@ test "a late change that waits is tried again by itself, and once more at the en
         }
         jobs.release()
         done.release()
+        std.sys.Fs.remove("/tried")?
+        assert s.rescue().any({ l => l.contains("cannot be stored, and is lost") && !l.contains("leave the app open") })
         // A note with a conflict takes no saves, but that holds nothing up.
         let i = s.open_draft() ?? 0
         s.drafts[i].clash = .Some(Clash { theirs: .Some("newer") })

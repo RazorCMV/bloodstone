@@ -706,24 +706,25 @@ pub fn State.hear_save(mut s: State, a: SaveAnswer) {
             // Said once while it waits, and once when it has a place.
             if l.at is .Nowhere && s.late_waits { continue }
             s.late_waits = l.at is .Nowhere
-            s.notice = say_late(l)
+            s.notice = say_late(l, ". Make room on the disk, and leave the app open")
         }
     }
 }
 
-priv fn say_late(l: save.Late) -> str {
+/// `then` ends the line for one that has no place.
+priv fn say_late(l: save.Late, then: str) -> str {
     let what = "What another program wrote into ${file_title(l.path)} while it was being saved"
     match l.at {
         .Versions => "$what is with the older versions of that note."
         .Beside { path } => "$what is now in ${file_title(path)}."
-        .Nowhere => "$what cannot be stored. Make room on the disk, and leave the app open."
+        .Nowhere => "$what cannot be stored$then."
     }
 }
 
 /// Before the app closes: whatever could not be saved in its place becomes a note next to it, or at least a backup.
 /// Returns what to tell the user.
 pub fn State.rescue(mut s: State) -> Vec<str> needs { save.Notes } {
-    let out: Vec<str> = [say_late(l) for l in save.Notes.retry()]
+    let out: Vec<str> = [say_late(l, ", and is lost") for l in save.Notes.retry()]
     for d in s.drafts {
         if !d.is_dirty() { continue }
         let text = d.doc.to_str()
