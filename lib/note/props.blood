@@ -409,7 +409,12 @@ pub fn Value.may_change(v: Value) -> bool {
 }
 
 /// All tags of a note: those in its properties and those in its text, without `#`.
-pub fn tags_of(src: str, front: u64) -> Vec<str> {
+pub fn tags_of(src: str, front: u64) -> Vec<str> { with_props(src, front, tags_at(src, front)) }
+
+/// The same when the parts of the note are known.
+pub fn tags_from(src: str, front: u64, parts: Stretches) -> Vec<str> { with_props(src, front, tags_in(src, front, parts)) }
+
+priv fn with_props(src: str, front: u64, own: Vec<TagAt>) -> Vec<str> {
     let out: Vec<str> = []
     for p in read_props(src, front) {
         if p.name != "tags" && p.name != "tag" { continue }
@@ -419,6 +424,6 @@ pub fn tags_of(src: str, front: u64) -> Vec<str> {
             _ => ()
         }
     }
-    for t in tags_at(src, front) { out.push(t.name.clone()) }
+    for t in own { out.push(t.name.clone()) }
     out
 }
