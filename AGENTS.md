@@ -122,6 +122,10 @@
   on anything else. Run `just torture` after changing drafts, saving or watching.
 - **Names and links:** `lib/index/moves.blood` decides which links must change after a move, `app/rename.blood` changes them, through
   the draft of a note that is open or through `lib/save`, and takes them back. `just torture` renames as well.
+- **Properties:** `lib/note/props.blood` changes only what it can write back safely; everything else is `Raw`. `lists.blood` reads tags and
+  aliases from such lists too, with their places, and `escapes.blood` has the signs behind a backslash. Compare names of properties with
+  `note.is_tags` or `note.is_called`, never by letters.
+- **Order of names:** `index.name_key`, made once for each name, for the tree and for bases.
 - **Changes in many notes:** `app/sweep.blood` plans, does and takes back every one of them (replacing, tags, properties, merging, a line for
   today's note), and `app/sweep_panel.blood` draws the preview. `State.change_note` changes a note only while it says what it said when the
   change was planned. `State.may_go_back` keeps the way back; `index.carry` keeps what was typed since. `lib/index/swaps.blood` and

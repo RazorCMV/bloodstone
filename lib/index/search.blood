@@ -79,6 +79,14 @@ fn caps_of(text: [u8]) -> Vec<u8> {
     out
 }
 
+/// Whether the properties may hold this tag in a way that could not be read. Quick, so that most notes need not be put together.
+pub fn Doc.may_hide_tag(d: Doc, tag: str) -> bool {
+    if !(d.low.starts_with("---") || d.low.starts_with("\u{feff}---")) { return false }
+    let end = try { d.low.find_from("\n---", 0)? } catch { std.NotFound { .. } => return false }
+    let front = d.low[0..end]
+    front.contains("tag") && (front.contains("\\") || front.contains(plain(tag)))
+}
+
 /// The whole text, as it is written in the note.
 pub fn Doc.text(d: Doc) -> str {
     let w = walk_along(d.odd)

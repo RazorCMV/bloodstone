@@ -416,3 +416,25 @@ test "only the capitals of a name change, on a real disk, and links still lead t
         for _ in 0..20 { try { std.sys.Fs.remove_tree(at)? } catch { std.sys.IoError { .. } => () } }
     }
 }
+
+test "a property with a line break is shown in one line, edited and written with its sign" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, vault.Files.Disk, HalfWide, NoBoard } {
+        provide { save.Notes.Disk("/e", "/b") } {
+            let s = desk("---\naddress: \"Caf\\u00e9 1\\nSpringfield\"\nlow: 5\n---\nx")
+            turn(mut s)
+            assert s.pane.reader.props[0].value.said() == "Café 1 Springfield"
+            tell(mut s, .Ask { question: .Property { at: 0, name: "address" } })
+            assert s.ask.text == "Café 1\\nSpringfield"
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("\"Caf\\u00e9 1\\nSpringfield\"")
+            tell(mut s, .Ask { question: .Property { at: 0, name: "address" } })
+            tell(mut s, .AskType { text: "Café 2\\nSpringfield" })
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("address: \"Café 2\\nSpringfield\"\nlow: 5\n")
+            tell(mut s, .Ask { question: .Property { at: 1, name: "low" } })
+            tell(mut s, .AskType { text: "-5" })
+            tell(mut s, .AskEnter)
+            assert draft_text(s).contains("\nlow: -5\n")
+        }
+    }
+}
