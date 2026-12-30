@@ -24,8 +24,14 @@ pub fn Note.block_near(n: Note, src: view str, at: u64) -> Option<u64> {
     let from = n.pieces[p].block
     let to = if p + 1 < n.pieces.len() { n.pieces[p + 1].block } else { n.blocks.len() }
     let found: Option<u64> = .None
+    // Many blocks can stand on one line.
+    let (line, stop) = (0u64, 0u64)
     for i in from..to {
-        let line = line_around(src, n.blocks[i].start).0
+        if i == from || n.blocks[i].start > stop || n.blocks[i].start < line {
+            let (a, z) = line_around(src, n.blocks[i].start)
+            line = a
+            stop = z
+        }
         let first = i == from || n.blocks[i - 1].end <= line
         if n.blocks[i].start <= at || (first && line <= at) { found = .Some(i) }
     }
@@ -112,7 +118,7 @@ priv fn whole_of(b: Block, src: view str, t: Vec<u64>, p: u64, special: bool) ->
     let q = p
     while q < n && t[q] == t[p] { q += 1 }
     if special { return .Some(t[q]) }
-    if src.byte(t[p]) == '&' && next_of(src, ";", t[p]) is .Some(e) && e < t[q] { return .Some(e + 1) }
+    if src.byte(t[p]) == '&' && next_of(src[0..t[q]], ";", t[p]) is .Some(e) { return .Some(e + 1) }
     .None
 }
 

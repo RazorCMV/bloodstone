@@ -322,7 +322,7 @@ priv fn trace_text(src: view str, from: u64, to: u64, plain: str, code: bool, ma
                 continue
             }
             if c == '\\' && s + 1 < to && src.byte(s + 1) == want && want != '\\' { s += 1; continue }
-            if c == '&' && want != '&' && next_of(src, ";", s) is .Some(e) && e < to && e - s < 12 {
+            if c == '&' && want != '&' && next_of(src[0..std.num.min(s + 12, to)], ";", s) is .Some(e) {
                 // `&amp;` and its like stand for one letter.
                 let n: u64 = 1
                 while p + n < plain.len() && !plain.is_char_boundary(p + n) { n += 1 }

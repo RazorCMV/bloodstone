@@ -3,7 +3,7 @@
 namespace note
 
 /// Stands for each byte of a remark while Markdown is read, so that all other bytes keep their places.
-priv const VEIL: u8 = 2
+const VEIL: u8 = 2
 
 /// A remark at `from..to`. `alone` is true when nothing else stands on its lines, and `step` when it says `step`.
 @derive(Copy, Eq, Show)
@@ -98,7 +98,7 @@ priv fn Spot.over(p: Spot, src: view str, n: u64) -> Spot {
     q
 }
 
-priv fn ends_line(src: view str, at: u64) -> bool { at >= src.len() || src.byte(at) == '\n' || src.byte(at) == '\r' }
+fn ends_line(src: view str, at: u64) -> bool { at >= src.len() || src.byte(at) == '\n' || src.byte(at) == '\r' }
 
 /// The quotes (0) and list items (how far their text stands in) that are open, and what kind of line came last.
 priv struct Lines { boxes: Vec<u64> = [], words: bool = false, fence: Option<(u8, u64, u64)> = .None }
@@ -313,8 +313,10 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
     if !may_veil(src) { return v }
     let l = Lines {}
     let from = front
-    // Where the paragraph being read ends.
+    // Where the paragraph being read ends, where the next comment ends, and up to where none does.
     let para: u64 = 0
+    let shuts = Next { what: "-->" }
+    let endless: u64 = 0
     if from == 0 && has(src, 0, "\u{feff}") { from = 3 }
     while from < src.len() {
         let line = l.read(src, from)
@@ -327,6 +329,10 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
         let link: u64 = 0
         let none: Vec<u64> = [0, 0, 0]
         let stop: u64 = 0
+        // Up to where the pairs of signs were counted.
+        let paired: u64 = 0
+        // Where the row of `%` ends that is being read.
+        let row: u64 = 0
         // Until the line ends. Code and remarks may reach over its end.
         while i < src.len() && src.byte(i) != '\n' {
             let c = src.byte(i)
@@ -340,19 +346,25 @@ fn find_veils(src: view str, front: u64, strict: bool) -> Veils {
             }
             let own = i == at
             let end: Option<u64> = .None
-            if c == '%' && run_here(src, i) >= 2 {
-                let n = run_here(src, i)
+            if c == '%' && i >= row { row = i + run_here(src, i) }
+            if c == '%' && row - i >= 2 {
+                let n = row - i
                 if i >= stop { stop = line_around(src, i).1 }
                 let more = src.find_byte_from(i + n, |c: u8| c == '%') ?? stop
                 if own && more >= stop { end = shut(src, i, n, l.end_of(src, i), strict) } else {
                     end = match next_of(src[0..stop], "%%", i + 3) { .Some(e) => .Some(e + 2), .None => .None }
                     // With a sign too many it is not sure which ones belong together.
-                    if strict && odd_signs(src, i, stop) { end = .None }
+                    if strict && i >= paired {
+                        if odd_signs(src, i, stop) { end = .None } else { paired = stop }
+                    }
                 }
                 if end is .None && !strict { i += n; continue }
             } else if has(src, i, "<!--") {
+                let none = !strict && ((i < endless && !own) || shuts.after(src, i) == src.len())
+                if none { i += 4; continue }
                 let to = if own { l.end_of(src, i) } else { words_stop(src, i) }
                 end = match next_of(src[0..to], "-->", i + 2) { .Some(e) => .Some(e + 3), .None => .None }
+                if end is .None && !own { endless = to }
                 if end is .None && !strict { i += 4; continue }
             } else { i += 1; continue }
             if strict && end is .Some(e) && is_crossed(src[i..e], c) { end = .None }
