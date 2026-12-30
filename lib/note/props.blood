@@ -55,7 +55,7 @@ priv fn is_loaded(s: view str) -> bool {
     if i >= s.len() { return false }
     if i > 0 && s.byte(i - 1) == '.' && (std.text.ascii_lower_str(s[i..].clone()) == "inf" || std.text.ascii_lower_str(s[i..].clone()) == "nan") { return true }
     if !std.text.is_ascii_digit(s.byte(i)) { return false }
-    for k in i..s.len() { if !std.text.is_ascii_digit(s.byte(k)) && !"abcdefABCDEFxoXO_.:+-TtZz ".contains(s[k..k + 1]) { return false } }
+    for k in i..s.len() { if !std.text.is_ascii_digit(s.byte(k)) && "abcdefABCDEFxoXO_.:+-TtZz ".find_byte_from(0, |c: u8| c == s.byte(k)) is .None { return false } }
     true
 }
 

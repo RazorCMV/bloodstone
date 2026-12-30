@@ -158,3 +158,17 @@ test "any one letter is a state of a task, as the note shows it" {
     // One letter that leads somewhere is a link.
     assert listed("- [1] a\n- [/] b\n\n[1]: https://a.org\n") == "b"
 }
+
+test "a box is a link only when the note says where it leads, and code, remarks and titles do not say it" {
+    for (below, leads) in [
+        ("```\n[a]: https://example.org\n```", false), ("    [a]: b", false), ("text\n[a]: b", false), ("%%\n[a]: b\n%%", false), ("<!--\n[a]: b\n-->", false)
+        ("`[a]: b`", false), ("[c]: d \"[a]: b\"", false), ("x [a]: b", false), ("[a]: b", true), ("[A]: b", true), ("  [a]: b", true), ("> [a]: b", true)
+        ("- [a]: b", true), ("1. [a]: b", true), ("[c]: d\n[a]: b", true), ("[ a ]: b", true)
+    ] {
+        for box in ["- [a] Do this", "- [A] Do this"] {
+            let src = "$box\n\n# Below\n$below\n"
+            assert tasks_of(src).is_empty() == leads
+            assert (read(src).blocks[0].marker is .Task { .. }) != leads
+        }
+    }
+}
