@@ -497,6 +497,7 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
     let (frames, refreshes, first) = (0u64, 0u64, 0u64)
     // When something was last drawn, and whether unused memory was given back since.
     let (active, trimmed) = (0u64, false)
+    let pace = Pace {}
     while open && !w.quit {
         if args.off_screen > 0 && std.perf.now_ns() - from > args.off_screen * 1_000_000_000 { break }
         s.resize(w.slab.v.vw, w.slab.v.vh)
@@ -625,9 +626,14 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
             pointer = s.over
             let _ = sh.set_cursor(if pointer { .Pointer } else { .Default })
         }
-        let kind = w.step_host_with(s, mut sh, draw)
+        if pace.is_calm(now) { w.invalidate() }
+        let kind = if pace.may_draw(now) { w.step_host_with(s, mut sh, draw) } else { ui.engine.FrameKind.Idle }
         if !(kind is .Idle) {
-            let _ = if args.off_screen > 0 { sh.present_offscreen(mut w, kind, false) } else { sh.present(mut w, kind, w.wants_frame() || s.is_moving()) }
+            if args.off_screen > 0 { let _ = sh.present_offscreen(mut w, kind, false) } else {
+                let since = std.perf.now_ns()
+                let _ = sh.present(mut w, kind, pace.drew(now, w.wants_frame() || s.is_moving()))
+                pace.gave(std.perf.now_ns() - since)
+            }
             s.tell_keyboard(mut sh)
             frames += 1
             active = now
@@ -654,7 +660,10 @@ priv fn run_loop(mut s: State, mut sh: ui.Window, args: Args, name: str, from: u
         open = sh.poll_inputs_with(wait, mut into, mut w, mut s, ui.OutlineText {}, draw, update)
         s.keys.more = into[into.len() - 1].kind != 0u32
         // The user went to another window: save at once.
-        for i in 0..into.len() { if into[i].kind == ui.engine.EV_BLUR { s.save_soon() } }
+        for i in 0..into.len() {
+            if into[i].kind == ui.engine.EV_BLUR { s.save_soon() }
+            pace.hear(into[i].kind)
+        }
     }
     s.leave_boards()
     s.end_composing()

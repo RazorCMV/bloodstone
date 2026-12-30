@@ -1,0 +1,67 @@
+/// When the window draws. A trackpad tells more often than a display shows, and pictures that nobody can see yet would wait
+/// in a line, so that everything on show runs behind the fingers. While much moves there is one picture for each refresh.
+namespace bloodsidian
+
+/// Pictures closer together than this are movement.
+const FAST_NS: u64 = 25_000_000
+/// Movement that is under way goes on through longer gaps, because emptying the line makes some.
+const GOES_ON_NS: u64 = 80_000_000
+/// A display that says nothing for this long is not waited for.
+const DEAF_NS: u64 = 70_000_000
+/// After this long without a picture the display need not tell its refreshes any more.
+const CALM_NS: u64 = 150_000_000
+
+/// Handing over a picture takes far less than this, unless the line is full.
+const FULL_NS: u64 = 3_000_000
+/// So many refreshes empty a full line.
+const EMPTY_AFTER: u64 = 2
+/// A line that is full again after so few pictures means that the display shows less than it tells.
+const SOON: u64 = 8
+/// After so many pictures without a full line, more are tried.
+const LONG: u64 = 240
+
+/// `running` is whether the display tells its refreshes, and `told` how many it told since the last picture. `hurry` is something other
+/// than movement since then. A Mac that saves power tells 120 refreshes and shows 60, so a picture is drawn for `every` so many of them,
+/// and `skip` more pass when the line was full. `free` counts the pictures since it was.
+struct Pace { running: bool = false, told: u64 = 0, every: u64 = 1, skip: u64 = 0, free: u64 = SOON, hurry: bool = false, drawn: u64 = 0 }
+
+/// Takes what the window told. Zeros are empty places.
+fn Pace.hear(mut p: Pace, kind: u32) {
+    if kind == ui.engine.EV_TICK { p.told += 1 } else if kind != 0u32 && kind != ui.engine.EV_MOVE && kind != ui.engine.EV_SCROLL { p.hurry = true }
+}
+
+/// Whether a picture may be drawn now. Letters and clicks never wait.
+fn Pace.may_draw(p: Pace, now: u64) -> bool { !p.running || p.told >= p.every + p.skip || p.hurry || now >= p.drawn + DEAF_NS }
+
+/// Whether a last picture is needed, only to let the display rest.
+fn Pace.is_calm(p: Pace, now: u64) -> bool { p.running && now >= p.drawn + CALM_NS }
+
+/// A picture is drawn. True when the display should tell its refreshes from now on.
+fn Pace.drew(mut p: Pace, now: u64, moving: bool) -> bool {
+    p.running = moving || now < p.drawn + (if p.running { GOES_ON_NS } else { FAST_NS })
+    if !p.running {
+        p.every = 1
+        p.free = SOON
+    }
+    p.told = 0
+    p.hurry = false
+    p.drawn = now
+    p.running
+}
+
+/// The picture was handed over, which took `took`.
+fn Pace.gave(mut p: Pace, took: u64) {
+    p.skip = 0
+    if !p.running { return }
+    if took > FULL_NS {
+        if p.free < SOON { p.every = std.num.min(p.every + 1, 3) }
+        p.skip = EMPTY_AFTER
+        p.free = 0
+        return
+    }
+    p.free += 1
+    if p.free >= LONG && p.every > 1 {
+        p.every -= 1
+        p.free = SOON
+    }
+}

@@ -47,6 +47,8 @@
   the clock for steps, `lib/draw/tween.blood` what lies between two pictures. `Pictures.still` turns everything off.
   Panels fade with `State.risen`, never with `fade_enter`: Blood gives no keyboard to what is not visible yet.
   `--show playing|played|steps` draws a moment of it; `app/motion_tests.blood` presses keys during every movement.
+- **When it draws:** `app/pace.blood` holds pictures back to one for each refresh while much moves, or they wait in a line and everything runs
+  behind the fingers. Letters and clicks never wait. Without a window nothing is held back, so try a change of it in a real one, on two displays.
 - **Graphify:** `lib/graphify` alone starts the `graphify` program, on a thread of its own, when the graph opens and 2.5 s after notes
   changed. It writes to `~/.local/state/bloodstone/graphify/`, never into the vault, and gets no keys. It is never fetched. A map in the
   vault (`graphify-out/graph.json`) with ideas or supposed links is read instead. `app/graph_map.blood` adds the map to the app's own links and
