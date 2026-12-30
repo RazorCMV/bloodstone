@@ -37,6 +37,9 @@ priv fn Reader.under(r: Reader, x: f32, y: f32, look: theme.Theme) -> Option<Und
             if b.marker is .Task { .. } && !r.page.note.is_embedded(b) { return .Some(.Tick { start: b.start }) }
         }
         if b.kind is .Code || b.kind is .Rule || row.extra.picture is .Some(_) || row.extra.diff is .Some(_) || row.extra.panel is .Some(_) || row.extra.base { return .None }
+        if b.linked && !b.target.is_empty() && !b.text.marks.is_empty() && x >= left && dy >= 0.0 {
+            return .Some(.Link { link: b.text.marks[0].link.clone(), from: r.page.path_of(row.block), spot: LinkSpot { start: b.start, plain: b.text.plain.clone(), cell: 0, mark: 0 } })
+        }
         for n in 0..row.placed.len() {
             let table = b.kind is .Table { .. }
             let (px, py): (f32, f32) = if table { (left + row.cols[n] + look.space.cell_x, look.space.cell_y) } else { (left, 0.0) }
