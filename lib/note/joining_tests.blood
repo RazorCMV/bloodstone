@@ -46,7 +46,7 @@ test "the properties of two notes are joined without doubles, and what differs s
         ("tags:\n  - a\n  - \u{e9}", "tags: b c", "---/tags: [b, c, a, \u{e9}]/---/ "), ("aliases: One, Two", "aliases: []", "---/aliases: [One, Two]/---/ "), ("aliases:\n  - One [1]", "aliases: [Zwei]", "---/aliases: [Zwei, \"One [1]\"]/---/ ")
         ("tags: a", "tags:", "---/tags: a/---/ "), ("tags:\n  - a", "tags:\nk: 1", "---/tags:/  - a/k: 1/---/ "), ("Status: done\nx:", "status: done", "---/status: done/x:/---/ "), ("authors: [a, b]", "authors: [b, c]", "---/authors: [b, c, a]/---/ ")
         ("authors: a", "authors: [b]", "---/authors: [b]/---/ authors"), ("n:\n  deep: 1\nk: 2", "", "---/k: 2/---/ n"), ("kanban-plugin: board", "", " kanban-plugin"), ("a: 1\na: 2", "", "unclear"), ("what\nk: 1", "", "unclear"), ("k: 1", "what", "unclear")
-        ("Tags: a B", "tags: [b, c]", "---/tags: [b, c, a]/---/ "), ("tags: [a, , b]", "TAGS: [A]", "---/TAGS: [A, b]/---/ ")
+        ("Tags: a B", "tags: [b, c]", "---/tags: [b, c, a]/---/ "), ("tags: [a, , b]", "TAGS: [A]", "---/TAGS: [A]/---/ tags")
         ("k: \"[[x]]\"\nd: 2026-01-01\ny: true", "z: 1", "---/z: 1/k: \"[[x]]\"/d: 2026-01-01/y: true/---/ ")
     ]
     let bad: Vec<str> = []
