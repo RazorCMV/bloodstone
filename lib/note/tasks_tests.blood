@@ -180,6 +180,8 @@ test "taking the tick away takes only the days at the end of the line, and no wo
         ("- [x] a ✅ 2026-01-02 was fun ⏫", "- [ ] a ✅ 2026-01-02 was fun ⏫"), ("- [x] a ❌ 2026-01-02 b ✅ 2026-01-03 #c ^id", "- [ ] a ❌ 2026-01-02 b #c ^id")
         ("- [x] a ✅\u{fe0f} 2026-01-03 🔁 every day 🆔 ab1 📅 2026-01-01", "- [ ] a 🔁 every day 🆔 ab1 📅 2026-01-01"), ("- [x] a ✅ 2026-01-03 ✅ 2026-01-04", "- [ ] a")
         ("- [x] \u{e9}✅\u{e9} 📅 2026-01-01 ✅2026-01-03", "- [ ] \u{e9}✅\u{e9} 📅 2026-01-01"), ("- [x] a 📅 2026-01-01 [completion:: 2026-01-03]", "- [ ] a 📅 2026-01-01"), ("- [x] ✅ 2026-01-03", "- [ ] ")
+        // A field that says more than the day stays.
+        ("- [x] a 📅 2026-01-01 [completion:: 2026-01-03 call Alice]", "- [ ] a 📅 2026-01-01 [completion:: 2026-01-03 call Alice]"), ("- [x] a 📅 2026-01-01 (cancelled:: 2026-01-03, \u{e9}) ✅ 2026-01-03", "- [ ] a 📅 2026-01-01 (cancelled:: 2026-01-03, \u{e9})"), ("- [x] a 📅 2026-01-01 [completion::2026-01-03 ]", "- [ ] a 📅 2026-01-01")
         // Without a tick, a day in the words does not stand for the day it is done.
         ("- [ ] a ✅ 2026-01-02 was fun 📅 2026-01-01", "- [x] a ✅ 2026-01-02 was fun 📅 2026-01-01 ✅ 2026-12-31"), ("- [ ] a 📅 2026-01-01 ✅ 2026-01-02", "- [x] a 📅 2026-01-01 ✅ 2026-01-02")
     ]

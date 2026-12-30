@@ -222,6 +222,9 @@ priv fn field_sign(s: view str) -> Option<Sign> {
     match std.text.lower(s[1..cut].trim()) { "due" => .Some(.Due), "scheduled" => .Some(.Planned), "start" => .Some(.Begins), "completion" => .Some(.Finished), "created" => .Some(.Made), "cancelled" => .Some(.Dropped), _ => .None }
 }
 
+/// Whether a field says only a day. One with more in it has words that must stay.
+priv fn is_only_day(s: view str) -> bool { s[(s.find("::") ?? return false) + 2..s.len() - 1].trim_view().len() == 10 }
+
 /// The days when a task was done or dropped, as `(from, to, done)`. Only the signs, fields and tags that end the line count, as in the
 /// Tasks plugin: in front of a word they are words themselves.
 fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
@@ -239,7 +242,7 @@ fn Task.last_days(t: Task) -> Vec<(u64, u64, bool)> {
         if c == '[' || c == '(' {
             let probe = Signs {}
             to = probe.take_field(s, i)
-            if to is .Some(e) { sign = field_sign(s[i..e]) }
+            if to is .Some(e) && is_only_day(s[i..e]) { sign = field_sign(s[i..e]) }
         } else if c == '#' && i + 1 < end && s.byte(i + 1) != ' ' && s.byte(i + 1) != '#' && (i == words || s.byte(i - 1) == ' ') {
             to = .Some(s.find_byte_from(i, |b: u8| b == ' ') ?? end)
         } else if c == '@' && has(s, i, "@{") && i + 12 < end && s.byte(i + 12) == '}' && read_day(s[i + 2..]) is .Some(_) { to = .Some(i + 13) }
@@ -288,7 +291,7 @@ priv fn dates_in(s: str, from: u64) -> Option<(Vec<Written>, Vec<(u64, u64)>)> {
                 let cut = s[i..end].find("::") ?? 0
                 if field_sign(s[i..end]) is .Some(g) {
                     let at = past_spaces(s, i + cut + 2)
-                    if g is .Finished | .Dropped { gone.push((i, end)) } else { days.push(Written { from: at, to: at + 10, sign: g, day: read_day(s[at..])? }) }
+                    if g is .Finished | .Dropped { if is_only_day(s[i..end]) { gone.push((i, end)) } } else { days.push(Written { from: at, to: at + 10, sign: g, day: read_day(s[at..])? }) }
                 }
                 i = end
                 continue
