@@ -390,7 +390,7 @@ priv fn relisted(was: view str, old: Vec<Item>, fresh: Vec<str>, below: bool) ->
 pub struct Patch { from: u64, to: u64, text: str }
 
 /// Names whose value is always a list, as Obsidian wants it.
-priv fn is_list_name(name: str) -> bool { let low = std.text.ascii_lower_str(name); low == "tags" || low == "aliases" || low == "cssclasses" }
+fn is_list_name(name: str) -> bool { let low = std.text.ascii_lower_str(name); low == "tags" || low == "aliases" || low == "cssclasses" }
 
 /// Adds the property `name` as the last one, or says why it cannot be added. A note without properties gets a block for them.
 pub fn add_prop(src: str, front: u64, name: str, text: str) -> Result<Patch, str> {

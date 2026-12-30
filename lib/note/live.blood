@@ -122,7 +122,7 @@ priv fn whole_of(b: Block, src: view str, t: Vec<u64>, p: u64, special: bool) ->
     let q = p
     while q < n && t[q] == t[p] { q += 1 }
     if special { return .Some(t[q]) }
-    if src.byte(t[p]) == '&' && next_of(src[0..t[q]], ";", t[p]) is .Some(e) { return .Some(e + 1) }
+    if src.byte(t[p]) == '&' && entity_end(src, t[p], t[q]) is .Some(e) { return .Some(e + 1) }
     .None
 }
 
@@ -314,12 +314,16 @@ priv fn Note.drawn_at(n: Note, src: view str, at: u64) -> Option<Live> {
     } else { w.carry(b.text, t, 0, len) }
     // Spaces behind the last word, and a line that was just begun, are not read yet.
     let last = t[len]
+    let tail = open is .Some((_, z)) && z >= last
     if at > last && src[last..at].trim_view().is_empty() {
         let stop = at
         while stop < src.len() && is_blank(src.byte(stop)) { stop += 1 }
         for s in last..stop { w.add(src, s, Style {}, .Plain) }
         open = joined(open, last, stop)
         last = stop
+    } else if !tail && len > 0 {
+        // What is hidden behind the words is not on show, so they end in front of it.
+        last = b.trace(src, 0)[len]
     }
     w.places.push(last)
     let l = Live { block: i, kind: written_kind(b, src, at), marker: b.marker, open, on: has_place(w.places, at), text: Text { plain: w.out.clone(), marks: w.marks.clone() }, places: w.places.clone() }

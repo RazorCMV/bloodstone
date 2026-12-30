@@ -54,7 +54,7 @@ test "whatever the text, a strict reading never shows a sign that could be a rem
     let d = Dice { state: seed + 9000 }
     for _ in 0..1500 {
         let src = ""
-        for _ in 0..d.below(16) { src.push(REMARKS[d.below(30)]) }
+        for _ in 0..d.below(16) { src.push("${REMARKS[d.below(30)]}${wide(mut d)}") }
         let n = read(src, true)
         for b in n.blocks {
             if b.kind is .Code { continue }

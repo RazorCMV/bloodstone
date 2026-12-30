@@ -261,15 +261,15 @@ pub fn Task.turn(t: Task, today: i64, eol: str = "\n") -> Vec<Patch> {
     if !t.signs.signed { return out }
     if !t.done {
         let at = t.start + words_end(t.raw)
-        if t.signs.finished is .None { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
+        if !t.last_days().any({ d => d.2 }) { out.push(Patch { from: at, to: at, text: " ✅ ${day_text(today)}" }) }
         return out
     }
-    let at = t.raw.find("✅") ?? return out
-    let end = past_spaces(t.raw, at + "✅".len())
-    if t.raw[at + "✅".len()..].starts_with("\u{fe0f}") { end = past_spaces(t.raw, at + "✅".len() + 3) }
-    if read_day(t.raw[end..]) is .None { return out }
-    while at > 0 && t.raw.byte(at - 1) == ' ' { at -= 1 }
-    out.push(Patch { from: t.start + at, to: t.start + end + 10, text: "" })
+    let words = (item_at(t.raw) ?? return out).0
+    for d in t.last_days() {
+        let at = d.0
+        while at > words && t.raw.byte(at - 1) == ' ' { at -= 1 }
+        out.push(Patch { from: t.start + at, to: t.start + d.1, text: "" })
+    }
     out
 }
 

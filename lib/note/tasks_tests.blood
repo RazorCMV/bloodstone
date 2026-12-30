@@ -172,3 +172,23 @@ test "a box is a link only when the note says where it leads, and code, remarks 
         }
     }
 }
+
+test "taking the tick away takes only the days at the end of the line, and no words" {
+    let today = read_day("2026-12-31") ?? 0
+    let all = [
+        ("- [x] Buy ✅ stickers 📅 2026-12-30 ✅ 2026-12-30", "- [ ] Buy ✅ stickers 📅 2026-12-30"), ("- [-] Call 📅 2026-12-30 ❌ 2026-12-30", "- [ ] Call 📅 2026-12-30")
+        ("- [x] a ✅ 2026-01-02 was fun ⏫", "- [ ] a ✅ 2026-01-02 was fun ⏫"), ("- [x] a ❌ 2026-01-02 b ✅ 2026-01-03 #c ^id", "- [ ] a ❌ 2026-01-02 b #c ^id")
+        ("- [x] a ✅\u{fe0f} 2026-01-03 🔁 every day 🆔 ab1 📅 2026-01-01", "- [ ] a 🔁 every day 🆔 ab1 📅 2026-01-01"), ("- [x] a ✅ 2026-01-03 ✅ 2026-01-04", "- [ ] a")
+        ("- [x] \u{e9}✅\u{e9} 📅 2026-01-01 ✅2026-01-03", "- [ ] \u{e9}✅\u{e9} 📅 2026-01-01"), ("- [x] a 📅 2026-01-01 [completion:: 2026-01-03]", "- [ ] a 📅 2026-01-01"), ("- [x] ✅ 2026-01-03", "- [ ] ")
+        // Without a tick, a day in the words does not stand for the day it is done.
+        ("- [ ] a ✅ 2026-01-02 was fun 📅 2026-01-01", "- [x] a ✅ 2026-01-02 was fun 📅 2026-01-01 ✅ 2026-12-31"), ("- [ ] a 📅 2026-01-01 ✅ 2026-01-02", "- [x] a 📅 2026-01-01 ✅ 2026-01-02")
+    ]
+    let bad: Vec<str> = []
+    for (line, want) in all {
+        let t = task_at(line, 0) ?? continue
+        let t = Task { signs: Signs { repeats: "", ..t.signs.clone() }, ..t }
+        if changed_by(line, t.turn(today)) != want { bad.push("$line => ${changed_by(line, t.turn(today))}") }
+    }
+    for x in bad { dbg(x.clone()) }
+    assert bad.is_empty()
+}
