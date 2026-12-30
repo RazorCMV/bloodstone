@@ -555,7 +555,13 @@ priv fn State.run_op(mut s: State, i: u64, op: Op) needs { vault.Files, Ruler, B
         }
         .SetProp { at, name, text, was } => {
             let now = note.read_props(s.drafts[i].doc.to_str(), s.drafts[i].note.front).get_cloned(at)
-            if was is .Some(w) && !(now is .Some(p) && p.name == name && p.value.shown() == w) { s.notice = "$name changed in the meantime, so “$text” was not written over it." }
+            if was is .Some(w) && !(now is .Some(p) && p.name == name && p.value.shown() == w) {
+                // The box opens again with what was typed, but not over another one or for another note.
+                if s.ask.on is .None && s.open_draft() == .Some(i) {
+                    s.ask = Ask { on: .Some(.Property { at, name: name.clone() }), text: text.clone(), was: w.clone() }
+                    let _ = s.prop_place(i, at, name)
+                } else { s.notice = "$name changed in the meantime, so “$text” was not written over it." }
+            }
             else if !s.drafts[i].set_prop(at, name, text) { s.notice = "The property $name changed in the meantime, so it was left alone." }
         }
         .KeepValues { start, values } => { if !s.drafts[i].keep_values(start, values) { s.notice = "The values cannot be saved here. A script block in a list or a quote keeps its text as it is." } }
