@@ -12,6 +12,9 @@ struct Builder {
     mark: bool = false
 }
 
+/// What was collected, as a text.
+fn Builder.text(mut b: Builder) -> Text { Text { plain: std.text.from_utf8_lossy(b.out.view_of()), marks: std.mem.take(mut b.marks) } }
+
 priv fn Builder.add(mut b: Builder, text: [u8], code: bool) {
     if text.len == 0 { return }
     let style = Style { bold: b.bold > 0, italic: b.italic > 0, strike: b.strike > 0, code }

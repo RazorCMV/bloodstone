@@ -102,10 +102,10 @@ priv fn moved(b: note.Block, host: note.Block, first_group: u64, group: u64) -> 
 }
 
 /// Puts the note at `path` in place of `host`.
-priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Library, mut inside: std.Map<str, note.Note>) needs { vault.Files } {
+priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Library, mut inside: std.Map<str, note.Note>, strict: bool) needs { vault.Files } {
     if !inside.contains(path) {
         match vault.read_note(lib.root, path) {
-            .Ok(s) => { inside.insert(path.clone(), note.read(s)) }
+            .Ok(s) => { inside.insert(path.clone(), note.read(s, strict)) }
             .Err(_) => {
                 let b = host.clone()
                 say_instead(mut b, "Cannot show $path here.")
@@ -115,6 +115,7 @@ priv fn put_note(mut page: Page, host: note.Block, path: str, part: str, lib: Li
         }
     }
     let inner = inside.get_view(path) ?? return
+    if page.note.cut is .None { page.note.cut = inner.cut }
     let from: u64 = 0
     let end = inner.blocks.len()
     if !part.is_empty() {
@@ -180,10 +181,10 @@ pub fn file_title(path: str) -> str {
 /// The part of the note that is shown as it is written.
 pub struct RawPart { from: u64, to: u64, text: str }
 
-/// Reads the note in `src`, which stands at `path`, with everything it shows.
-pub fn read_page(src: str, path: str, lib: Library) -> Page needs { vault.Files } {
+/// Reads the note in `src`, which stands at `path`, with everything it shows. `strict` is for a page that others will see.
+pub fn read_page(src: str, path: str, lib: Library, strict: bool = false) -> Page needs { vault.Files } {
     let inside: std.Map<str, note.Note> = std.Map.new()
-    make_page(note.read(src), path, lib, .None, mut inside)
+    make_page(note.read(src, strict), path, lib, .None, mut inside, .None, strict)
 }
 
 /// The raw part as a block. It looks like what it replaces.
@@ -200,8 +201,8 @@ priv fn raw_block(n: note.Note, raw: RawPart, first: Option<u64>, count: u64) ->
 }
 
 /// Makes the page for a note that was read before.
-pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None) -> Page needs { vault.Files } {
-    let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front } }
+pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mut inside: std.Map<str, note.Note>, live: Option<note.Live> = .None, strict: bool = false) -> Page needs { vault.Files } {
+    let page = Page { path: path.clone(), note: note.Note { groups: n.groups.clone(), front: n.front, cut: n.cut } }
     let waiting = raw is .Some(_)
     // The blocks that the raw part stands for.
     let (from, to) = (0u64, 0u64)
@@ -270,7 +271,7 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
                 b.target = if part.is_empty() { p } else { "$p#$part" }
                 page.note.blocks.push(move b)
             }
-            .Note { path: p, part } => put_note(mut page, b, p, part, lib, mut inside)
+            .Note { path: p, part } => put_note(mut page, b, p, part, lib, mut inside, strict)
             .Nothing { why } => {
                 say_instead(mut b, why)
                 page.note.blocks.push(move b)
@@ -286,5 +287,6 @@ pub fn make_page(n: note.Note, path: str, lib: Library, raw: Option<RawPart>, mu
             page.note.blocks.push(move b)
         }
     }
+    if strict { page.hush() }
     page
 }

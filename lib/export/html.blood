@@ -182,6 +182,7 @@ pub fn page(n: note.Note, title: str, art: Art, look: theme.Theme) -> str {
     m.put("<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"generator\" content=\"Bloodstone\">\n<title>${escaped(title)}</title>\n<style>\n${style(look)}</style>\n</head>\n<body>\n<main>\n")
     for i in 0..n.blocks.len() {
         let b = n.blocks[i].clone()
+        if b.is_veiled() { continue }
         let id = if b.is_foot() && !(b.marker is .None) { slug_of("#^${b.id}") } else { "" }
         m.go_into(n, b, id)
         let ready = art.blocks.get_cloned(i) ?? ""
@@ -255,6 +256,11 @@ priv fn body_of(src: str) -> str {
     let all = page(note.read(src), "T", Art {}, theme.Theme.plain())
     let from = (all.find("<main>\n") ?? 0) + 7
     all[from..all.find("</main>") ?? all.len()].clone().replace("\n", "")
+}
+
+test "private remarks leave no trace in the page" {
+    assert body_of("Seen %%not%% text\n\n%%\nnot\n%%\n\n<!-- not -->\n\n- a\n  %%\n  not\n  %%\n- b") == "<p>Seen  text</p><ul><li><div>a</div></li><li><div>b</div></li></ul>"
+    assert body_of("`%%a%%`\n\n```\n<!-- b -->\n```") == "<p><code>%%a%%</code></p><pre><code>&lt;!-- b --&gt;</code></pre>"
 }
 
 test "blocks become the tags they are" {

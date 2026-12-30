@@ -23,6 +23,16 @@ pub fn Note.is_found(n: Note, b: Block) -> bool {
     found
 }
 
+/// True for a block that stands in the place of any query, also one in another note.
+pub fn Note.is_answer(n: Note, b: Block) -> bool {
+    let at = b.group
+    while at is .Some(g) {
+        if n.groups[g].kind is .Found { return true }
+        at = n.groups[g].parent
+    }
+    false
+}
+
 /// True for a block of another note, but not for this note's own footnotes.
 fn Note.is_in_embed(n: Note, b: Block) -> bool {
     let at = b.group
