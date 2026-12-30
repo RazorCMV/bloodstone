@@ -67,4 +67,12 @@ test "a change takes away only its own bytes, also beside a sign that joins the 
     let e = Draft.new("n.md", "a \u{301}b")
     e.swap(1, 2, "x")
     assert e.text() == "ax\u{301}b"
+    // An accent that the keyboard has not finished stays one accent when its line is moved out.
+    let f = Draft.new("n.md", "  ")
+    f.go(2, false)
+    f.composing = "\u{301}"
+    f.end_composing()
+    f.indent(true)
+    f.hear_late("\u{301}", true)
+    assert f.text() == "\u{301}"
 }

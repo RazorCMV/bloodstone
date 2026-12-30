@@ -122,7 +122,8 @@ fn Draft.put(mut d: Draft, from: u64, to: u64, text: str) {
     let whole = "$lead$text$rest"
     let at = from + text.len()
     let delta = d.doc.apply(d.doc.rev(), .Replace { selection: ui.doc.Selection { anchor: a, caret: b }, text: whole }) ?? return
-    d.follow(delta)
+    // Places in the note go along with what really changed.
+    d.follow(ui.doc.EditDelta { at: from, deleted_len: to - from, inserted_len: text.len(), rev: delta.rev })
     d.sel = ui.doc.Selection { anchor: at, caret: at }
     d.trail.push(Trail { group: d.group, before, after: d.sel })
     d.undone = []
