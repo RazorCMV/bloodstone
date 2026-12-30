@@ -183,7 +183,7 @@ pub fn task_at(src: view str, start: u64) -> Option<Task> {
 priv fn may_have_tasks(src: view str) -> bool {
     let i: u64 = 0
     while src.find_byte_from(i, |c: u8| c == '[') is .Some(at) {
-        if at > 0 && src.byte(at - 1) <= 32 && at + 1 < src.len() && box_at(src[at..std.num.min(at + 6, src.len())], true) is .Some(_) { return true }
+        if at > 0 && src.byte(at - 1) <= 32 && at + 1 < src.len() && box_at(src[at..], true) is .Some(_) { return true }
         i = at + 1
     }
     false

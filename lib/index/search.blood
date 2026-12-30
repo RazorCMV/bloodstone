@@ -282,5 +282,6 @@ priv fn Books.best(l: Books, q: Query, names: bool, most: u64) -> Vec<Hit> {
 pub fn Books.page_at(l: Books, path: str, at: u64) -> u64 {
     let i = l.docs.find_index() { d => d.path == path } ?? return 1
     let text = l.docs[i].text()
-    1 + text[0..std.num.min(at, text.len())].count("\u{c}")
+    // The place may be from before the text changed.
+    1 + text[0..text.floor_char_boundary(std.num.min(at, text.len()))].count("\u{c}")
 }
