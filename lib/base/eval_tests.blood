@@ -111,8 +111,18 @@ test "what a list holds keeps its kind, however the list is written" {
     assert value_of("\n  - a, b # why\n  - \"7\"\n  - '[x]'") == .List { all: [.Text { text: "a, b" }, .Text { text: "7" }, .Text { text: "[x]" }] }
 }
 
+test "tabs between the items of a list are gaps, and a long list is read once" {
+    let src = "---\nvalues: [a,\t\"b,c\"]\n---\n"
+    assert read_prop(note.read_props(src, note.front_end(src))[0], src, 0) == .List([.Text("a"), .Text("b,c")])
+    // With a copy of the rest for each item this would copy 10 GB.
+    let long = "[${std.text.join(["\"x\"" for _ in 0..60000], ", ")}]"
+    let .Ok(node) = read_yaml(long) else { return assert false }
+    let .Items { all } = node.shape else { return assert false }
+    assert all.len() == 60000
+}
+
 test "both readers of lists say the same" {
-    let pieces = [", ", ",", "\n  - ", "\n  - ", "\n  - ", "\n- ", "\"7\"", "'7'", "7", "-5", "true", "null", "~", "x", "é y", "\"\\u00e9\"", "\"a, b\"", "[", "]", "]", " ", " # why, not", "\n", "\n  ", "a, b", "1.5", "2026-12-30", "\"[[x]]\"", "\"\"", "'it''s'"]
+    let pieces = [", ", ",", "\n  - ", "\n  - ", "\n  - ", "\n- ", "\"7\"", "'7'", "7", "-5", "true", "null", "~", "x", "é y", "\"\\u00e9\"", "\"a, b\"", "[", "]", "]", " ", " # why, not", "\t", "\n", "\n  ", "a, b", "1.5", "2026-12-30", "\"[[x]]\"", "\"\"", "'it''s'"]
     let seed: u64 = 5
     let (both, only) = (0u64, 0u64)
     for round in 0..20000 {
