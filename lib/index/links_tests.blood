@@ -9,6 +9,26 @@ test "links are found, and code is left alone" {
     assert links_in("a lone ` and [[yes]]") == ["yes"]
 }
 
+priv fn only_yes(src: str) -> bool { links_in(src) == ["yes"] }
+
+test "links are lost to no fence that is none, and no code has any" {
+    assert only_yes("```ls``` lists files.\n\nSee [[yes]].")
+    assert only_yes("1. ```\n   [[no]]\n\n   [[no]]\n   ```\n\n[[yes]]")
+    assert only_yes("a\\\n```\n[[no]]\n\n[[no]]\n```\n[[yes]]")
+    assert only_yes("```\n```js\n[[no]]\n```\n[[yes]]")
+    assert only_yes("- a ` b\n- [[yes]] ` c") && only_yes("# a ` b\n[[yes]] ` c") && only_yes("| a ` | b |\n|---|---|\n| [[yes]] | ` |")
+    assert only_yes("x\n\n    [[no]]\n\n[[yes]]") && only_yes("- x\n    - [[yes]]") && only_yes("  <pre>\n[[no]]\n</pre>\n\n[[yes]]")
+    assert only_yes("%% [[yes]] %%")
+}
+
+test "addresses below the text are links, and footnotes are none" {
+    let src = "[the plan][b] [c]\n\n[b]: Budget.md#Top \"Title\"\n[c]: <My plan.md>\n[d]:\n  a/D%20e.md\n[w]: https://example.org\n[h]: #part\n\n> [q]: Q.md\n\n[^1]: Foot.md\n\ntext\n[n]: No.md\n\n```\n[n]: No.md\n```"
+    let all = links_at(src)
+    assert [l.name.clone() for l in all] == ["Budget.md", "My plan.md", "a/D e.md", "Q.md"]
+    assert [src[l.from..l.to].clone() for l in all] == ["Budget.md", "My plan.md", "a/D%20e.md", "Q.md"]
+    assert all[1].how is .Pointed && all[2].how is .Address
+}
+
 priv fn small() -> Books {
     let l = Books {}
     l.put("B.md", "[[A]] [[A]] [[C]] [[B]] [[Nothing]]", [])
