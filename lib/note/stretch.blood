@@ -108,7 +108,11 @@ priv fn backticks(s: str, at: u64, stop: u64) -> (u64, u64) {
 priv fn goes_on(s: str, at: u64) -> bool {
     let i = at
     while i > 0 && s.byte(i - 1) == VEIL { i -= 1 }
-    i < at && i > 0 && s.byte(i - 1) == '`' && !(i > 1 && s.byte(i - 2) == '\\')
+    if i == at || i == 0 || s.byte(i - 1) != '`' { return false }
+    // Of the backslashes in front, each second one is only a sign.
+    let k = i - 1
+    while k > 0 && s.byte(k - 1) == '\\' { k -= 1 }
+    (i - 1 - k) % 2 == 0
 }
 
 /// Where the code or formula that starts at the sign at `at` ends. Nothing when it has no end: then it is only a sign.
