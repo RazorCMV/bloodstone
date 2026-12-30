@@ -19,7 +19,7 @@ pub struct Aliases {
 }
 
 /// How many notes are read between two frames.
-const NOTES_AT_ONCE: u64 = 200
+const NOTES_AT_ONCE: u64 = 50
 
 /// These notes changed on disk. An empty path stands for all of them.
 fn Aliases.heard(mut a: Aliases, path: str) {
